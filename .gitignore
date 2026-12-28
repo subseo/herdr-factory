@@ -1,0 +1,11 @@
+node_modules/
+mod/gpui-kit.d.ts
+.superpowers/
+mod/jsconfig.json
+# Notes and settings of one machine
+/.claude/settings.json
+/.claude/settings.local.json
+/.agents/
+/docs/backlog.md
+/docs/runs/
+/docs/superpowers/

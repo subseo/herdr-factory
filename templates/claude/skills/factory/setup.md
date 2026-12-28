@@ -1,0 +1,65 @@
+# Setup
+
+<!-- Managed by herdr-factory {{kitVersion}}. Project rules: factory/local/factory-manager.md -->
+
+`/factory setup` runs once per repo, after `factory init`. First read
+`.claude/skills/factory/intake.md`: how to ask in rounds, and the formats of
+`factory/product.md` (why and what) and `factory/decisions.md` (decisions).
+`factory/architecture.md` (how) gets its `## Patterns` section.
+
+Pick the case. `factory/architecture.md` is still the template while its `## Stack` reads
+"Languages, frameworks and libraries with their versions." Once it holds project text, the repo
+is already set up, and that case wins: never redo the rounds, overwrite `architecture.md` or
+start a second walking skeleton.
+
+**An empty repo** (no code yet, `components` in `project.json` is `{}`, `architecture.md` still
+the template): a new tool.
+1. One open round, no options: the problem, the users, the smallest useful version (its 3–8
+   features), the anti-goals.
+2. Up to 3 rounds as `intake.md` says: data, UI or interface, auth and security limits, where
+   it runs, how it is tested.
+3. 2–3 approaches (stack and parts), each with its trade-offs, and your recommendation (a
+   current, boring stack), with the feature list of the smallest useful version; the human
+   picks one and confirms the list. No file before the pick.
+4. Then:
+   - write `factory/product.md`;
+   - write `factory/architecture.md` for the planned stack (its headings are given; versions as
+     the human chose or the current stable ones), with a "UI tests" and a "## Design" section if
+     there is a UI (the walking skeleton sets `design.render` in `project.json`), and
+     `## Patterns` with what the skeleton will set;
+   - write `factory/decisions.md`: the stack pick and the main forks;
+   - write one `- [ ]` line per feature of that list into `factory/backlog.md`, smallest useful
+     order; a feature with an open look choice (as for `--design` in SKILL.md) ends in `(design)`;
+     add `after:` only as "Feature texts and notes" in SKILL.md says; order the lines so up to
+     `maxParallel` can run at once, tell the human the longest `after:` chain and suggest
+     splitting a line on it;
+   - commit `.claude/` and `factory/` (`factory doctor` must pass);
+   - `factory job new "Walking skeleton: <stack> – the smallest runnable app with gate, unit test,
+     e2e smoke and design.render if UI, and the real components in factory/project.json"`, then
+     `factory job start <id>`. "Project setup" in `factory/README.md` is the walking skeleton's
+     work. The autopilot starts no backlog job before the skeleton is merged.
+   - Suggest `/factory auto on <n>` for the backlog.
+
+**A repo with code** (`architecture.md` still the template):
+1. Run 2–3 `factory-recon` subagents in parallel before the first question, one focus each:
+   stack and commands; structure, patterns and the hotspots of the last ~50 commits; tests and
+   security-relevant paths.
+2. A big repo (many components or top folders): document the top level and only the areas the
+   next features touch; say so to the human.
+3. Show a summary of about 10 lines and ask "is my picture right?". Then up to 3 rounds, only
+   about what is not in the code: users and rules, anti-goals, files to copy and patterns not
+   to copy, careful zones (external consumers, hidden contracts), what the tests really are.
+4. Then:
+   - write `factory/product.md`; `factory/architecture.md` (its headings are given; "## Design"
+     with the project's design rule files, fonts, themes and widths if there is a UI;
+     `## Patterns` with real file paths); `factory/decisions.md`: the decisions the code shows
+     and the human confirmed;
+   - do "Project setup" in `factory/README.md` for the existing code: `project.json`, the
+     component files, the UI test setup and `design.render` if there is a web UI;
+   - ask the human to read the new files like code, and suggest the commit (`.claude/` and
+     `factory/`, and the UI test setup); after the commit, `factory doctor`. Worktrees only see
+     what is committed on `{{mainBranch}}`.
+
+**A repo already set up** (`architecture.md` holds project text): add only what is missing:
+`factory/product.md`, `factory/decisions.md`, `## Patterns`. Run `factory-recon` and ask (as
+for a repo with code) only for those; then suggest the commit, and after it `factory doctor`.

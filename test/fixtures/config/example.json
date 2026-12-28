@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "mainBranch": "main",
+  "maxParallel": 3,
+  "components": {
+    "core": {
+      "paths": ["crates/**", "src-tauri/**"],
+      "setup": null,
+      "gate": ["cargo fmt --check", "cargo clippy --workspace --all-targets -- -D warnings"],
+      "test": "cargo test --workspace"
+    },
+    "ui": {
+      "paths": ["ui/**", "e2e/**"],
+      "setup": "pnpm install --frozen-lockfile --prefer-offline",
+      "gate": ["pnpm check"],
+      "test": "pnpm test",
+      "e2e": "pnpm e2e"
+    }
+  },
+  "gate": [],
+  "reviewers": {
+    "code": { "always": true },
+    "architecture": { "always": true },
+    "ux": { "paths": ["ui/**", "e2e/**"] },
+    "ui": { "paths": ["ui/**", "e2e/**"] },
+    "security": { "paths": ["crates/**", "src-tauri/**"] }
+  },
+  "seed": [{ "dir": "target/debug", "lock": "target/debug/.cargo-lock" }],
+  "screenshots": "test-results/e2e/**/*.png",
+  "models": {}
+}

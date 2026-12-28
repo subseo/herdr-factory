@@ -1,0 +1,7 @@
+jobs/
+board.json
+*.kit-new
+*.lock
+log/
+log.on
+night/

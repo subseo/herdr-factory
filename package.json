@@ -1,0 +1,31 @@
+{
+  "name": "herdr-factory",
+  "version": "0.44.0",
+  "description": "A multi-agent software factory on herdr: set it up in any repo and run its mechanical steps.",
+  "license": "MIT",
+  "author": "Andre Schalkau",
+  "repository": "github:subseo/herdr-factory",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "factory": "bin/factory.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "templates",
+    "mod"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node scripts/test.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test:band": "node scripts/test-band.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
+}

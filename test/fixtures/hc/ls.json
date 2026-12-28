@@ -1,0 +1,6 @@
+{"hidden_finished": 13, "terminals": [
+  {"address": "t17", "agent": "bash", "cwd": "/x", "state": "live", "turn": 3, "where": "x / 1"},
+  {"address": "t40", "agent": "claude", "cwd": "/w/factory-001-a", "name": "lead-mr001", "parent": "t2y", "state": "live", "status": "working", "turn": 4},
+  {"address": "t41", "agent": "claude", "cwd": "/w/factory-001-a-t1-x", "name": "dev-mr001-t1-x", "parent": "t40", "state": "live", "status": "idle", "turn": 2},
+  {"address": "t42", "agent": "sh", "cwd": "/w/factory-001-a", "name": "tests-mr001", "parent": "t40", "state": "live", "turn": 0}
+]}

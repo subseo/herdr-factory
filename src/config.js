@@ -1,0 +1,308 @@
+// factory/project.json: load it, check it, fill in the defaults.
+import { access, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { FactoryError } from "./errors.js";
+import { isObject } from "./files.js";
+
+/** @typedef {"short"|"mid"|"long"} Queue */
+/** @typedef {{test?: string|null, e2e?: string|null}} Rerun per step the command that runs only what failed; null: off, the whole step runs again */
+/** @typedef {{paths: string[], setup: string|null, gate: string[], test: string|null, e2e: string|null,
+ *   queue: {gate: Queue, test: Queue, e2e: Queue}, rerun: Rerun|null}} Component `queue`: where each kind of step waits */
+/** @typedef {{always?: boolean, paths?: string[]}} ReviewerRule */
+/** @typedef {{dir: string, lock: string|null}} SeedEntry */
+/**
+ * @typedef {object} ProjectConfig
+ * @property {1} version
+ * @property {string} mainBranch
+ * @property {number} maxParallel
+ * @property {number} [maxChecks] outdated: queues.long.slots when that is missing; there only when the file sets it
+ * @property {Record<Queue, {slots: number, minutes: number}>} queues   steps that run at once on this machine, and the time limit of one run
+ * @property {number} minFreeGb a mid or long step waits for this much free memory while another one runs; 0: no such wait
+ * @property {number} maxLive app runs (live environments) at once on this machine
+ * @property {Record<string, Component>} components
+ * @property {string[]} gate
+ * @property {string[]} ignore   files that count for no component (docs): a change of only these runs just the repo gate
+ * @property {Record<string, ReviewerRule>} reviewers
+ * @property {SeedEntry[]} seed
+ * @property {string|null} screenshots
+ * @property {Record<string, string>} models
+ * @property {Record<string, ClaudeEffort>} effort   the project's own efforts per role (keys of DEFAULT_MODELS)
+ * @property {string[]} hotspots   files two parallel jobs must not both change (factory overlap)
+ * @property {Record<string, {paths: string[]}>} lanes   review focus by diff: docs (all files match), migrations, perf (any file)
+ * @property {{render: string|null}} design   the design check: `render` screenshots one artboard
+ *   (`{html}`, `{png}`, `{width}`, `{height}`), run by factory design render
+ * @property {{start: string}} [app]   how factory app starts the app for a manual check (`{dataDir}`: its data folder)
+ */
+
+/** @type {Queue[]} */
+export const QUEUE_KEYS = ["short", "mid", "long"];
+
+/** @type {Record<Queue, {slots: number, minutes: number}>} */
+export const DEFAULT_QUEUES = { short: { slots: 4, minutes: 10 }, mid: { slots: 2, minutes: 20 }, long: { slots: 2, minutes: 30 } };
+
+/** The queue of a component's step when the file names none. @type {Component["queue"]} */
+export const DEFAULT_STEP_QUEUE = { gate: "short", test: "long", e2e: "long" };
+
+/** In the order the panel shows them. */
+export const REVIEWER_KEYS = ["security", "ux", "ui", "code", "architecture"];
+
+/** @type {Record<string, string>} */
+export const REVIEWER_AGENTS = Object.fromEntries(REVIEWER_KEYS.map((k) =>
+  [k, k === "architecture" ? "factory-architect" : `factory-${k}-reviewer`]));
+
+/** The preset role per review lane. The architecture review has its own (architecture-reviewer), so it can run on
+ *  another model than the architect's planning. @type {Record<string, string>} */
+export const REVIEWER_ROLES = Object.fromEntries(REVIEWER_KEYS.map((k) => [k, `${k}-reviewer`]));
+
+/** The preset role per key of a codex reviewer's terminal (jobNames().rev, factory agent start): the review lanes,
+ *  the approver and the spec review. @type {Record<string, string>} */
+export const REV_ROLES = { ...REVIEWER_ROLES, approver: "approver", spec: "spec-reviewer" };
+
+/** @type {Record<string, string>} */
+export const DEFAULT_MODELS = { lead: "sonnet", developer: "opus", "spec-writer": "opus", architect: "opus",
+  security: "opus", approver: "opus", code: "sonnet", ux: "sonnet", ui: "sonnet", "capability-planner": "opus",
+  designer: "opus", recon: "sonnet", "spec-reviewer": "opus" };
+
+/** @typedef {"low"|"medium"|"high"|"xhigh"|"max"} ClaudeEffort */
+
+/** The effort levels Claude Code knows. @type {ClaudeEffort[]} */
+export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+
+/** Effort per role of the Claude agents, same keys as DEFAULT_MODELS. @type {Record<string, ClaudeEffort>} */
+export const DEFAULT_EFFORT = { lead: "medium", developer: "medium", "spec-writer": "medium", architect: "medium",
+  security: "high", approver: "medium", code: "medium", ux: "medium", ui: "medium", "capability-planner": "medium",
+  designer: "medium", recon: "medium", "spec-reviewer": "high" };
+
+/** Files that count for no component (docs): a change of only these runs just the repo gate. */
+export const DEFAULT_IGNORE = ["**/*.md", "**/*.mdx"];
+
+/** Files where parallel jobs collide in ways git can't merge well: schemas and shared types. No manifests: git merges them almost always. */
+export const DEFAULT_HOTSPOTS = ["**/migrations/**", "**/*.d.ts", "**/types.*"];
+
+const MANIFESTS = ["package.json", "pnpm-lock.yaml", "package-lock.json", "yarn.lock", "bun.lock", "bun.lockb",
+  "Cargo.toml", "Cargo.lock", "go.mod", "go.sum", "pyproject.toml", "poetry.lock", "uv.lock",
+  "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"];
+/** Is the path (or glob) a manifest or lockfile, by its file name? @param {string} path */
+export const isManifest = (path) => MANIFESTS.includes(path.split("/").at(-1) ?? "");
+
+/** Review lanes: what a diff needs beyond the usual review. */
+export const LANE_KEYS = ["docs", "migrations", "perf"];
+/** @type {Record<string, {paths: string[]}>} */
+export const DEFAULT_LANES = { docs: { paths: ["**/*.md", "**/*.mdx", "docs/**"] },
+  migrations: { paths: ["**/migrations/**", "**/*.sql"] }, perf: { paths: [] } };
+
+const isStrings = (/** @type {unknown} */ v) => Array.isArray(v) && v.every((x) => typeof x === "string");
+
+/** @param {unknown} raw @returns {ProjectConfig} */
+export function validateConfig(raw) {
+  /** @type {string[]} */
+  const problems = [];
+  const bad = (/** @type {string} */ path, /** @type {string} */ msg) => problems.push(`${path}: ${msg}`);
+  if (!isObject(raw)) throw new FactoryError("factory/project.json: must be a JSON object");
+  // any: parsed JSON, every field is checked below before it is used.
+  const r = /** @type {Record<string, any>} */ (raw);
+
+  if (r.version !== 1) bad("version", "must be 1");
+  const mainBranch = r.mainBranch ?? "main";
+  if (typeof mainBranch !== "string" || !mainBranch) bad("mainBranch", "must be a branch name");
+  const maxParallel = r.maxParallel ?? 3;
+  if (!Number.isInteger(maxParallel) || maxParallel < 1) bad("maxParallel", "must be an integer ≥ 1");
+  const maxChecks = r.maxChecks ?? undefined;
+  if (maxChecks !== undefined && (!Number.isInteger(maxChecks) || maxChecks < 1)) bad("maxChecks", "must be an integer ≥ 1");
+  const maxLive = r.maxLive ?? 1;
+  if (!Number.isInteger(maxLive) || maxLive < 1) bad("maxLive", "must be an integer ≥ 1");
+
+  const queues = structuredClone(DEFAULT_QUEUES);
+  if (maxChecks !== undefined) queues.long.slots = maxChecks;
+  if (r.queues != null && !isObject(r.queues)) bad("queues", "must be an object");
+  else for (const [name, q] of Object.entries(r.queues ?? {})) {
+    const at = `queues.${name}`;
+    const key = QUEUE_KEYS.find((k) => k === name);
+    if (!key) { bad(at, `unknown queue (use ${QUEUE_KEYS.join(", ")})`); continue; }
+    if (!isObject(q)) { bad(at, "must be an object"); continue; }
+    for (const field of Object.keys(q)) if (field !== "slots" && field !== "minutes") bad(`${at}.${field}`, "unknown key (use slots, minutes)");
+    for (const field of /** @type {const} */ (["slots", "minutes"])) {
+      const v = q[field] ?? queues[key][field];
+      if (!Number.isInteger(v) || v < 1) bad(`${at}.${field}`, "must be an integer ≥ 1");
+      else queues[key][field] = v;
+    }
+  }
+  const minFreeGb = r.minFreeGb ?? 8;
+  if (!Number.isFinite(minFreeGb) || minFreeGb < 0) bad("minFreeGb", "must be a number ≥ 0");
+
+  /** @type {Record<string, Component>} */
+  const components = {};
+  if (r.components !== undefined && !isObject(r.components)) bad("components", "must be an object");
+  for (const [name, c] of Object.entries(isObject(r.components) ? r.components : {})) {
+    const at = `components.${name}`;
+    if (!isObject(c)) { bad(at, "must be an object"); continue; }
+    if (!isStrings(c.paths) || c.paths.length === 0) bad(`${at}.paths`, "must be a non-empty array of strings");
+    for (const key of ["setup", "test", "e2e"])
+      if (c[key] != null && typeof c[key] !== "string") bad(`${at}.${key}`, "must be a string or null");
+    if (c.gate !== undefined && !isStrings(c.gate)) bad(`${at}.gate`, "must be an array of strings");
+    const queue = { ...DEFAULT_STEP_QUEUE };
+    if (c.queue != null && !isObject(c.queue)) bad(`${at}.queue`, "must be an object");
+    else for (const [step, value] of Object.entries(c.queue ?? {})) {
+      const kind = /** @type {(keyof Component["queue"])[]} */ (["gate", "test", "e2e"]).find((k) => k === step);
+      const to = QUEUE_KEYS.find((k) => k === value);
+      if (!kind) bad(`${at}.queue.${step}`, `unknown step (use ${Object.keys(DEFAULT_STEP_QUEUE).join(", ")})`);
+      else if (!to) bad(`${at}.queue.${step}`, `must be one of ${QUEUE_KEYS.join(", ")}`);
+      else queue[kind] = to;
+    }
+    /** @type {Rerun} */
+    const rerun = {};
+    if (c.rerun != null && !isObject(c.rerun)) bad(`${at}.rerun`, "must be an object");
+    else for (const [step, command] of Object.entries(c.rerun ?? {})) {
+      const kind = /** @type {(keyof Rerun)[]} */ (["test", "e2e"]).find((k) => k === step);
+      if (!kind) bad(`${at}.rerun.${step}`, "unknown step (use test, e2e)");
+      else if (command === null) rerun[kind] = null;
+      else if (typeof command !== "string" || !command.trim()) bad(`${at}.rerun.${step}`, "must be a command");
+      else rerun[kind] = command;
+    }
+    components[name] = { paths: c.paths, setup: c.setup ?? null, gate: c.gate ?? [], test: c.test ?? null, e2e: c.e2e ?? null, queue,
+      rerun: Object.keys(rerun).length ? rerun : null };
+  }
+
+  const gate = r.gate ?? [];
+  if (!isStrings(gate)) bad("gate", "must be an array of strings");
+
+  const reviewers = r.reviewers ?? { code: { always: true }, architecture: { always: true } };
+  if (!isObject(reviewers)) bad("reviewers", "must be an object");
+  else for (const [key, rule] of Object.entries(reviewers)) {
+    if (!REVIEWER_KEYS.includes(key)) bad(`reviewers.${key}`, `unknown reviewer (use ${REVIEWER_KEYS.join(", ")})`);
+    else if (!isObject(rule) || (rule.always !== true && !isStrings(rule.paths)))
+      bad(`reviewers.${key}`, 'must be {"always": true} or {"paths": [globs]}');
+  }
+
+  const seed = r.seed ?? [];
+  if (!Array.isArray(seed) || !seed.every((s) => isObject(s) && typeof s.dir === "string" && (s.lock == null || typeof s.lock === "string")))
+    bad("seed", 'must be an array of {"dir": string, "lock": string|null}');
+
+  const screenshots = r.screenshots ?? null;
+  if (screenshots !== null && typeof screenshots !== "string") bad("screenshots", "must be a glob or null");
+  const models = r.models ?? {};
+  if (!isObject(models) || !Object.values(models).every((m) => typeof m === "string")) bad("models", "must map roles to model names");
+  else for (const role of Object.keys(models))
+    if (!Object.hasOwn(DEFAULT_MODELS, role)) bad(`models.${role}`, `unknown role (use ${Object.keys(DEFAULT_MODELS).join(", ")})`);
+
+  const effort = r.effort ?? {};
+  if (!isObject(effort)) bad("effort", "must map roles to levels");
+  else for (const [role, level] of Object.entries(effort)) {
+    if (!Object.hasOwn(DEFAULT_EFFORT, role)) bad(`effort.${role}`, `unknown role (use ${Object.keys(DEFAULT_EFFORT).join(", ")})`);
+    else if (!CLAUDE_EFFORTS.includes(level)) bad(`effort.${role}`, `must be one of ${CLAUDE_EFFORTS.join(", ")}`);
+  }
+
+  const ignore = r.ignore ?? DEFAULT_IGNORE;
+  if (!isStrings(ignore)) bad("ignore", "must be an array of globs");
+
+  const hotspots = r.hotspots ?? DEFAULT_HOTSPOTS;
+  if (!isStrings(hotspots)) bad("hotspots", "must be an array of globs");
+
+  /** @type {Record<string, {paths: string[]}>} */
+  const lanes = { ...DEFAULT_LANES };
+  if (r.lanes !== undefined && !isObject(r.lanes)) bad("lanes", "must be an object");
+  else for (const [key, lane] of Object.entries(r.lanes ?? {})) {
+    if (!LANE_KEYS.includes(key)) bad(`lanes.${key}`, `unknown lane (use ${LANE_KEYS.join(", ")})`);
+    else if (!isObject(lane) || !isStrings(lane.paths)) bad(`lanes.${key}`, 'must be {"paths": [globs]}');
+    else lanes[key] = { paths: lane.paths };
+  }
+
+  /** @type {{render: string|null}} */
+  const design = { render: null };
+  if (r.design !== undefined && !isObject(r.design)) bad("design", "must be an object");
+  else if (r.design?.render != null && typeof r.design.render !== "string") bad("design.render", "must be a string or null");
+  else design.render = r.design?.render ?? null;
+
+  /** @type {{start: string}|undefined} */
+  let app;
+  if (r.app !== undefined) {
+    if (!isObject(r.app) || typeof r.app.start !== "string" || !r.app.start.trim()) bad("app.start", "must be a non-empty string");
+    else app = { start: r.app.start };
+  }
+
+  if (problems.length) throw new FactoryError(`factory/project.json has problems:\n  ${problems.join("\n  ")}`);
+  // any: seed entries were checked above (dir, lock).
+  return { version: 1, mainBranch, maxParallel, ...(maxChecks !== undefined ? { maxChecks } : {}), queues, minFreeGb, maxLive, components, gate, ignore, reviewers,
+    seed: seed.map((/** @type {any} */ s) => ({ dir: s.dir, lock: s.lock ?? null })), screenshots, models, effort, hotspots, lanes, design, ...(app ? { app } : {}) };
+}
+
+/** The config a job's code defines (a job may add components: the walking skeleton does), else REPO's. */
+/** @param {string} repo @param {string} worktree @returns {Promise<ProjectConfig>} */
+export const loadJobConfig = async (repo, worktree) =>
+  loadConfig((await access(join(worktree, "factory/project.json")).then(() => true, () => false)) ? worktree : repo);
+
+/**
+ * What a job's config changes in the main branch's checks: removed components, changed commands,
+ * narrowed paths, dropped gate steps, reviewer rules and hotspots, weaker review lanes, another mainBranch.
+ * A reviewer rule is weaker when it loses `always` or any of main's paths, even when the job sets
+ * `always`: later rounds re-review an `always` lane only by its paths (src/review-rounds.js).
+ * Additions are fine (for the docs lane, removals are): addedChecks names them.
+ * @param {ProjectConfig} main @param {ProjectConfig} job @returns {string[]} the changed keys
+ */
+export function weakenedChecks(main, job) {
+  const missing = (/** @type {string[]} */ a, /** @type {string[]} */ b) => a.some((x) => !b.includes(x));
+  /** @type {string[]} */
+  const out = [];
+  for (const [name, c] of Object.entries(main.components)) {
+    const j = job.components[name];
+    if (!j) { out.push(`components.${name} removed`); continue; }
+    // A test or e2e command where main had none is an added check (addedChecks); setup is not a
+    // check but any shell run before the checks, so every setup change is the human's.
+    for (const key of /** @type {const} */ (["setup", "test", "e2e"]))
+      if ((key === "setup" || c[key]) && c[key] !== j[key]) out.push(`components.${name}.${key}`);
+    // A rerun command decides whether a red step turns green during the job: a job must not bring its own. Without one only the command factory
+    // works out itself can run. Main's `null` (off) is the human's: the merge would carry its removal to main.
+    const isOnAgain = c.rerun?.e2e === null && j.e2e !== null && j.rerun?.e2e === undefined;
+    if (isOnAgain || /** @type {const} */ (["test", "e2e"]).some((key) => j.rerun?.[key] && j.rerun[key] !== c.rerun?.[key])) out.push(`components.${name}.rerun`);
+    if (missing(c.gate, j.gate)) out.push(`components.${name}.gate`);
+    if (missing(c.paths, j.paths)) out.push(`components.${name}.paths`);
+  }
+  if (main.mainBranch !== job.mainBranch) out.push("mainBranch");
+  // The start command runs on the human's machine at a manual check: any new or changed one is theirs to approve.
+  if (job.app && job.app.start !== main.app?.start) out.push("app.start");
+  if (missing(main.gate, job.gate)) out.push("gate");
+  if (missing(job.ignore, main.ignore)) out.push("ignore"); // more ignored files = fewer checks
+  if (missing(main.hotspots, job.hotspots)) out.push("hotspots");
+  // A docs glob main lacks turns more diffs into "docs only" (code reviewer only); a missing
+  // migrations or perf glob drops what those lanes add.
+  for (const key of LANE_KEYS) {
+    const m = main.lanes[key]?.paths ?? [], j = job.lanes[key]?.paths ?? [];
+    if (key === "docs" ? missing(j, m) : missing(m, j)) out.push(`lanes.${key}`);
+  }
+  for (const [key, rule] of Object.entries(main.reviewers)) {
+    const j = job.reviewers[key];
+    if (!j || (rule.always && !j.always) || missing(rule.paths ?? [], j.paths ?? [])) out.push(`reviewers.${key}`);
+  }
+  return out;
+}
+
+/**
+ * The checks a job's config adds to the main branch's: a new component, a new gate step (of a
+ * component or the repo), a test or e2e command where main had none. They need no human. A new
+ * setup command is not a check: weakenedChecks names it.
+ * @param {ProjectConfig} main @param {ProjectConfig} job @returns {string[]} the added keys
+ */
+export function addedChecks(main, job) {
+  const extra = (/** @type {string[]} */ a, /** @type {string[]} */ b) => a.some((x) => !b.includes(x));
+  /** @type {string[]} */
+  const out = [];
+  for (const [name, j] of Object.entries(job.components)) {
+    const c = main.components[name];
+    if (!c) { out.push(`components.${name}`); continue; }
+    for (const key of /** @type {const} */ (["test", "e2e"])) if (!c[key] && j[key]) out.push(`components.${name}.${key}`);
+    if (extra(j.gate, c.gate)) out.push(`components.${name}.gate`);
+  }
+  if (extra(job.gate, main.gate)) out.push("gate");
+  return out;
+}
+
+/** @param {string} repo @returns {Promise<ProjectConfig>} */
+export async function loadConfig(repo) {
+  let text;
+  try { text = await readFile(join(repo, "factory/project.json"), "utf8"); }
+  catch { throw new FactoryError("no factory/project.json – run factory init", 2); }
+  let raw;
+  try { raw = JSON.parse(text); }
+  catch (e) { throw new FactoryError(`factory/project.json is not valid JSON: ${/** @type {Error} */ (e).message}`); }
+  return validateConfig(raw);
+}

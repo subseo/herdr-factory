@@ -1,0 +1,7 @@
+{
+  "name": "factory-band",
+  "version": "{{kitVersion}}",
+  "description": "The factory band: what the factory waits for, above the prompt.",
+  "author": { "name": "herdr-factory" },
+  "types": "./types/index.d.ts"
+}

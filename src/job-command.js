@@ -1,0 +1,73 @@
+// What factory live and factory test share: a command an agent gives, run in the worktree of its job or task, with its log in JOB.
+// The steps of factory check run through loggedRun too.
+import { appendFile, mkdir, stat } from "node:fs/promises";
+import { findJob, readBoard } from "./board.js";
+import { tooMuchText } from "./ctx.js";
+import { NOT_A_FOLDER } from "./design.js";
+import { FactoryError } from "./errors.js";
+import { jobMeta } from "./job-meta.js";
+import { assertTaskId } from "./names.js";
+import { irregularJobDir, jobPaths, repoRoot, taskPaths, worktreeBase } from "./repo.js";
+import { warmBuild } from "./seed.js";
+import { shWord } from "./send.js";
+import { JOB_PART, taskPart, useTemp } from "./temp-folder.js";
+import { isTestTaskId } from "./test-tasks.js";
+
+/** @typedef {import("./ctx.js").Ctx} Ctx */
+
+/** Before anything is made for a run: without its worktree there is nothing to run in. @param {string} dir @param {string} id @param {string|null} task */
+export async function assertWorktree(dir, id, task) {
+  if ((await stat(dir).catch(() => null))?.isDirectory()) return;
+  throw new FactoryError(task ? `${task}: no worktree at ${dir} – factory task start ${id} ${task}` : `${id}: no worktree at ${dir} – factory job start ${id}`, 3);
+}
+
+/**
+ * Finds what a command line names: the job, its folder (made when it is missing), the worktree to run in and the command.
+ * @param {Ctx} ctx
+ * @param {{id: string|undefined, task: string|undefined, words: string[], usage: string}} args `words`: what stands behind the job
+ * @returns {Promise<{repo: string, board: import("./board.js").Board, job: import("./board.js").Job, jobDir: string, dir: string, command: string,
+ *   temp: string, prefix: (kind: string) => string}>} `temp`: the temp folder of the job or task; `prefix`: how the names of this job's or task's
+ *   logs of a kind begin (`live-`, `live-t1-`)
+ */
+export async function jobCommand(ctx, { id, task, words, usage }) {
+  // One word is shell text (`-- "pnpm e2e && x"`); several are an argv: a word with spaces or
+  // shell characters is quoted, so `-- node "my script.js"` stays two words.
+  const command = (words.length === 1 ? words[0] : words.map(shWord).join(" ")).trim();
+  if (!id || !command) throw new FactoryError(`usage: ${usage}`, 2);
+  const repo = await repoRoot(ctx);
+  if (task) assertTaskId(task);
+  const board = await readBoard(repo);
+  const job = findJob(board, id);
+  // Agents write JOB: below a link the log and the result would land somewhere else.
+  const folder = await irregularJobDir(repo, id);
+  if (folder) throw new FactoryError(`${folder} ${NOT_A_FOLDER}: replace it with a real folder, then run the command again`, 3);
+  const wtBase = await worktreeBase(ctx, repo);
+  const jp = jobPaths(repo, wtBase, id);
+  const small = (await jobMeta(repo, id)).size === "S" && !(task && await isTestTaskId(jp.dir, task));
+  const inTask = task && !small;
+  const dir = inTask ? taskPaths(wtBase, id, task).worktree : jp.worktree;
+  await assertWorktree(dir, id, inTask ? task : null);
+  await mkdir(jp.dir, { recursive: true });
+  const temp = await useTemp(ctx, repo, job, inTask ? taskPart(task) : JOB_PART);
+  await warmBuild(ctx, repo, jp.worktree, dir);
+  return { repo, board, job, jobDir: jp.dir, dir, command, temp, prefix: (kind) => task ? `${kind}-${task}-` : `${kind}-` };
+}
+
+/** The seconds since `t0` (epoch ms), to a tenth. @param {number} t0 */
+export const secondsSince = (t0) => Math.round((Date.now() - t0) / 100) / 10;
+
+/**
+ * Runs a command once, and ends its output in the log with the line that says how it ended.
+ * @param {Ctx} ctx @param {string} command @param {Parameters<Ctx["sh"]>[1] & {logFile: string}} opts
+ * @returns {Promise<{code: number, seconds: number, timedOut?: true, tooMuch?: true}>}
+ */
+export async function loggedRun(ctx, command, opts) {
+  const t0 = Date.now();
+  const { code, timedOut, tooMuch } = await ctx.sh(command, opts);
+  const seconds = secondsSince(t0);
+  await appendFile(opts.logFile, `→ ${timedOut ? "time limit, " : ""}exit ${code} (${seconds}s)\n`);
+  return { code, seconds, ...(timedOut ? { timedOut } : {}), ...(tooMuch ? { tooMuch } : {}) };
+}
+
+/** How a run ended, for a line of text: `exit 1`. @param {{code?: number, tooMuch?: true}} [run] */
+export const exitText = (run) => `exit ${run?.code}${run?.tooMuch ? `, ${tooMuchText()}` : ""}`;
