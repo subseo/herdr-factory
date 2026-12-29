@@ -4,6 +4,9 @@ One section per version, newest first. `package.json` `version` is also the kit 
 `factory update` writes into a project's `factory/kit.lock.json`. Versions before 0.10.0 were
 not written down (0.9.0 is everything up to 2026-12-15).
 
+After 0.44.0 every section has the same form, and the notes of the GitHub release are made from it: a
+summary, then what applies of Before you update, New, Changed, Fixed and Security.
+
 ## 0.44.0 – 2026-12-28
 
 The kit holds nothing of one machine or one person any more, so a project works in a clone and for a team. MIT license.

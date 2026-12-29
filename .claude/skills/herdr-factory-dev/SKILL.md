@@ -50,14 +50,17 @@ maintainer's main checkout they are links into a private repo; without them, kee
 ## Going public
 
 A pushed branch is public at once and stays readable after a delete. So everything is checked before:
-1. The reviews are done and their CHANGES fixed, the version and `CHANGELOG.md` are right, everything is committed.
+1. The reviews are done and their CHANGES fixed, the version and its section in `CHANGELOG.md` are right (rule "Release notes" in CLAUDE.md), everything is committed.
 2. Ask the human for the push. Only then `git push -u origin <branch>`: the pre-push hook looks for
    private names, addresses, ignored files and secrets in every new commit and runs typecheck and tests.
    It cannot read pictures and archives: look at a new one yourself first.
    When it refuses, fix the commit that holds the problem (a later commit does not help). Never use `--no-verify`.
    No space left in `/tmp`: `TMPDIR=/dev/shm git push …`.
 3. `gh pr create` with a text without real project names; wait for green CI.
-4. Ask the human for the merge, then `gh pr merge --merge --delete-branch` and `git pull`. A tag and a release only when the human asks.
+4. Ask the human for the merge, then `gh pr merge --merge --delete-branch` and `git pull`.
+5. When the merge brought a new version, it gets a release: show the human the output of `node scripts/release-notes.mjs`,
+   and on their OK run `node scripts/release-notes.mjs | gh release create v<version> --target <sha of the merge> --title "herdr-factory <version>" --notes-file -`.
+   A mistake in the notes is fixed in `CHANGELOG.md`, never only on GitHub.
 
 A new clone has no hook: `node scripts/pre-push.mjs --install <file with the private names>`. A new
 private project gets its name into that file first.
