@@ -6,6 +6,11 @@ mod/jsconfig.json
 /.claude/settings.json
 /.claude/settings.local.json
 /.agents/
+/AGENTS.md
+/jsconfig.json
+# Private notes. No slash at the end: in the maintainer's clone they are links into another repo.
 /docs/backlog.md
-/docs/runs/
-/docs/superpowers/
+/docs/concepts
+/docs/pilot-*
+/docs/runs
+/docs/superpowers

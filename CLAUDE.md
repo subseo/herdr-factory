@@ -77,8 +77,10 @@ templates/project/   starting architecture.md and backlog.md for a new project (
 mod/                 the herdr panel (main.js, mod.json), installed by `factory mod install`
 test/                node:test suites (*.test.js), test/helpers/, test/fixtures/
 scripts/test.mjs     runs the suite with its own TMPDIR and removes it afterwards
+scripts/release-notes.mjs  the notes of a GitHub release, made from CHANGELOG.md
+scripts/pre-push.mjs the hook that checks every push to this public repo (see Conventions: Public repo)
 docs/design.md       design decisions (German)
-docs/superpowers/    specs/ and plans/ per change (superpowers brainstorming and writing-plans)
+docs/superpowers/    specs/ and plans/ per change (superpowers brainstorming and writing-plans); private, not in this repo
 README.md            what it is, the risks, the quick start (short, for people who see it for the first time)
 docs/manual.md       the user manual (English): every command, file and rule
 docs/concepts.md, lessons-learned.md, example-job.md   the ideas, what broke in real runs, one real job (English)
@@ -182,9 +184,18 @@ CHANGELOG.md         one section per version (see Conventions: Versions)
 - Versions: a change merged to main that changes behaviour (a command, flag, kit rule, board
   field) bumps the minor version in `package.json` (0.10.0 → 0.11.0); a fix without new
   behaviour bumps the patch; docs or backlog only: no bump. `package.json` is the kit version
-  too (`kit.lock.json` in projects). Add the version's lines to `CHANGELOG.md` in the same
+  too (`kit.lock.json` in projects). Add the version's section to `CHANGELOG.md` in the same
   commit. 1.0.0 is the human's call.
-- Push only when the human asks for it.
+- **Release notes** are the version's section in `CHANGELOG.md` (`test/release-notes.test.js` checks the
+  form). Write for somebody who uses the factory and never saw the code: first one or two sentences on
+  what gets better, then `### Before you update` (what breaks or must be done by hand), `### New`,
+  `### Changed`, `### Fixed`, `### Security`, only those that apply. One bullet per change: what happened
+  before, what happens now, the command or file it concerns. No internal names, review rounds or test
+  counts. A security fix says who was affected and what to do.
+- **Public repo**: a pushed branch is public at once. Push only when the human asks for it, never to
+  `main` (GitHub takes only pull requests with green CI) and never with `--no-verify`. The pre-push
+  hook (`scripts/pre-push.mjs`) refuses `main`, private names, addresses, ignored files, secrets and red
+  checks; it does not see the text of pull requests, issues and releases: no real project names there.
 
 ## Tests
 - `node:test` with `node:assert/strict`, one `test/<area>.test.js` per command or module.

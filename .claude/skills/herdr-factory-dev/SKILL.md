@@ -34,10 +34,36 @@ Pick the size first, then follow the matching path.
   (`superpowers:using-git-worktrees`), not on `main` directly.
 - **Verify** (`superpowers:verification-before-completion`): `pnpm run typecheck && pnpm run
   test` green, plus the checklist below.
-- **Finish**: `superpowers:finishing-a-development-branch`. Before the merge to main, bump the version and add
+- **Finish**: `superpowers:finishing-a-development-branch`, then "Going public" below. Before that, bump the version and add
   its `CHANGELOG.md` lines (rule in CLAUDE.md), and tick every built step in the plan: only what is
   really open (e.g. a manual check) stays `- [ ]`. Push only when the human asks for it; tell the
   human what is ready.
+
+## Private notes
+
+`docs/superpowers/`, `docs/runs/` and `docs/backlog.md` are not in this public repo. In the
+maintainer's main checkout they are links into a private repo; without them, keep such notes to yourself.
+- Always write them through the absolute path of the **main checkout**. In a worktree the links do not
+  exist: a spec written there is ignored by git and goes with the worktree.
+- Commit them in the private repo. Never replace a link by a file (`sed -i` does that).
+
+## Going public
+
+A pushed branch is public at once and stays readable after a delete. So everything is checked before:
+1. The reviews are done and their CHANGES fixed, the version and its section in `CHANGELOG.md` are right (rule "Release notes" in CLAUDE.md), everything is committed.
+2. Ask the human for the push. Only then `git push -u origin <branch>`: the pre-push hook looks for
+   private names, addresses, ignored files and secrets in every new commit and runs typecheck and tests.
+   It cannot read pictures and archives: look at a new one yourself first.
+   When it refuses, fix the commit that holds the problem (a later commit does not help). Never use `--no-verify`.
+   No space left in `/tmp`: `TMPDIR=/dev/shm git push …`.
+3. `gh pr create` with a text without real project names; wait for green CI.
+4. Ask the human for the merge, then `gh pr merge --merge --delete-branch` and `git pull`.
+5. When the merge brought a new version, it gets a release: show the human the output of `node scripts/release-notes.mjs`,
+   and on their OK run `node scripts/release-notes.mjs | gh release create v<version> --target <sha of the merge> --title "herdr-factory <version>" --notes-file -`.
+   A mistake in the notes is fixed in `CHANGELOG.md`, never only on GitHub.
+
+A new clone has no hook: `node scripts/pre-push.mjs --install <file with the private names>`. A new
+private project gets its name into that file first.
 
 ## Change checklist
 
@@ -77,7 +103,7 @@ Tests run against temp repos and a fake `hc`/`herdr-app`/`pi`. A change in how a
 in the panel or in pi is proven only in a real run:
 - CLI only: run `node bin/factory.js …` from your branch in a scratch repo under the
   scratchpad (`git init`, `factory init`), never against a real project.
-- Kit, panel, pi: the human pushes, runs `pnpm remove -g herdr-factory && pnpm add -g
+- Kit, panel, pi: after the merge on GitHub ("Going public") the human runs `pnpm remove -g herdr-factory && pnpm add -g
   github:…/herdr-factory` (without the remove pnpm keeps the old commit), then
   `factory update` (and `factory mod install` plus a herdr restart for the panel) in a test
   project such as project-c. List these `[manual]` checks for the human at the end.
