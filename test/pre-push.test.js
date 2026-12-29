@@ -110,6 +110,16 @@ test("AC4 the real gitleaks stops a token in what it is given", { skip: spawnSyn
 
 /** @type {[string, (s: Awaited<ReturnType<typeof setup>>) => string[] | void, RegExp][]} */
 const REFUSED = [
+  ["AC8 a push to main", (s) => {
+    commit(s.repo, { "a.txt": "x\n" });
+    return ["main"];
+  }, /main.*pull request/],
+  ["AC8 another branch pushed to main", (s) => {
+    git(s.repo, "switch", "-q", "-c", "feat/x");
+    commit(s.repo, { "a.txt": "x\n" });
+    return ["feat/x", "feat/x:main"];
+  }, /main.*pull request/],
+  ["AC8 the deletion of main", () => [":main"], /main.*pull request/],
   ["AC2 a file with a private name", (s) => commit(s.repo, { "a.txt": "see SECRET-project\n" }), /Secret-Project.*a\.txt/i],
   ["AC2 a private name a later commit removed", (s) => {
     commit(s.repo, { "a.txt": "secret-project\n" });

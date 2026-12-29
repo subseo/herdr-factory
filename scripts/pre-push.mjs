@@ -91,8 +91,11 @@ function noLeaks(bodies) {
 /** @param {string} list @param {string} remote */
 function check(list, remote) {
   const words = readList(list);
-  const refs = readFileSync(0, "utf8").split("\n").filter(Boolean).map((l) => l.split(" "))
-    .map(([, sha, name]) => ({ sha, name })).filter((r) => !/^0+$/.test(r.sha));
+  const pushed = readFileSync(0, "utf8").split("\n").filter(Boolean).map((l) => l.split(" "))
+    .map(([, sha, name]) => ({ sha, name }));
+  // GitHub refuses it too; this says it before the checks run, and what to do instead.
+  if (pushed.some((r) => r.name === "refs/heads/main")) refuse(["main takes no direct push: push a branch and open a pull request"]);
+  const refs = pushed.filter((r) => !/^0+$/.test(r.sha));
   if (!refs.length) return;
   /** @type {Set<string>} */
   const problems = new Set();

@@ -194,7 +194,7 @@ CHANGELOG.md         one section per version (see Conventions: Versions)
   counts. A security fix says who was affected and what to do.
 - **Public repo**: a pushed branch is public at once. Push only when the human asks for it, never to
   `main` (GitHub takes only pull requests with green CI) and never with `--no-verify`. The pre-push
-  hook (`scripts/pre-push.mjs`) refuses private names, addresses, ignored files, secrets and red
+  hook (`scripts/pre-push.mjs`) refuses `main`, private names, addresses, ignored files, secrets and red
   checks; it does not see the text of pull requests, issues and releases: no real project names there.
 
 ## Tests
