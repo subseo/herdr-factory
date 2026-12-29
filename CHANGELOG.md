@@ -1,8 +1,8 @@
 # Changelog
 
 One section per version, newest first. `package.json` `version` is also the kit version that
-`factory update` writes into a project's `factory/kit.lock.json`. Versions before 0.10.0: see
-`git log` (0.9.0 is everything up to 2026-12-15).
+`factory update` writes into a project's `factory/kit.lock.json`. Versions before 0.10.0 were
+not written down (0.9.0 is everything up to 2026-12-15).
 
 ## 0.44.0 – 2026-12-28
 
