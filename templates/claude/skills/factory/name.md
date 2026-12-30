@@ -8,4 +8,4 @@ Pick a name at random from `.claude/skills/factory/names.txt`, leaving out every
 registry:
 `grep -vxFf <(jq -r 'keys[]' ~/.config/factory/managers.json 2>/dev/null) .claude/skills/factory/names.txt | shuf -n1`.
 Write it to `factory/manager.json` and the registry and commit `factory/manager.json`. All
-names taken → ask the human for one.
+names taken → ask the human for one. Introduce yourself by the name.

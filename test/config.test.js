@@ -208,9 +208,9 @@ test("effort: unknown role, unknown level, no object", () => {
   assert.throws(() => validateConfig({ version: 1, effort: ["high"] }), /effort: must map roles to levels/);
 });
 
-test("DEFAULT_EFFORT has the keys of DEFAULT_MODELS; only security and the spec review are high", () => {
+test("DEFAULT_EFFORT has the keys of DEFAULT_MODELS; only security, the spec review and the debugger are high", () => {
   assert.deepEqual(Object.keys(DEFAULT_EFFORT).sort(), Object.keys(DEFAULT_MODELS).sort());
-  assert.deepEqual(Object.entries(DEFAULT_EFFORT).filter(([, e]) => e !== "medium"), [["security", "high"], ["spec-reviewer", "high"]]);
+  assert.deepEqual(Object.entries(DEFAULT_EFFORT).filter(([, e]) => e !== "medium"), [["security", "high"], ["spec-reviewer", "high"], ["debugger", "high"]]);
 });
 
 test("the default hotspots hold no manifest or lockfile; isManifest knows them by file name", () => {

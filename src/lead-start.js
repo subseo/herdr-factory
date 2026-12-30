@@ -1,7 +1,8 @@
 // Starts a job's lead in its terminal: a new one, or after a restart the same session once more. Herdr brings a session back without the
 // models of its subagents (its report holds 2 KB, they are about 33 KB), so the reviewers would run on the models of their files.
 import { agentCommand, namesSubagents } from "./harness.js";
-import { endTerminal, hcList, hcRun, herdrRename, isBusy, isShell, newId, ownTerminal } from "./herdr.js";
+import { endTerminal, hcList, hcRun, herdrSpaces, isBusy, isShell, newId, ownTerminal, whereIs } from "./herdr.js";
+import { nameWindows } from "./job-label.js";
 import { sourceLines } from "./job-meta.js";
 import { jobNames } from "./names.js";
 import { CODEX_BLOCK_ROLES, codexRole, startedPreset } from "./presets.js";
@@ -23,11 +24,12 @@ export async function openLead(ctx, repo, board, job, { lead, preset, resumed, t
   const wtBase = await worktreeBase(ctx, repo), p = jobPaths(repo, wtBase, job.id);
   const manager = ctx.env.HC_TERMINAL_ID ?? board.managerAddress ?? "unknown";
   const reviewLine = job.review?.length ? `Review: ${job.review.join(", ")}.` : "";
+  const bugLine = job.diagnose ? `Diagnosis: ${job.diagnose === "only" ? "only (the human asked for nothing else)" : "first"} ("Bug job" in your agent file).` : "";
   // Only the roles; what the lead does with them is in its agent file.
   const codexLine = preset.codex
     ? `Codex roles: ${CODEX_BLOCK_ROLES.filter((r) => codexRole(preset, r)).join(", ")} ("Codex roles" in your agent file).` : "";
   const message = session && told ? told
-    : [`Job ${job.id}. REPO=${repo}. JOB=${p.dir}. Manager=${manager}. Test terminal: ${jobNames({ id: job.id, lead }).tests}.`, ...sourceLines(repo, job), reviewLine, codexLine,
+    : [`Job ${job.id}. REPO=${repo}. JOB=${p.dir}. Manager=${manager}. Test terminal: ${jobNames({ id: job.id, lead }).tests}.`, ...sourceLines(repo, job), reviewLine, bugLine, codexLine,
       resumed ? "Resume this job from its files." : "", told?.replace(/\.?$/, ".") ?? "", "Read factory/README.md, then run the feature loop."].filter(Boolean).join(" ");
   const temp = await useTemp(ctx, repo, { id: job.id, lead }, JOB_PART);
   // Before the old terminal ends: when this fails, nothing is lost.
@@ -35,8 +37,8 @@ export async function openLead(ctx, repo, board, job, { lead, preset, resumed, t
   await endTerminal(ctx, lead, await jobDirs(ctx, repo, wtBase, job.id), replace);
   const at = space ?? newId("sp"), tab = newId("tb");
   const { address } = await hcRun(ctx, { name: lead, cwd: p.worktree, space: at, tab, outliveParent: true, keep: true, argv });
-  const warnings = [await herdrRename(ctx, "space.rename", { id: at, name: job.id }),
-    await herdrRename(ctx, "tab.rename", { id: tab, name: "lead" })].filter((w) => w !== null);
+  const pane = whereIs((await herdrSpaces(ctx)) ?? [], address)?.pane;
+  const warnings = await nameWindows(ctx, { ...job, lead }, { space: at, tab, pane });
   return { address, space: at, warnings };
 }
 

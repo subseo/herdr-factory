@@ -13,7 +13,7 @@ warn, a default). Never append to an open line when that changes its size: write
 Mark a reviewer claim you did not check with `(reviewer: …, unverified)` before the line's tag
 bracket (only the last bracket holds tags). `after:` only as SKILL.md's "Feature texts and
 notes" says. Each line is one of:
-- **job**: a proven bug or a security problem (also a `Flaky:` step: 3 jobs had it), or a `(finding F<n>, …)` line. Read the proof first.
+- **job**: a proven bug or a security problem (also a `Flaky:` step: 3 jobs had it), or a `(finding F<n>, …)` line. Read the proof first; with it the bug needs no `(diagnose)`.
   Move it above `## Triage` as `- [ ] <short title, 2–5 words> – <the item>`; the title names
   the job. Put it where it belongs in priority, not at the end by default, but below the open
   lines of a capability, unless it fixes a bug those features need: the autopilot takes lines

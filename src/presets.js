@@ -11,7 +11,7 @@ import { SETTINGS_SHOWN } from "./user-settings.js";
 /** @typedef {import("./board.js").Job} Job */
 /** @typedef {import("./user-settings.js").UserSettings} UserSettings */
 
-/** @typedef {"lead"|"developer"|"architect"|"spec-writer"|"code-reviewer"|"security-reviewer"|"ui-reviewer"|"ux-reviewer"|"approver"|"spec-reviewer"} Role */
+/** @typedef {"lead"|"developer"|"architect"|"spec-writer"|"code-reviewer"|"security-reviewer"|"ui-reviewer"|"ux-reviewer"|"approver"|"spec-reviewer"|"debugger"} Role */
 /** @typedef {"none"|"minimal"|"low"|"medium"|"high"|"xhigh"|"max"|"ultra"} Effort */
 /** @typedef {"manager"|"designer"|"recon"|"capability-planner"} ManagerRole */
 /** @typedef {"test-writer"|"code-reviewer"|"security-reviewer"|"ui-reviewer"|"ux-reviewer"|"architecture-reviewer"|"approver"|"spec-reviewer"} CodexRole */
@@ -30,11 +30,12 @@ import { SETTINGS_SHOWN } from "./user-settings.js";
 
 /** Roles in a preset, in this order. Role r is .claude/agents/factory-<r>.md. @type {Role[]} */
 export const ROLES = ["lead", "developer", "architect", "spec-writer", "code-reviewer",
-  "security-reviewer", "ui-reviewer", "ux-reviewer", "approver", "spec-reviewer"];
+  "security-reviewer", "ui-reviewer", "ux-reviewer", "approver", "spec-reviewer", "debugger"];
 
-/** Roles newer than many presets.json files and job branches: a preset need not name them (then the code
- *  reviewer's model counts), a worktree may lack their agent file. @type {Role[]} */
-export const OPTIONAL_ROLES = ["spec-reviewer"];
+/** Roles newer than many presets.json files and job branches: a worktree may lack their agent file, and a preset need not name
+ *  them. A pi or codex preset then gives them the model and effort of the role named here. @type {Partial<Record<Role, Role>>} */
+const FOLLOWS = { "spec-reviewer": "code-reviewer", debugger: "architect" };
+export const OPTIONAL_ROLES = /** @type {Role[]} */ (Object.keys(FOLLOWS));
 
 /**
  * The manager and its subagents, for `factory manager start` with a codex preset: optional, only in
@@ -85,7 +86,7 @@ export function managerModel(preset, role) {
  */
 const MODEL_KEY = { lead: "lead", developer: "developer", architect: "architect", "spec-writer": "spec-writer",
   "code-reviewer": "code", "security-reviewer": "security", "ui-reviewer": "ui", "ux-reviewer": "ux", approver: "approver",
-  "spec-reviewer": "spec-reviewer" };
+  "spec-reviewer": "spec-reviewer", debugger: "debugger" };
 
 /**
  * Reasoning efforts a codex preset may name per role: the values the OpenAI API names for
@@ -176,11 +177,10 @@ export function validatePresets(raw) {
   return presets;
 }
 
-/** An optional role on the code reviewer's model also takes its effort. @param {NonNullable<Preset["effort"]>} effort @param {unknown} named the preset's models as written */
+/** An optional role on another role's model (FOLLOWS) also takes its effort. @param {NonNullable<Preset["effort"]>} effort @param {unknown} named the preset's models as written */
 function withOptionalEffort(effort, named) {
-  const level = effort["code-reviewer"];
-  const roles = level ? OPTIONAL_ROLES.filter((r) => !effort[r] && !(isObject(named) && r in named)) : [];
-  return roles.length ? { ...effort, ...Object.fromEntries(roles.map((r) => [r, level])) } : effort;
+  const levels = OPTIONAL_ROLES.filter((r) => !effort[r] && !(isObject(named) && r in named)).map((r) => [r, effort[/** @type {Role} */ (FOLLOWS[r])]]).filter(([, level]) => level);
+  return levels.length ? { ...effort, ...Object.fromEntries(levels) } : effort;
 }
 
 const SUBAGENT_OF_MANAGER = "a claude preset may name only manager, not its subagents (their models are in factory/project.json)";
@@ -276,8 +276,8 @@ function checkModels(at, models, harness, problems) {
   }
   if (problems.length > before) return null;
   const named = /** @type {Preset["models"]} */ (models);
-  // pi and codex know no Claude model: an optional role takes the code reviewer's.
-  const optional = every ? Object.fromEntries(OPTIONAL_ROLES.map((r) => [r, named["code-reviewer"]])) : {};
+  // pi and codex know no Claude model: an optional role takes another role's.
+  const optional = every ? Object.fromEntries(OPTIONAL_ROLES.map((r) => [r, named[/** @type {Role} */ (FOLLOWS[r])]])) : {};
   return { ...builtinPreset().models, ...optional, ...named };
 }
 

@@ -48,8 +48,8 @@ test("status --for approve and rework: the jobs waiting for the human, oldest fi
     const c = s.ctx();
     assert.equal(await main(["status", "--for", action, "--json"], c), 0);
     assert.deepEqual(lastJson(c), { for: action, candidates: [
-      { id: "001-export", feature: "export", stage: "needs-human", waitingFor: "spec check" },
-      { id: "003-c", feature: "c", stage: "needs-human", waitingFor: "manual check" }] });
+      { id: "001-export", feature: "export", stage: "needs-human", waitingFor: "spec check", type: null, size: null },
+      { id: "003-c", feature: "c", stage: "needs-human", waitingFor: "manual check", type: null, size: null }] });
   }
 });
 

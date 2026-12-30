@@ -32,6 +32,7 @@ Sources: the capability, the brief, the answers in the questions file, `product.
 | Waits | You |
 |---|---|
 | spec check | review `PASS` → `factory approve <id> --night "<why>"`. Else a source answers what is open → write it into `JOB/rework-<n>.md`, `factory rework <id> <file> --night "<why>"` (the spec comes back). Else park |
+| diagnosis check | `PROVEN`: a source answers which way → `factory approve <id> --fix <n> --night "<why>"`. Else park; `NOT PROVEN`, `NO BUG` and an only-analyse job always, also with `decide: true` |
 | design check | run the designer, pick the artboard that fits the sources and the existing look: `factory approve <id> --design <v> --night "<why>"`. Never `none` |
 | manual check | `factory approve <id> --night "steps go on the morning list"` |
 | ESCALATE | a source answers it → a rework, at most two per job. Else park. Never an approve |

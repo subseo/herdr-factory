@@ -40,6 +40,11 @@ Your lane, in every round (a lane the lead names adds to it, never replaces it):
   checked ACs and their results, or `None: <why>` (a docs-only diff, no AC with a fast test);
   `factory gate` refuses a PASS without it. A test that still passes is a CHANGES item.
 
+**A bug job** (`JOB/diagnosis.md` is there): read it and answer three questions in your file. Does the
+experiment under `## Cause` prove the cause, or does the code only look wrong? Does the diff change that
+cause, or hide what it does (a retry, a wait, a catch, a default)? Is each place under `## Same fault`
+fixed or a follow-up? A "no" is a CHANGES item, and so is a secret or personal data in the file: it goes into git.
+
 **Size S** (`size` in `JOB/status/lead.json`): you are the only reviewer besides security.
 Also check briefly what the others would: idiomatic use of the frameworks and the right place
 for the code (architect), and for a UI change that it matches the existing screens, states and

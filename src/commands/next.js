@@ -159,7 +159,7 @@ register("next", {
       // Before anything changes: a refused line leaves the board, backlog, slots and worktrees as they were.
       if (line.brief) await readBrief(repo, line.brief).catch((e) => {
         throw e instanceof FactoryError ? new FactoryError(`${line.title}: ${e.message}`, 3) : e; });
-      const id = await createJob(repo, feature, { capability: line.cap, design: line.design, brief: line.brief, specCheck: line.specCheck,
+      const id = await createJob(repo, feature, { capability: line.cap, design: line.design, brief: line.brief, specCheck: line.specCheck, diagnose: line.diagnose ? "fix" : null,
         night: fill || scope?.includes(line) ? night?.run : null, fill });
       await writeTextAtomic(path, `${text.slice(0, line.start)}${text.slice(line.start, line.end).trimEnd().replace("- [ ]", "- [x]")} → ${id}${text.slice(line.end)}`);
       if (auto) await updateBoard(repo, (b) => {
@@ -230,6 +230,7 @@ async function moveToLater(ctx, repo, title) {
     const [line] = hits;
     const waits = all.find((l) => l !== line && [" ", "~"].includes(l.mark) && l.after.some((a) => a.toLowerCase() === line.title.toLowerCase()));
     const no = line.cap ? "it belongs to a capability" : line.brief ? "it has a brief, the human wants it built"
+      : line.diagnose ? "it is a bug somebody reported (diagnose)"
       : /\(finding F\d+, /.test(line.feature) ? "it is a finding the human sent to the backlog" : waits ? `"${waits.title}" waits for it (after:)`
       : isFlaky(line.feature) ? "a flaky step waits by itself, make it a job or drop it" : !itemFiles(line.feature, tracked).length ? "it names no file git tracks: no job would ever find it" : null;
     if (no) throw new FactoryError(`"${line.title}" stays in the backlog: ${no}`, 3);

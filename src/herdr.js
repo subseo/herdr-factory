@@ -161,6 +161,6 @@ export async function startedSince(ctx, to, turn) {
   return !!t && (t.status === "working" || Number(t.turn) > turn);
 }
 
-/** Rename a space or tab that `hc run` just asked for (retried for about 3 s). */
-/** @param {Ctx} ctx @param {"space.rename"|"tab.rename"} action @param {{id: string, name: string}} payload */
+/** Rename a space, tab or pane that `hc run` just asked for (retried for about 3 s). */
+/** @param {Ctx} ctx @param {"space.rename"|"tab.rename"|"pane.rename"} action @param {{id: string, name: string}|{pane: string, name: string}} payload */
 export const herdrRename = (ctx, action, payload) => herdrDo(ctx, action, payload, { tries: 10 });

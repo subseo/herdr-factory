@@ -54,6 +54,7 @@ the template): a new tool.
      with the project's design rule files, fonts, themes and widths if there is a UI;
      `## Patterns` with real file paths); `factory/decisions.md`: the decisions the code shows
      and the human confirmed;
+   - write `factory/local/factory-debugger.md` (below);
    - do "Project setup" in `factory/README.md` for the existing code: `project.json`, the
      component files, the UI test setup and `design.render` if there is a web UI;
    - ask the human to read the new files like code, and suggest the commit (`.claude/` and
@@ -61,5 +62,18 @@ the template): a new tool.
      what is committed on `{{mainBranch}}`.
 
 **A repo already set up** (`architecture.md` holds project text): add only what is missing:
-`factory/product.md`, `factory/decisions.md`, `## Patterns`. Run `factory-recon` and ask (as
+`factory/product.md`, `factory/decisions.md`, `## Patterns`, `factory/local/factory-debugger.md`. Run `factory-recon` and ask (as
 for a repo with code) only for those; then suggest the commit, and after it `factory doctor`.
+
+## What the debugger needs
+
+`factory/local/factory-debugger.md`, for the `factory-debugger` of a bug job, at most about 40 lines. One
+`factory-recon` run collects it from the code and the scripts:
+- where the logs are, for the installed app and for a dev stack, and how to read them;
+- where the data is and how to read it read only (the exact command), and how to make a copy to try things on;
+- how to start the app or one part of it beside the human's own, with its own data and ports, and stop it;
+- which outside services a bug can depend on (providers, models, browsers).
+
+Ask the human only one thing: which real accounts and keys the debugger may use, and for what. Write where
+they are, never the values. Without an answer: none. Then commit the file: worktrees only see what is
+committed on `{{mainBranch}}`.

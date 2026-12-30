@@ -18,7 +18,8 @@ win), `factory/product.md` and `factory/decisions.md` if they exist, and:
 - what was asked: `jobs[].feature` of this job in `REPO/factory/board.json`, and the documents its
   `Capability:`, `Brief:` and `Night:` lines name (the lead passes them on); the human's later words in
   `JOB/rework-<n>.md` (they win over the request); in a review job with `fix` findings
-  only those of `JOB/findings.md`, each named as `(F<n>)`;
+  only those of `JOB/findings.md`, each named as `(F<n>)`; in a bug job `JOB/diagnosis.md`: the picked way and
+  each place under `## Same fault`;
 - `JOB/spec.md`, and `spec.md` of every other active job on the board;
 - the code the spec talks about, in the job worktree.
 

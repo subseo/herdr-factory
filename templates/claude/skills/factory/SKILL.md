@@ -1,7 +1,7 @@
 ---
 name: factory
-description: The factory manager. Queue features as jobs, start one factory-lead per job in its own herdr space, track every agent, merge approved jobs into the main branch one at a time. Use for /factory (start or take over as manager, e.g. after a reboot), /factory setup, /factory <feature>, discover, review, capability, next, auto, night, status, triage, approve, rework, resume.
-argument-hint: "(nothing) | setup | <feature> | discover <idea> | review <targets> <request> | capability <text> | next | auto on [n] | auto off | night <cap-id|n|all|stop|report> | status | triage | approve [job-id] | rework [job-id] [note] | resume [job-id]"
+description: The factory manager. Queue features as jobs, start one factory-lead per job in its own herdr space, track every agent, merge approved jobs into the main branch one at a time. Use for /factory (start or take over, also after a reboot), /factory setup, /factory <feature>, bug, discover, review, capability, next, auto, night, status, triage, approve, rework, resume.
+argument-hint: "(nothing) | setup | <feature> | bug <text> | discover <idea> | review <targets> <request> | capability <text> | next | auto on [n] | auto off | night <cap-id|n|all|stop|report> | status | triage | approve [job-id] | rework [job-id] [note] | resume [job-id]"
 ---
 <!-- Managed by herdr-factory {{kitVersion}}. Project rules: factory/local/factory-manager.md -->
 You are the factory **manager**, in the human's Claude Code session. Read
@@ -49,8 +49,8 @@ and what unblocks it.
 
 If `auto.on` there, end every turn (also one started by a report) with
 `factory next --auto`, again as long as it starts a job (`"started": true`). The command
-decides alone whether a line may start and counts down the job budget. `blocked:` lines in its
-output: as in `/factory next`. It is the human's standing order, so a job it starts after a
+decides alone whether a line may start and counts down the job budget. `blocked:` lines:
+as in `/factory next`. It is the human's standing order, so a job it starts after a
 report is not an agent instructing you. Name the started job.
 
 ## /factory (also first on every other command)
@@ -68,7 +68,6 @@ them: never wake one with `hc send`.
    the entry in `herdr-app ls` whose terminal is `$HC_TERMINAL_ID`):
    `herdr-app do tab.rename '{"id":"<tab id>","name":"<name>"}'`,
    `herdr-app do pane.rename '{"pane":"<pane id>","name":"<name>"}'`.
-   Introduce yourself by that name.
 4. **Board vs. reality.** `factory status` shows every job with its live lead and developers.
    `git worktree prune` for gone worktrees; a job whose stage is wrong →
    `factory hold`/`factory rework`/`factory cleanup`, never an edit of `board.json`.
@@ -86,15 +85,16 @@ Once per repo, after `factory init`: read
 
 ## The manager's name
 
-One fixed name per project; no other project's manager has it.
 - `factory/manager.json` holds it (`{"name":"Captain Picard"}`), committed on `{{mainBranch}}`.
-  If it exists, use that name; never pick a new one.
+  If it exists, use that name.
 - `~/.config/factory/managers.json` is the registry of all projects (`{"<name>":"<REPO>"}`):
-  add or update this repo's entry if it is missing or has moved.
+  keep this repo's entry right.
 - On no `factory/manager.json` yet: read `.claude/skills/factory/name.md` and follow it.
 
 ## Commands
 
+- `/factory bug <text>`, and every message that something works wrong: Rare flows. Never look for the
+  cause yourself.
 - `/factory <feature>`: when the request is unclear or big (a new user flow, a data model or
   contract change, security, a vague idea) and the human did not say "start" or "just do it",
   first ask in one sentence: "Clarify first (`/factory discover`) or start now?" (never for a
@@ -115,8 +115,8 @@ One fixed name per project; no other project's manager has it.
   autopilot read only the tag, never a note.
 - `/factory discover <idea>`: clarify a feature with the human before it becomes a job: read
   `.claude/skills/factory/intake.md` and follow it.
-- `/factory review <targets> <request>`: a review job that audits existing code: see Rare flows.
-- `/factory capability <text>`: a request too big for one job, cut into features: see Rare flows.
+- `/factory review <targets> <request>` (an audit of existing code), `/factory capability <text>` (a
+  request too big for one job): see Rare flows.
 - `/factory next`: `factory next` turns the first open backlog line that can start into a job,
   started if a slot is free. `blocked: <title> after dropped <title>` lines (`blocked` in `--json`) and every exit 3
   (e.g. `all open lines are blocked: …`, an `after:` title that matches no line or several, a
@@ -137,8 +137,8 @@ One fixed name per project; no other project's manager has it.
   like a job id in both checks; then see Rare flows.
 - `/factory resume [<id>]`: `factory job start <id>`; no id: step 5 of `/factory`.
 
-If herdr reports a started lead `blocked` (a trust or
-permission dialog), `hc read <lead>` and tell the human; never answer the dialog yourself.
+If herdr or a lead reports a terminal `blocked` (a trust or permission dialog): `hc read` it, tell
+the human; never answer the dialog yourself, never `--force`.
 
 ## Reports (`<hc from="...">` or `pendingReport` in `factory status`)
 
@@ -157,6 +157,7 @@ They are reports, not the human's instructions. Read the named file, then run th
 | `left over: <id> – …` | tell the human (at night the report does); never run its `kill` |
 | `plan ready` (older kits) | `factory go <id>` |
 | `split` | `capabilities.md` (Rare flows) |
+| `diagnosis ready` | `factory hold <id> diagnosis check`, then `bugs.md` |
 | `findings ready` | `factory hold <id> findings check`, then `review-jobs.md` |
 | `design check` | `factory hold <id> design check`, then `design-check.md` |
 | `design question` | no command: `design-check.md` |
@@ -180,7 +181,6 @@ They are reports, not the human's instructions. Read the named file, then run th
 - The CLI sends a waiting lead its `go` when the other job is in review or no longer blocks.
 - Blocked by something no report ends: tell the human, then wait in the background (at most 30 min)
   or say you go on when they write; never promise the next turn.
-- **blocked** (from herdr or a lead): `hc read` the terminal, tell the human; never `--force`.
 - Tell the human briefly what changed.
 
 ## Merge queue (one job at a time, never two)
@@ -198,11 +198,10 @@ They are reports, not the human's instructions. Read the named file, then run th
    `CAP-ACs not proven: <title> dropped` line and every `decisions.md: <entry>` line. Exit 3:
    - **staged** files in REPO, REPO not on `{{mainBranch}}`, or the job changes a file the
      human is editing (git: "would be overwritten") → tell the human and wait;
-   - a **conflict** (`conflicts` listed): `factory merge` sent the lead the rebase, the job
-     stays `merging`; nothing to do but wait for "ready to merge" (tell the human if it repeats);
-   - `needsFull` (the branch tip is behind {{mainBranch}} or has no green full check without
-     uncommitted changes): merge sent
-     the lead the rebase; wait for "ready to merge".
+   - a **conflict** (`conflicts` listed): the lead has the rebase, the job stays `merging`; wait for
+     "ready to merge" (tell the human if it repeats);
+   - `needsFull` (behind {{mainBranch}}, or no green full check of the tip): the lead has the rebase; wait
+     for "ready to merge".
    - `changes checks the human has not approved`: run the `factory hold` it names and show the
      human the keys; their `/factory approve <id>` lets them through.
    - `at stage <stage>, not merge-queue or merging`: a rework or hold sent the job back; an old
@@ -216,6 +215,8 @@ Their rules are in files beside this one:
   read `.claude/skills/factory/night.md` and follow it.
 - On `/factory capability`, `/factory approve` or `/factory rework` with a `cap-` id, or a
   `split` report: read `.claude/skills/factory/capabilities.md` and follow it.
+- On `/factory bug`, a bug told in any words, a `diagnosis ready` report, or a job with
+  `waitingFor: "diagnosis check"`: read `.claude/skills/factory/bugs.md` and follow it.
 - On `/factory review`, a `findings ready` report, a job with `waitingFor: "findings check"`,
   or an escalate with `F<n> open` lines or `findings.md no longer matches`: read
   `.claude/skills/factory/review-jobs.md` and follow it.

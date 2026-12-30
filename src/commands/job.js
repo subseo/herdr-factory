@@ -6,6 +6,7 @@ import { register } from "../cli.js";
 import { findJob, readBoard, updateBoard } from "../board.js";
 import { loadConfig } from "../config.js";
 import { FactoryError } from "../errors.js";
+import { fixedType } from "../job-label.js";
 import { exists } from "../files.js";
 import { codexTrustCheck } from "../codex-trust.js";
 import { codexBlocker } from "../harness.js";
@@ -60,41 +61,47 @@ export async function ensureWorktree(ctx, repo, branch, worktree, from) {
  * Add a queued job for a feature. `preset`: a name checked by the caller, or null (fixed at the first start).
  * `specCheck`: the human checks the spec before the plan, also at size M.
  * `design`: the human picks an artboard before the plan (the key is written only when true).
+ * `diagnose`: a bug job, the cause comes before the spec ("only": the human wants just the analysis).
  * `review`: the checked review targets (checkTargets), or null for a normal job.
  * `night`: the night run it belongs to, unless that ended meanwhile.
  * `fill`: it fills a free slot of that run; refused (exit 3) when the run ended or the slot is gone.
  * @param {string} repo @param {string} feature
- * @param {{capability?: string|null, preset?: string|null, specCheck?: boolean, design?: boolean, review?: string[]|null, brief?: string|null, night?: string|null, fill?: boolean}} [opts]
+ * @param {{capability?: string|null, preset?: string|null, specCheck?: boolean, design?: boolean, review?: string[]|null, diagnose?: "fix"|"only"|null, brief?: string|null, night?: string|null, fill?: boolean}} [opts]
  * @returns {Promise<string>} the job id
  */
-export async function createJob(repo, feature, { capability = null, preset = null, specCheck = false, design = false, review = null, brief = null, night = null, fill = false } = {}) {
+export async function createJob(repo, feature, { capability = null, preset = null, specCheck = false, design = false, review = null, diagnose = null, brief = null, night = null, fill = false } = {}) {
   const { maxParallel } = fill ? await loadConfig(repo) : { maxParallel: 0 };
   let id = "";
+  const type = fixedType({ review, ...(diagnose ? { diagnose } : {}) });
   await updateBoard(repo, (b) => {
     id = nextJobId(b.jobs.map((j) => j.id), feature);
     const inRun = night !== null && b.night?.run === night && !b.night.ended;
     if (fill && !(inRun && roomToFill(b, maxParallel, holdsSlot))) throw new FactoryError("the night run ended or its slots are taken: nothing started", 3);
     if (inRun) b.night?.jobs.push(id);
     b.jobs.push({ id, feature, branch: `factory/${id}`, stage: "queued", capability, waitingFor: null,
-      lead: null, space: null, preset, specCheck, ...(design ? { design: true } : {}), ...(brief ? { brief } : {}), review,
+      lead: null, space: null, preset, specCheck, ...(design ? { design: true } : {}), ...(brief ? { brief } : {}), review, ...(diagnose ? { diagnose } : {}), ...(type ? { type } : {}),
       ...(inRun ? { night, specReview: true, ...(fill ? { fill: true } : {}) } : {}) });
     b.queue.push(id);
   });
   return id;
 }
 
-const JOB_NEW_USAGE = 'factory job new [--preset <name>] [--spec-check] [--design] [--review <target>]… "<feature>"';
+const JOB_NEW_USAGE = 'factory job new [--preset <name>] [--spec-check] [--design] [--diagnose | --diagnose-only | --review <target>…] "<feature>"';
 
 register("job new", {
-  summary: "Add a job for a feature to the board's queue, optionally with a preset (else the active one at its first start), a spec check by the human also at size M, a design check (the human picks an artboard before the plan), and review targets (a review job: an audit of existing code)",
+  summary: "Add a job for a feature to the board's queue, optionally with a preset (else the active one at its first start), a spec check by the human also at size M, a design check (the human picks an artboard before the plan), a diagnosis first (a bug job: the cause is proven before anything is planned), and review targets (a review job: an audit of existing code)",
   usage: JOB_NEW_USAGE,
-  options: { preset: { type: "string" }, "spec-check": { type: "boolean" }, design: { type: "boolean" }, review: { type: "string", multiple: true } },
+  options: { preset: { type: "string" }, "spec-check": { type: "boolean" }, design: { type: "boolean" },
+    diagnose: { type: "boolean" }, "diagnose-only": { type: "boolean" }, review: { type: "string", multiple: true } },
   async run(ctx, { positionals, values }) {
     const feature = positionals.join(" ").trim();
     if (!feature) throw new FactoryError(`usage: ${JOB_NEW_USAGE}`, 2);
     const name = typeof values.preset === "string" ? presetName(values.preset) : null;
     const specCheck = values["spec-check"] === true;
     const design = values.design === true;
+    const typed = Array.isArray(values.review) ? values.review.map(String) : [];
+    const diagnose = values["diagnose-only"] === true ? "only" : values.diagnose === true ? "fix" : null;
+    if (diagnose && typed.length) throw new FactoryError(`a job is a bug job or a review job, not both\nusage: ${JOB_NEW_USAGE}`, 2);
     // Checked before the board changes: a refused name adds no job.
     if (name !== null) {
       const settings = await readUserSettings(ctx);
@@ -103,11 +110,10 @@ register("job new", {
       assertPiOn(preset, settings);
     }
     const repo = await repoRoot(ctx);
-    const typed = Array.isArray(values.review) ? values.review.map(String) : [];
     const review = typed.length ? await checkTargets(ctx, repo, (await loadConfig(repo)).mainBranch, typed) : null;
-    const id = await createJob(repo, feature, { preset: name, specCheck, design, review });
-    return { data: { id, preset: name, specCheck, design, review },
-      text: `queued ${id}${design ? " (design check)" : specCheck ? " (spec check)" : ""}${review ? ` (review: ${review.join(", ")})` : ""}` };
+    const id = await createJob(repo, feature, { preset: name, specCheck, design, diagnose, review });
+    return { data: { id, preset: name, specCheck, design, ...(diagnose ? { diagnose } : {}), review },
+      text: `queued ${id}${diagnose ? ` (bug: ${diagnose === "only" ? "only the diagnosis" : "diagnosis first"})` : ""}${design ? " (design check)" : specCheck ? " (spec check)" : ""}${review ? ` (review: ${review.join(", ")})` : ""}` };
   },
 });
 

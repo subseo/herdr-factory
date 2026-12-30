@@ -61,7 +61,7 @@ export const REV_ROLES = { ...REVIEWER_ROLES, approver: "approver", spec: "spec-
 /** @type {Record<string, string>} */
 export const DEFAULT_MODELS = { lead: "sonnet", developer: "opus", "spec-writer": "opus", architect: "opus",
   security: "opus", approver: "opus", code: "sonnet", ux: "sonnet", ui: "sonnet", "capability-planner": "opus",
-  designer: "opus", recon: "sonnet", "spec-reviewer": "opus" };
+  designer: "opus", recon: "sonnet", "spec-reviewer": "opus", debugger: "opus" };
 
 /** @typedef {"low"|"medium"|"high"|"xhigh"|"max"} ClaudeEffort */
 
@@ -71,7 +71,7 @@ export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 /** Effort per role of the Claude agents, same keys as DEFAULT_MODELS. @type {Record<string, ClaudeEffort>} */
 export const DEFAULT_EFFORT = { lead: "medium", developer: "medium", "spec-writer": "medium", architect: "medium",
   security: "high", approver: "medium", code: "medium", ux: "medium", ui: "medium", "capability-planner": "medium",
-  designer: "medium", recon: "medium", "spec-reviewer": "high" };
+  designer: "medium", recon: "medium", "spec-reviewer": "high", debugger: "high" };
 
 /** Files that count for no component (docs): a change of only these runs just the repo gate. */
 export const DEFAULT_IGNORE = ["**/*.md", "**/*.mdx"];

@@ -10,6 +10,7 @@ import { codexTrustCheck } from "../codex-trust.js";
 import { agentCommand, codexBlocker } from "../harness.js";
 import { endTerminal, hcList, hcRun, herdrRename, isShell, newId, ownTerminal } from "../herdr.js";
 import { DESIGN_CHECK } from "../design-pick.js";
+import { DIAGNOSIS_CHECK } from "../diagnosis.js";
 import { FINDINGS_CHECK } from "../findings.js";
 import { assertTaskId, jobNames } from "../names.js";
 import { assertTaskNumbers, parsePlanTasks, taskForRef, waitsFor } from "../plan.js";
@@ -81,7 +82,7 @@ function testWriterLine(tasks, job) {
 /** The stages before factory go, and the one of a job it told to wait. */
 const BEFORE_GO = ["spec", "audit", "waiting"];
 /** What the human answers before anything is built on it. */
-const BEFORE_BUILD = ["spec check", DESIGN_CHECK, FINDINGS_CHECK];
+const BEFORE_BUILD = [DIAGNOSIS_CHECK, "spec check", DESIGN_CHECK, FINDINGS_CHECK];
 
 register("task start", {
   summary: "Start a developer, or the test-writer, for one task of a job's plan in its own worktree and tab",

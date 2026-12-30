@@ -1,10 +1,11 @@
 // A job's size and type: the size from the board once factory status set or factory go fixed it
-// there, else (jobs started before) from JOB/status/lead.json; the type from lead.json.
+// there, else (jobs started before) from JOB/status/lead.json; the type the same way.
 import { join } from "node:path";
 import { findJob, readBoard } from "./board.js";
 import { briefPath } from "./briefs.js";
 import { capPath } from "./capabilities.js";
 import { FactoryError } from "./errors.js";
+import { typeOf } from "./job-label.js";
 import { brokenMessage, readStatus } from "./status-file.js";
 
 export const SIZES = ["S", "M", "L"];
@@ -23,7 +24,7 @@ export async function jobMeta(repo, id) {
   if (!board && lead.broken) throw new FactoryError(brokenMessage(id, "lead"), 3);
   const own = typeof lead.data.size === "string" && SIZES.includes(lead.data.size) ? lead.data.size : "M";
   const size = /** @type {"S"|"M"|"L"} */ (board ?? own);
-  return { size, type: typeof lead.data.type === "string" ? lead.data.type : "feature" };
+  return { size, type: typeOf(job, lead.data) ?? "feature" };
 }
 
 /** A night run's questions with the human's answers. @param {string} repo @param {string} run */

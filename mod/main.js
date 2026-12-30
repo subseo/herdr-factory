@@ -20,7 +20,7 @@ const jobStage = (job, lead) => MANAGER_STAGES.includes(job.stage) || (lead.stag
   ? job.stage ?? "queued" : lead.stage ?? job.stage ?? "queued";
 // As factory status: a stale "waiting" (the go came) has a stale doing line too.
 const leadDoing = (job, lead) => lead.stage === "waiting" && !job.waitingFor ? null : lead.doing ?? null;
-const STAGE_AT = { queued: -1, spec: 0, audit: 0, plan: 1, waiting: 1, build: 2, integrate: 3,
+const STAGE_AT = { queued: -1, diagnose: 0, spec: 0, audit: 0, plan: 1, waiting: 1, build: 2, integrate: 3,
   review: 4, polish: 4, approve: 5, "needs-human": 5, "merge-queue": 6, merging: 6, merged: 7, split: 7 };
 // Same keys and order as REVIEWER_KEYS in src/config.js (test/mod.test.js checks it).
 const REVIEWERS = [["security", "factory-security-reviewer"], ["ux", "factory-ux-reviewer"], ["ui", "factory-ui-reviewer"],
@@ -74,6 +74,12 @@ const capProgress = (text, board) => {
   }
   return [...caps.values()].filter((c) => !(c.merged > 0 && c.merged + c.dropped === c.total))
     .map(({ id, merged, total, held }) => ({ id, merged, total, held }));
+};
+// As typeOf and typeWord in src/job-label.js: the board's type, a review or bug job's, else what an older kit's lead wrote; null when nobody said it.
+const TYPES = ["feature", "bugfix", "refactor", "chore", "skeleton", "review"];
+const typeWord = (job, lead) => {
+  const type = [job.type, job.review?.length ? "review" : job.diagnose ? "bugfix" : null, lead.type].find((x) => TYPES.includes(x)) ?? null;
+  return type === "bugfix" ? "bug" : type;
 };
 // As jobNames(job).lead in src/names.js: the lead name the board keeps, else "lead-001" for job 001-export.
 const leadName = (job) => job.lead ?? `lead-${job.id.split("-")[0]}`;
@@ -243,6 +249,7 @@ export default class Factory extends View {
       const taskState = lead.tasks ?? {};
       // Mirrors jobMeta (src/job-meta.js): the board's size wins over lead.json. XL is shown as is.
       const size = line(job.size ?? lead.size);
+      const type = typeWord(job, lead);
 
       const card = (task) => {
         const name = devName(job, task); // when the status file lost its terminal field
@@ -273,7 +280,7 @@ export default class Factory extends View {
             .child(`${key}${v === "PASS" ? " ✓" : v === "CHANGES" ? " ✕" : skipped ? " –" : ""}`);
         }));
 
-      const files = [["spec.md", "spec"], ["findings.md", "findings"], ["plan.md", "plan"], ["review-plan.md", `plan check${d.planCheck ? ` ${d.planCheck}` : ""}`],
+      const files = [["diagnosis.md", "diagnosis"], ["spec.md", "spec"], ["findings.md", "findings"], ["plan.md", "plan"], ["review-plan.md", `plan check${d.planCheck ? ` ${d.planCheck}` : ""}`],
         ["integration.md", "integration"], ["follow-ups.md", "follow-ups"], ["decision.md", d.decision ?? "decision"]].filter(([f]) => d.has.has(f));
 
       return v_flex().id(`job-${job.id}`).w_full().p(10).gap(8).rounded(9).bg(t.surface).border_1()
@@ -283,6 +290,7 @@ export default class Factory extends View {
             .child(h_flex().gap(6).items_center().child(dot(designerWorking ? "working" : leadT?.status ?? (leadT ? "idle" : null))).child(div().font_semibold().child(job.id))))
           .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(line(leadDoing(job, lead)) || line(job.feature)))
           .when(lead.round > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`round ${lead.round}`)))
+          .when(!!type, (el) => el.child(pill(type, t.muted, false)))
           .when(!!size, (el) => el.child(pill(size, t.muted, false)))
           .when(!!job.design, (el) => el.child(pill("design", t.muted, false)))
           .when(!!job.specCheck && !job.design, (el) => el.child(pill("spec check", t.muted, false)))

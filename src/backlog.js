@@ -2,7 +2,7 @@
 import { join } from "node:path";
 import { withLock } from "./lock.js";
 
-/** @typedef {{lineNo: number, start: number, end: number, mark: " "|"x"|"~"|"-"|"?", title: string, feature: string, cap: string|null, after: string[], brief: string|null, design: boolean, specCheck: boolean, jobId: string|null, splitInto: string|null, triage: boolean, badTag: string|null}} BacklogLine */
+/** @typedef {{lineNo: number, start: number, end: number, mark: " "|"x"|"~"|"-"|"?", title: string, feature: string, cap: string|null, after: string[], brief: string|null, design: boolean, specCheck: boolean, diagnose: boolean, jobId: string|null, splitInto: string|null, triage: boolean, badTag: string|null}} BacklogLine */
 /** @typedef {{merged: (jobId: string) => boolean, capDone: (capId: string) => boolean}} BacklogState */
 
 /**
@@ -16,20 +16,20 @@ const LINE = /^- \[([ x~?-])\] (.*)$/;
 const JOB_ID = / → (\d{3,}-[a-z0-9-]+)$/;
 const SPLIT = / \(split into (cap-[a-z0-9-]+)\)$/;
 const DROPPED = / \(dropped: .*\)$/;
-// The tag bracket: keys in the order cap, after, brief, design, spec check (cap and brief never together; see parseTags).
+// The tag bracket: keys in the order cap, after, brief, design, spec check, diagnose (cap and brief never together; see parseTags).
 const BRACKET = / \(([^()]+)\)$/;
 const BRIEF = /(?:^|, )brief: ([a-z0-9-]+)$/;
 const KEYS = /^(?:cap: ([^,()]+)(?:, after: (.+))?|after: (.+))$/;
 // A trailing bracket that looks like tags but is not the exact form; "(design system work)" stays
 // text. Stays in step with parseTags.
-const LOOSE_TAGS = /\(\s*(?:(?:cap|after|brief)\s*:[^()]*|design\s*(?:[:,][^()]*)?|spec[\s-]*check\s*(?:[:,][^()]*)?)\)\s*$/i;
+const LOOSE_TAGS = /\(\s*(?:(?:cap|after|brief)\s*:[^()]*|design\s*(?:[:,][^()]*)?|spec[\s-]*check\s*(?:[:,][^()]*)?|diagnose(?:[\s-]+only)?\s*(?:[:,][^()]*)?)\)\s*$/i;
 const TRIAGE = /^## Triage[ \t]*$/;
 
 /**
  * The keys of a tag bracket's text, or null when it is not the exact form. The flags are taken off
- * the end first ("spec check", "design", then "brief: <slug>"), so a trailing ", design" is a key,
+ * the end first ("diagnose", "spec check", "design", then "brief: <slug>"), so a trailing ", design" is a key,
  * never part of the last "after:" title.
- * @param {string} inner @returns {{cap: string|null, after: string|null, brief: string|null, design: boolean, specCheck: boolean}|null}
+ * @param {string} inner @returns {{cap: string|null, after: string|null, brief: string|null, design: boolean, specCheck: boolean, diagnose: boolean}|null}
  */
 function parseTags(inner) {
   let rest = inner;
@@ -40,15 +40,16 @@ function parseTags(inner) {
     rest = rest.slice(0, -(word.length + 2));
     return true;
   };
+  const diagnose = peel("diagnose");
   const specCheck = peel("spec check");
   const design = peel("design");
   const b = BRIEF.exec(rest);
   if (b) rest = rest.slice(0, b.index);
   const brief = b ? b[1] : null;
-  if (!rest) return brief || design || specCheck ? { cap: null, after: null, brief, design, specCheck } : null;
+  if (!rest) return brief || design || specCheck || diagnose ? { cap: null, after: null, brief, design, specCheck, diagnose } : null;
   const m = KEYS.exec(rest);
   if (!m || (m[1] && brief)) return null;
-  return { cap: m[1] ?? null, after: m[2] ?? m[3] ?? null, brief, design, specCheck };
+  return { cap: m[1] ?? null, after: m[2] ?? m[3] ?? null, brief, design, specCheck, diagnose };
 }
 
 /** Lists only the "- [.]" lines. @param {string} text @returns {BacklogLine[]} */
@@ -82,7 +83,7 @@ export function parseBacklog(text) {
       title: (dash < 0 ? rest : rest.slice(0, dash)).trim(), feature: rest,
       cap: tags?.cap?.trim() ?? null,
       after: afterText ? afterText.split(" & ").map((t) => t.trim()).filter(Boolean) : [],
-      brief: tags?.brief ?? null, design: !!tags?.design, specCheck: !!tags?.specCheck,
+      brief: tags?.brief ?? null, design: !!tags?.design, specCheck: !!tags?.specCheck, diagnose: !!tags?.diagnose,
       jobId: id ? id[1] : null, splitInto: split ? split[1] : null, triage, badTag: bad ? bad[0].trim() : null,
     });
   });
@@ -91,11 +92,11 @@ export function parseBacklog(text) {
 
 /**
  * The line text with the tag bracket.
- * @param {string} feature @param {{cap?: string|null, after?: string[], brief?: string|null, design?: boolean, specCheck?: boolean}} tags
+ * @param {string} feature @param {{cap?: string|null, after?: string[], brief?: string|null, design?: boolean, specCheck?: boolean, diagnose?: boolean}} tags
  */
-export function withTags(feature, { cap, after, brief, design, specCheck }) {
+export function withTags(feature, { cap, after, brief, design, specCheck, diagnose }) {
   const parts = [...cap ? [`cap: ${cap}`] : [], ...after?.length ? [`after: ${after.join(" & ")}`] : [], ...brief ? [`brief: ${brief}`] : [], ...design ? ["design"] : [],
-    ...specCheck ? ["spec check"] : []];
+    ...specCheck ? ["spec check"] : [], ...diagnose ? ["diagnose"] : []];
   return parts.length ? `${feature} (${parts.join(", ")})` : feature;
 }
 

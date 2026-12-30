@@ -15,7 +15,7 @@ import { withLock } from "./lock.js";
 
 /** What `factory status set` accepts (the other fields belong to the CLI: tasks, pendingReport, terminal, updated). */
 export const STATUS_KEYS = ["stage", "round", "size", "type", "sizeWhy", "state", "done", "doing", "next"];
-export const STAGES = ["spec", "audit", "plan", "waiting", "build", "integrate", "review", "polish", "approve",
+export const STAGES = ["diagnose", "spec", "audit", "plan", "waiting", "build", "integrate", "review", "polish", "approve",
   "merge-queue", "merging", "needs-human", "merged", "split"];
 export const AGENT_STATES = ["queued", "working", "blocked", "done"];
 

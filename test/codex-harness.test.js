@@ -66,7 +66,7 @@ test("codex lead: config.toml, one role file per spawned role, a .gitignore, git
     const role = read(s.wt, `.codex/agents/factory-${r}.toml`);
     assert.equal(value(role, "name"), `factory-${r}`);
     assert.equal(value(role, "description"), `the "${r}"`);
-    assert.equal(value(role, "model"), r === "spec-reviewer" ? "gpt-code-reviewer" : `gpt-${r}`);
+    assert.equal(value(role, "model"), r === "spec-reviewer" ? "gpt-code-reviewer" : r === "debugger" ? "gpt-architect" : `gpt-${r}`);
     assert.equal(value(role, "developer_instructions"), `<!-- kit -->\nYou are the ${r}.\n\n${CODEX_NOTE}`);
   }
   assert.equal(value(read(s.wt, ".codex/agents/factory-security-reviewer.toml"), "model_reasoning_effort"), "xhigh");

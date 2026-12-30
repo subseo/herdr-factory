@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { parseBacklog } from "./backlog.js";
 import { baseLine } from "./based-on.js";
 import { NOT_A_FOLDER } from "./design.js";
+import { DIAGNOSIS_CHECK } from "./diagnosis.js";
 import { exists, localTime, oneLine, readPlainText, readText } from "./files.js";
 import { endText, processText, repoLeftovers } from "./leftovers.js";
 import { isName } from "./names.js";
@@ -107,7 +108,7 @@ export async function nightReport(ctx, repo, board, night) {
   const open = scopeLines(night, lines).map((l) => ({ l, job: board.jobs.find((j) => j.id === l.jobId) }))
     .filter(({ job }) => job?.stage !== "merged").map(({ l, job }) => `${l.title}: ${missing(l, job, board)}`);
   const file = (/** @type {string} */ id, /** @type {string} */ check) => {
-    const name = check === "spec check" ? "spec.md" : check === "design check" ? "design/" : check === "escalate" || check === "manual check" ? "decision.md" : null;
+    const name = check === "spec check" ? "spec.md" : check === "design check" ? "design/" : check === DIAGNOSIS_CHECK ? "diagnosis.md" : check === "escalate" || check === "manual check" ? "decision.md" : null;
     return name && folders.has(id) ? ` (${folders.get(id)}/${name})` : "";
   };
   const decided = night.decisions.map((d) => `${localTime(d.at)} ${d.job === "-" ? "" : `${d.job}, `}${d.check}: ${d.choice} – ${d.why}${file(d.job, d.check)}`);

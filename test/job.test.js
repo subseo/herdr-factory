@@ -53,9 +53,9 @@ test("job start: worktree, lead in a new space, renames, board – also when cal
   assert.deepEqual(programOf(run).slice(0, 5), ["claude", "--permission-mode", "auto", "--agent", "factory-lead"]);
   assert.match(programOf(run)[5], /^Job 001-export\. REPO=.*my repo\. JOB=.*factory\/jobs\/001-export\. Manager=t2y\. Test terminal: tests-mr001\./);
   const space = run[10].slice("herdr.space=".length);
-  const renames = c.calls.filter((x) => x.cmd === "herdr-app").map((x) => x.args.slice(0, 3));
+  const renames = c.calls.filter((x) => x.cmd === "herdr-app" && x.args[0] === "do").map((x) => x.args.slice(0, 3));
   assert.deepEqual(renames, [["do", "space.rename", JSON.stringify({ id: space, name: "001-export" })],
-    ["do", "tab.rename", JSON.stringify({ id: run[12].slice("herdr.tab=".length), name: "lead" })]]);
+    ["do", "tab.rename", JSON.stringify({ id: run[12].slice("herdr.tab=".length), name: "Job mr001" })]]);
   const b = board(repo);
   assert.deepEqual([b.queue, b.jobs[0].stage, b.jobs[0].lead, b.jobs[0].space], [[], "spec", "lead-mr001", space]);
   assert.ok(existsSync(join(repo, "factory/jobs/001-export/status")));
@@ -167,7 +167,7 @@ test("AC7: without --preset the job gets preset null; the usage names --preset",
   assert.equal(board(repo).jobs[0].preset, null);
   const d = ctx();
   assert.equal(await main(["job", "new"], d), 2);
-  assert.equal(errorOf(d), 'usage: factory job new [--preset <name>] [--spec-check] [--design] [--review <target>]… "<feature>"');
+  assert.equal(errorOf(d), 'usage: factory job new [--preset <name>] [--spec-check] [--design] [--diagnose | --diagnose-only | --review <target>…] "<feature>"');
 });
 
 // ---------- spec check (012) ----------

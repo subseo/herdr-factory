@@ -60,7 +60,7 @@ src/*.js             config (project.json schema), board (with its lock), backlo
                      the design check (design.js, design-pick.js, design-chosen.js), review
                      job targets (review-target.js) and audit findings (findings.js), the
                      manager check (manager.js), the lock, file checks (files.js), a job's
-                     size and type (job-meta.js), the test-writer's tasks (test-tasks.js), whether the factory is idle (idle.js), the commands the band lists (manager-commands.js), review verdicts, sections and the tags of follow-ups
+                     size and type (job-meta.js), what the human sees of the type, also in herdr's names (job-label.js), a bug job's diagnosis (diagnosis.js), the test-writer's tasks (test-tasks.js), whether the factory is idle (idle.js), the commands the band lists (manager-commands.js), review verdicts, sections and the tags of follow-ups
                      (review-files.js), the follow-ups that wait for a job on their file (later.js), what the project guides say about a task's files, in pages (guide-brief.js; briefs.js are the features the human clarified), the spec review (spec-review.js), component cache keys (component-keys.js), status
                      files with their lock and broken state (status-file.js), the herdr run and which jobs a restart paused (herdr-run.js, restart.js), starting a lead, also again with its models (lead-start.js),
                      what it cut off (job-state.js), the merge queue (merge-queue.js), check changes
@@ -145,7 +145,7 @@ CHANGELOG.md         one section per version (see Conventions: Versions)
   (`src/backlog.js`); the board's lock is taken inside it, never the other way round, and messages go out after it.
 - **The board** is read only through `readBoard`: a broken `board.json` is never an empty board (the copy in `factory/log/board.last.json`, else exit 3).
 - **A step no agent may skip** rests on a board field the CLI sets inside the board lock (e.g.
-  `designPick`, `specApproved`, `approvedFix`, `reviewerPicks`, `approvedCheckChanges`, `gatePassed`, `night`, `basedOn`), never on a file in `JOB/`: any agent can
+  `designPick`, `fixPick`, `specApproved`, `approvedFix`, `reviewerPicks`, `approvedCheckChanges`, `gatePassed`, `night`, `basedOn`), never on a file in `JOB/`: any agent can
   write those. A pick fixed earlier is checked against the current state: `factory gate`
   recomputes the reviewers of the diff at HEAD (`diffChoice` in `src/affected.js`).
 - **After a restart** (`src/restart.js`): a command that starts work in a job calls `assertNotPaused` behind its usage and manager

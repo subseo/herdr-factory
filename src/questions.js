@@ -5,7 +5,8 @@ import { isAbsolute, join, normalize, sep } from "node:path";
 import { loadConfig } from "./config.js";
 import { designDir, hasCurrentRender, irregularDesignDir, listArtboards } from "./design.js";
 import { DESIGN_CHECK } from "./design-pick.js";
-import { isRegularFile, readPlainBytes } from "./files.js";
+import { DIAGNOSIS_CHECK, readDiagnosis, wayLines } from "./diagnosis.js";
+import { cut, isRegularFile, oneLine, readPlainBytes } from "./files.js";
 import { FINDINGS_CHECK } from "./findings.js";
 import { jobNames } from "./names.js";
 import { PARKED } from "./night.js";
@@ -165,6 +166,16 @@ async function jobQuestion(ctx, repo, board, job, now, start) {
     const spec = join(dir, "spec.md");
     return make("spec", "Spec check", [plain("Approve"), withNote("Rework")],
       [...await fileLinks([spec, ...brief, join(repo, "factory/decisions.md")]), leadLink], [spec]);
+  }
+  if (why === DIAGNOSIS_CHECK) {
+    const file = join(dir, "diagnosis.md"), d = await readDiagnosis(repo, id);
+    // First, before the human's own words: the band cuts a long text.
+    const found = d ? [...(d.verdict ? [`${d.verdict}: ${cut(oneLine(d.cause), 160)}`] : []), ...wayLines(d),
+      ...(d.problems.length ? [`not complete: ${cut(oneLine(d.problems.join("; ")), 300)}`] : [])] : [];
+    // What approve would refuse is no option.
+    const ways = d && !d.problems.length ? d.ways.map((_, i) => plain(`Fix ${i + 1}`)) : [];
+    return make("diagnosis", "Diagnosis check", [...ways, plain("No fix"), withNote("Rework")], [...await fileLinks([file]), leadLink], [file],
+      { body: [...found, job.feature].join("\n") });
   }
   if (why === DESIGN_CHECK) {
     const design = designDir(repo, id);

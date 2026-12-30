@@ -7,6 +7,32 @@ not written down (0.9.0 is everything up to 2026-12-15).
 After 0.44.0 every section has the same form, and the notes of the GitHub release are made from it: a
 summary, then what applies of Before you update, New, Changed, Fixed and Security.
 
+## 0.45.0 – 2026-12-30
+
+A bug gets its own kind of job: an agent reproduces it and proves the cause before anyone plans a fix. And you see at a glance what kind of job each lead works on.
+
+### Before you update
+
+- After `factory update`, run `/factory setup` in a project with code: it writes `factory/local/factory-debugger.md`, which tells the new debugger where logs and data are and
+  which accounts it may use. Without it the first bug job asks you.
+- Run `factory mod install` again and restart herdr, so that the panel shows the type.
+
+### New
+
+- `/factory bug <text>`, or just telling the manager that something is wrong, starts a bug job. Before, the manager looked for the cause itself, and its guess became the request.
+  Now a `factory-debugger` proves the cause with an experiment and writes `diagnosis.md`. With a proven cause and one way to fix it the job goes on by itself.
+- The diagnosis check: when the cause is not proven, when it is no bug, or when there are several ways to fix it, the job stops and asks you. Answer in the band or with
+  `factory approve <job> --fix <n|none>`; `none` ends the job without code and keeps the diagnosis.
+- `factory job new --diagnose` and a backlog line ending in `(diagnose)` start a bug job without the manager's help. `--diagnose-only` only finds out why, and always stops for you.
+- The role `debugger` in presets, `models` and `effort`. Claude jobs use Opus with high effort; a pi or Codex preset that does not name it uses its `architect`.
+
+### Changed
+
+- Every job shows its type. The herdr space is named `bug 190-totals` instead of only the id, the lead's tab `Bug Job dv190`, and `factory status` and the panel show type and size.
+  The address of the lead, `lead-dv190`, stays the same.
+- `factory status set` accepts only the known types, and only the lead sets one. Before, any word was taken.
+- Developers start a bugfix from the test that shows the bug, and the code reviewer checks that the change removes the proven cause instead of hiding it.
+
 ## 0.44.0 – 2026-12-28
 
 The kit holds nothing of one machine or one person any more, so a project works in a clone and for a team. MIT license.
