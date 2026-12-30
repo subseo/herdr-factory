@@ -369,15 +369,15 @@ test("AC5 the sweep takes the folders in RAM of dead checks, and nothing else th
   const s = await startedJob(), shm = join(s.home, "shm"), root = ramRoot(shm), other = join(s.home, "other");
   const DEAD = { pid: 1, boot: "another boot", ns: null, start: null };
   const make = (/** @type {string} */ name, /** @type {object} */ owner) => writeFiles(join(root, name), { "owner.json": JSON.stringify(owner), "t/x": "x" });
-  make("mr001-t1-dead", { process: DEAD, run: "/r/check-1" });
-  make("mr001-t2-works", { process: ownId(), run: "/r/check-2" });
-  make("mr001-t3-left", { process: DEAD, run: "/r/check-3" });
+  make("mr001-t1-dead", { process: DEAD });
+  make("mr001-t2-works", { process: ownId() });
+  make("mr001-t3-left", { process: DEAD });
   make("mr001-t4-none", {});
-  make("mr001-t5-nobody", { process: { pid: "x" }, run: "/r/check-5" });
-  writeFiles(other, { "owner.json": JSON.stringify({ process: DEAD, run: "/r/check-6" }) });
+  make("mr001-t5-nobody", { process: { pid: "x" } });
+  writeFiles(other, { "owner.json": JSON.stringify({ process: DEAD }) });
   symlinkSync(other, join(root, "mr001-t6-link"));
   const all = readdirSync(root).sort();
-  const c = () => s.ctx({ ramDir: () => ({ path: shm, type: "tmpfs", options: ["rw"], freeGb: 30 }), processes: [{ pid: 77, run: "/r/check-3", command: "x" }] });
+  const c = () => s.ctx({ ramDir: () => ({ path: shm, type: "tmpfs", options: ["rw"], sizeGb: 30, freeGb: 30 }), processes: [{ pid: 77, run: "/r/check-3", command: "x", temp: join(root, "mr001-t3-left/t") }] });
   const dry = c();
   assert.equal(await main(["cleanup", "--old", "--dry-run"], dry), 0);
   assert.match(dry.output.join("\n"), /would clean: .*mr001-t1-dead in RAM/);
@@ -386,15 +386,15 @@ test("AC5 the sweep takes the folders in RAM of dead checks, and nothing else th
   assert.equal(await main(["cleanup", "--old"], real), 0);
   assert.deepEqual(readdirSync(root).sort(), all.filter((n) => n !== "mr001-t1-dead"));
   assert.ok(existsSync(join(other, "owner.json")));
-  assert.match(real.output.join("\n"), /kept .*t3-left: process 77 of its run is still there/);
+  assert.match(real.output.join("\n"), /kept .*t3-left: process 77 still works in it/);
   assert.match(real.output.join("\n"), /kept .*t4-none: its owner\.json does not say whose it is/);
 });
 
 test("AC5 a link in the place of the folder in RAM: nothing behind it goes", async () => {
   const s = await startedJob(), shm = join(s.home, "shm"), other = join(s.home, "other");
-  writeFiles(other, { "x/owner.json": JSON.stringify({ process: { pid: 1, boot: "another boot" }, run: "/r" }) });
+  writeFiles(other, { "x/owner.json": JSON.stringify({ process: { pid: 1, boot: "another boot" }}) });
   mkdirSync(shm);
   symlinkSync(other, ramRoot(shm));
-  assert.equal(await main(["cleanup", "--old"], s.ctx({ ramDir: () => ({ path: shm, type: "tmpfs", options: ["rw"], freeGb: 30 }) })), 0);
+  assert.equal(await main(["cleanup", "--old"], s.ctx({ ramDir: () => ({ path: shm, type: "tmpfs", options: ["rw"], sizeGb: 30, freeGb: 30 }) })), 0);
   assert.ok(existsSync(join(other, "x/owner.json")));
 });

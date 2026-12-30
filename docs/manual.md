@@ -562,12 +562,15 @@ long on a busy disk. So the `test` and `e2e` steps of a check, and `factory test
 own in `/dev/shm/factory-<user id>/`, only while they run. The log says `# temp: RAM`, or
 `# temp: disk (<why>)` when the step works in the job's folder on disk instead:
 - `/dev/shm` is no RAM, runs no programs, or has less than 4 GB free,
-- less than `minFreeGb` + 4 GB of memory is free,
-- one of the last 20 runs of the step left more than 1 GB there, or filled it up,
+- less than 6 GB of memory is free,
+- one of the last 20 runs of the step left more than 1 GB there, or needed too much of it,
 - `"tempInRam": false` in `project.json`.
 
-When the RAM ran full in a red run, the step runs its second time on disk, as a whole. `factory test` has no
-second run: it says to run it again. Agents, `setup`, `gate` and `factory live` always have the disk. Without
+While the step runs, its folder may grow to 4 GB (1 GB when less than 2 GB of memory is free); beyond that the
+run is ended. After that, and after a red run with `/dev/shm` full, the step runs its second time on disk, as a
+whole, and green then does not count as `flaky`. `factory test` has no second run: it says to run it again.
+A process that outlives the step and still has the folder as `TMPDIR`, such as the daemon of a build tool, keeps
+the folder until it ends. Agents, `setup`, `gate` and `factory live` always have the disk. Without
 `/dev/shm` (macOS) nothing changes.
 
 Nobody has to clean up:
@@ -578,14 +581,15 @@ Nobody has to clean up:
 | `factory merge`, `split`, `cleanup --all` | the job's whole temp folder, after its terminals ended |
 | 14 days after the merge | the job's `screenshots/` and `test-results-*` |
 | the end of a test step | its folder in RAM, also when the check is ended by a signal |
-| every `factory merge` and `/factory` start | temp folders of merged and split jobs that were left over (a crash, `merge --keep`), folders in RAM of checks that were killed, and the screenshots that are due |
+| the next test step, `factory merge` or `/factory` start, in any repo | folders in RAM of checks that were killed |
+| every `factory merge` and `/factory` start | temp folders of merged and split jobs that were left over (a crash, `merge --keep`), and the screenshots that are due |
 
 `factory cleanup --old` does the last line by hand and lists each folder; with `--dry-run` it only shows
 what would go. The sizes are what `du` counts: blocks a copy-on-write file system shares with other
 folders do not come free, so the output says "up to".
 
 It never deletes anything of a job that is not merged or split (a paused one too), except with
-`task merge` and `cleanup --all`. A folder also stays, with a `kept …` line, while a run or the task's
+`task merge` and `cleanup --all`, and folders in RAM: these go with the process of their check. A folder also stays, with a `kept …` line, while a run or the task's
 developer uses it, when it is a link, when its `owner.json` names another repo or job, and, for a
 build folder, when git does not ignore it or tracks files in it. Specs, reviews, check results, logs
 and designs always stay.
@@ -1009,8 +1013,8 @@ check's JSON, and stays so when a later check at the same code reuses it again. 
 code, never a `byKey` one: the full check before the merge re-checks everything the tree changed.
 
 **Flaky steps.** A failed `test` or `e2e` step runs once more right away. If it passes, the
-check is green, the step is marked `flaky`, and `factory followups` turns it into a [follow-up](#what-becomes-of-follow-ups).
-The result stores both runs (`runs`); `seconds` is their sum. A step that took over 300 s is named
+check is green, the step is marked `flaky`, and `factory followups` turns it into a [follow-up](#what-becomes-of-follow-ups)
+(not when the first run needed too much [RAM](#temp-folders-and-old-data)). The result stores both runs (`runs`); `seconds` is their sum. A step that took over 300 s is named
 as `slow:` in the text the check ends with (see "Fast checks" in the kit's `factory/README.md`). Screenshots are copied right
 after an e2e step, only of a component the job changed.
 
@@ -2340,7 +2344,7 @@ conflict, foreign files, a hand-edited file, no free slot, code that changed und
 | `factory config --rerun <component>.e2e=<on\|off>` | manager only, band; only on your word | `off`: after a red run a check during a job repeats the whole Playwright step, not only the red tests (writes `null`; replaces a command of your own). `on`: take the `null` away (a command of your own that `off` replaced does not come back); exit 3 with the reason when no command is sure to repeat only the red tests, or when the step has a `rerun` of your own. One commit with only `project.json`; finished jobs need no rebase for it. A `--full` check repeats the whole step with both, see [Checks](#checks) |
 | `factory merge <job> [--keep]` | manager | needs a green full check (not for a branch that adds nothing, like an audit-only job) and your approval of every check it weakens (exit 3 otherwise: `factory hold <job> escalate`); merge into main with history, triage and lessons, go to waiting jobs, the next rebase, the setup of each component the merge changed in REPO (`prepared`; a failure is a warning; a new or changed setup is only shown, `notRun`: `setup not run: <c> …`, see [Installs in REPO](#installs-in-repo), and stays on the board as `pendingSetups` – the band's `setup:<c>` – until you answer it or a later merge runs that setup) and the clean-up, also of [old data](#temp-folders-and-old-data) of other jobs that are done (JSON `cleanup`, `cleaned`; the merge commit subject is the feature up to ` – `, at most 72 characters, then `(factory job <id>)`); after a failure past the merge commit (exit 1 `<job> is merged as <sha>, but the board was not updated`) run it again: it adds nothing twice and still lists the `decisions.md:` lines of the merge commit |
 | `factory cleanup <job> [--all]` | you | end terminals, remove worktrees and task branches (`--all`: also lead, job worktree, space, temp folder); a worktree with uncommitted changes is kept (one that holds only files the checks left says so); `factory merge` does it by itself |
-| `factory cleanup --old [--dry-run]` | manager only | delete what jobs that are done left: temp folders, and screenshots 14 days after the merge; `--dry-run` only lists it, see [Temp folders and old data](#temp-folders-and-old-data) |
+| `factory cleanup --old [--dry-run]` | manager only | delete what jobs that are done left: temp folders, and screenshots 14 days after the merge; also folders in RAM of killed checks; `--dry-run` only lists it, see [Temp folders and old data](#temp-folders-and-old-data) |
 | `factory seed <from> <to>` | internal, you | warm start for a worktree |
 | `factory log [on\|off]` | you | show or switch the [log](#log) of every agent event |
 

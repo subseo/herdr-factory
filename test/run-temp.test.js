@@ -56,7 +56,7 @@ async function ramJob(component, more = {}) {
   commit(s.jobWt, { "src/x.ts": "x" });
   const shm = mkdtempSync(join(tmpdir(), "fx-shm-"));
   const run = async (/** @type {string[]} */ args, free = [30]) => {
-    const c = s.ctx({ freeGb: 20, ramDir: () => ({ path: shm, type: "tmpfs", options: ["rw"], freeGb: free.length > 1 ? free.shift() : free[0] }) });
+    const c = s.ctx({ freeGb: 20, ramDir: () => ({ path: shm, type: "tmpfs", options: ["rw"], sizeGb: 30, freeGb: free.length > 1 ? free.shift() : free[0] }) });
     const code = await main([args[0], "--json", ...args.slice(1)], c);
     return { code, r: lastJson(c), log: readFileSync(lastJson(c).log, "utf8") };
   };
@@ -88,7 +88,7 @@ test("AC1 a red step: both runs have the same folder, and it goes", async () => 
 
 test("AC1 a commit while the step runs ends the check, and the folder goes", async () => {
   const s = await ramJob({ test: `${TELL}; git -c user.name=x -c user.email=x@x commit -q --allow-empty -m x` });
-  const c = s.ctx({ freeGb: 20, ramDir: () => ({ path: s.shm, type: "tmpfs", options: ["rw"], freeGb: 30 }) });
+  const c = s.ctx({ freeGb: 20, ramDir: () => ({ path: s.shm, type: "tmpfs", options: ["rw"], sizeGb: 30, freeGb: 30 }) });
   assert.equal(await main(["check", "001-export"], c), 3);
   assert.ok(inRam(s, s.seen()[0]));
 });
@@ -112,12 +112,12 @@ test("AC3 a step that needed more than 1 GB works on disk the next time", async 
 test("AC4 the RAM ran full: the whole step runs again on disk, also when it has a rerun", async () => {
   for (const rerun of [undefined, { test: "exit 9" }]) {
     const s = await ramJob({ test: `echo x > "\${FACTORY_RERUN_DIR:-$TMPDIR}/list"; ${RED_ONCE}`, ...(rerun ? { rerun } : {}) });
-    const { code, r, log } = await s.check([30, 0.1]);
+    const { code, r, log } = await s.check([30, 30, 0.1]);
     assert.equal(code, 0, log);
     const [one, two] = s.seen();
     assert.ok(inRam(s, one));
     assert.equal(two, s.disk);
-    assert.match(log, /# rerun after exit 1, the whole step: the RAM folder was full/);
+    assert.match(log, /# rerun after exit 1, the whole step: it needed too much RAM for its temp files/);
     assert.equal(r.steps[0].ramFull, true);
     assert.deepEqual([r.flaky, "flaky" in r.steps[0]], [[], false], "a full RAM is no flaky test");
     // It stays on disk: the RAM may be too small for it.
@@ -127,9 +127,37 @@ test("AC4 the RAM ran full: the whole step runs again on disk, also when it has 
   }
 });
 
+test("AC1 a step over its time limit leaves no folder", async () => {
+  const s = await ramJob({ test: `${TELL}; sleep 60` });
+  const c = s.ctx({ freeGb: 20, ramDir: () => ({ path: s.shm, type: "tmpfs", options: ["rw"], sizeGb: 30, freeGb: 30 }) }), { sh } = c;
+  c.sh = (command, opts) => sh(command, { ...opts, timeoutMs: 500 });
+  assert.equal(await main(["check", "001-export"], c), 1);
+  assert.match(c.output.join("\n"), /time limit:/);
+  assert.ok(inRam(s, s.seen()[0]));
+});
+
+test("the RAM ran full in the second run: the check says so, and nothing about a red test alone", async () => {
+  const s = await ramJob({ test: `${TELL}; exit 1` });
+  // Looks: two before the step, one after each run.
+  const { r, log } = await s.check([30, 30, 30, 0.1]);
+  assert.deepEqual([r.steps[0].ramFull, "onDisk" in r.steps[0]], [true, false], log);
+  const c = s.ctx({ freeGb: 20, ramDir: (() => { let n = 0; return () => ({ path: s.shm, type: "tmpfs", options: ["rw"], sizeGb: 30, freeGb: n++ > 2 ? 0.1 : 30 }); })() });
+  rmSync(join(s.jobDir, "check-1.json"));
+  await main(["check", "001-export"], c);
+  assert.match(c.output.join("\n"), /failed: .*exit 1\n {2}it needed too much RAM for its temp files: run it again/);
+});
+
+test("factory test --keep-going: when the RAM ran full, the runs that are left work on disk", async () => {
+  const s = await ramJob({ test: "true" });
+  const { r } = await s.run(["test", "001-export", "--repeat", "3", "--keep-going", "--", `${TELL}; exit 1`], [30, 30, 0.1]);
+  const [one, ...others] = s.seen();
+  assert.ok(inRam(s, one));
+  assert.deepEqual([others, r.red], [[s.disk, s.disk], 3]);
+});
+
 test("AC1 factory test works in RAM too, all its runs in one folder", async () => {
   const s = await ramJob({ test: "true" });
-  const { code, r } = await s.run(["test", "001-export", "--repeat", "2", "--", TELL]);
+  const { code, r } = await s.run(["test", "001-export", "--repeat", "2", "--", `${TELL}; [ -z "$(ls "$TMPDIR")" ] && touch "$TMPDIR/x"`]);
   assert.equal(code, 0);
   const [one, two] = s.seen();
   assert.ok(inRam(s, one) && one === two);
@@ -138,9 +166,9 @@ test("AC1 factory test works in RAM too, all its runs in one folder", async () =
 
 test("factory test: red with a full RAM says to run it again, and that run works on disk", async () => {
   const s = await ramJob({ test: "true" });
-  const c = s.ctx({ freeGb: 20, ramDir: (() => { let n = 0; return () => ({ path: s.shm, type: "tmpfs", options: ["rw"], freeGb: n++ ? 0.1 : 30 }); })() });
+  const c = s.ctx({ freeGb: 20, ramDir: (() => { let n = 0; return () => ({ path: s.shm, type: "tmpfs", options: ["rw"], sizeGb: 30, freeGb: n++ > 1 ? 0.1 : 30 }); })() });
   assert.equal(await main(["test", "001-export", "--", `${TELL}; exit 1`], c), 1);
-  assert.match(c.output.join("\n"), /the RAM folder for its temp files was full: run it again, it works on disk then/);
+  assert.match(c.output.join("\n"), /it needed too much RAM for its temp files: run it again, it works on disk then/);
   await s.run(["test", "001-export", "--", `${TELL}; exit 1`]);
   assert.equal(s.seen()[1], s.disk);
 });

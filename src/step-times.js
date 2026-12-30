@@ -4,7 +4,7 @@ import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { stepKey } from "./affected.js";
 import { readResult } from "./check-partial.js";
-import { neededMuch } from "./ram-temp.js";
+import { LAST_RUNS, neededMuch } from "./ram-temp.js";
 
 /** @typedef {{component: string|null, kind: string, command: string, median: number, runs: number}} StepTime */
 
@@ -90,17 +90,17 @@ export async function muchTemp(repo) {
     if (step.reused) continue;
     const key = stepKey(step), n = (seen.get(key) ?? 0) + 1;
     seen.set(key, n);
-    if (n <= NEWEST && neededMuch(step)) much.add(key);
+    if (n <= LAST_RUNS && neededMuch(step)) much.add(key);
   }
   return much;
 }
 
-/** The same for a command of factory test: its newest 20 results in this job. @param {string} jobDir @param {string} command */
+/** The same for a command of factory test: its last results in this job. @param {string} jobDir @param {string} command */
 export async function testNeededMuch(jobDir, command) {
   const results = [];
   for (const path of await newestFiles([jobDir], /^test-.*\.json$/)) {
     const result = await readResult(path);
     if (result?.command === command) results.push(result);
   }
-  return results.slice(0, NEWEST).some(neededMuch);
+  return results.slice(0, LAST_RUNS).some(neededMuch);
 }

@@ -326,7 +326,7 @@ test("factoryProcesses: a process that left its command's group is found by its 
   const name = (/** @type {number} */ p) => readFileSync(`/proc/${p}/cmdline`, "utf8");
   await until("both are sleep, not the shell before it", () => [pid, without].every((p) => name(p).startsWith("sleep")));
   const found = (await factoryProcesses()).filter((p) => p.pid === pid || p.pid === without);
-  assert.deepEqual(found, [{ pid, run, command }]);
+  assert.deepEqual(found, [{ pid, run, command, temp: process.env.TMPDIR }]);
   assert.equal(alive(without), true);
 });
 
@@ -394,7 +394,7 @@ test("AC13 of a long output only the last MB stays in memory; the log has all of
 test("a signal: the folders to remove go after the command has ended; one that was taken back stays", LIMIT, async (t) => {
   const cwd = folder(t);
   await sh("mkdir gone kept; touch gone/x kept/x", { cwd });
-  const c = cli(t, cwd, `removeAtExit(cwd + "/gone"); removeAtExit(cwd + "/kept")();
+  const c = cli(t, cwd, `removeAtExit(cwd + "/gone/x", cwd + "/gone"); removeAtExit(cwd + "/kept")();
     await sh("trap 'ls gone > seen; exit' TERM; echo x > ready; sleep 60 & wait", { group: true, cwd }); ${WENT_ON}`);
   await c.wrote("ready");
   c.child.kill("SIGTERM");
@@ -416,4 +416,24 @@ test("mountOf: the last mount of a folder counts; without one, null", () => {
   assert.deepEqual(mountOf(mounts, "/dev/shm"), { type: "tmpfs", options: ["rw", "nosuid"] });
   assert.equal(mountOf(mounts, "/dev"), null);
   assert.equal(mountOf("", "/dev/shm"), null);
+});
+
+test("removeAtExit: when one cannot go, those after it stay", LIMIT, async (t) => {
+  if (process.getuid?.() === 0) return t.skip("root may delete everything");
+  const cwd = folder(t);
+  await sh("mkdir -p a/locked/in b; chmod 500 a/locked", { cwd });
+  const c = cli(t, cwd, `removeAtExit(cwd + "/a", cwd + "/b"); process.exit(3);`);
+  assert.equal((await c.ended).code, 3);
+  assert.equal(existsSync(join(cwd, "b")), true);
+  await sh("chmod 700 a/locked", { cwd });
+});
+
+test("endWhen: ends a command with all it started, code 125; one that is done before keeps its code", LIMIT, async (t) => {
+  const cwd = folder(t), t0 = Date.now();
+  const r = await sh("echo $$ > pid; sleep 60 & wait", { group: true, cwd, endWhen: wait(300) });
+  assert.deepEqual([r.code, r.ended], [125, true]);
+  assert.ok(Date.now() - t0 < 20_000);
+  assert.equal(alive(-pidIn(join(cwd, "pid"))), false);
+  const green = await sh("true", { group: true, cwd, endWhen: new Promise(() => {}) });
+  assert.deepEqual([green.code, "ended" in green], [0, false]);
 });

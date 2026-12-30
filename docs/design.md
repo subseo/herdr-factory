@@ -2214,6 +2214,11 @@ git-Repos an. Ohne Last ist der Unterschied klein, deshalb fiel er bei 0.40.0 ni
 - **Im Zweifel die Platte.** Zu wenig Platz, zu wenig Speicher, ein Fehler beim Anlegen: Der Check läuft wie bisher, und das Log nennt den Grund. Der RAM-Ordner beendet nie einen Check.
 - **Die CLI lernt aus den letzten 20 Läufen, wer viel schreibt.** Niemand muss etwas einstellen, und nach 20 Läufen auf der Platte bekommt der Schritt eine neue Chance. Verworfen: eine Angabe pro
   Komponente, denn sie wäre geraten und bald veraltet.
-- **Voller RAM ist kein flaky Test.** Der Platz wird alle 2 s gemessen, weil ein Test seine Dateien vor dem Ende löschen kann. War er weg, läuft der ganze Schritt noch einmal auf der Platte, und
-  daraus wird kein Follow-up.
-- **Den Ordner löscht der Check selbst, auch nach einem Signal.** Nach `kill -9` räumt der Sweep ihn weg. Er geht nach dem Prozess in `owner.json`, nicht nach dem Alter.
+- **Ein Schritt darf höchstens 4 GB belegen,** bei weniger als 2 GB freiem Speicher 1 GB. Darüber beendet ihn die CLI, und er läuft auf der Platte noch einmal. Ohne Grenze könnte ein Test, der
+  ohne Ende schreibt, die ganze Maschine anhalten: Dateien im RAM gibt kein beendeter Prozess frei. Deshalb reichen 6 GB freier Speicher am Anfang. Verworfen: `minFreeGb` plus 4 GB,
+  denn neben den UI-Tests anderer Jobs schwankt der freie Speicher zwischen 7 und 21 GB, und der Gewinn fiele gerade dann weg.
+- **systemd gibt jedem User nur 80 % von `/dev/shm`,** und der freie Platz zeigt das nicht an. Die CLI zieht das Fünftel ab, sonst merkt sie nie, dass der RAM voll ist.
+- **Zu wenig RAM ist kein flaky Test.** Der Platz wird alle 2 s gemessen, weil ein Test seine Dateien vor dem Ende löschen kann. Aus der Wiederholung auf der Platte wird kein Follow-up.
+- **Ein Prozess, der weiterlebt, behält den Ordner,** z. B. der Daemon von Gradle. Ohne den Ordner scheiterten die nächsten Builds. Der Sweep holt ihn später.
+- **Den Ordner löscht der Check selbst, auch nach einem Signal.** Nach `kill -9` nimmt ihn der nächste Test-Schritt irgendeines Projekts weg. Das geht nach dem Prozess in
+  `owner.json`, nicht nach dem Alter. Gelöscht wird mit `rm --one-file-system`, denn `rmSync` löscht auch, was ein Test im Ordner gemountet hat.

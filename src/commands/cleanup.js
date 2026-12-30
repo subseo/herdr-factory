@@ -111,7 +111,7 @@ export const cleanupLines = (r) => [r.killed.length ? `ended ${r.killed.join(", 
 const USAGE = "factory cleanup <job> [--all] | factory cleanup --old [--dry-run]";
 
 register("cleanup", {
-  summary: "End a job's developers, codex reviewers and test terminals, remove its task worktrees (--all: also lead, job worktree, space, temp folder); --old: delete what jobs that are done left",
+  summary: "End a job's developers, codex reviewers and test terminals, remove its task worktrees (--all: also lead, job worktree, space, temp folder); --old: delete what jobs that are done and killed checks left",
   usage: USAGE,
   options: { all: { type: "boolean" }, old: { type: "boolean" }, "dry-run": { type: "boolean" } },
   async run(ctx, { positionals: [id], values }) {

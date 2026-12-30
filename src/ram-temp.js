@@ -1,29 +1,39 @@
 // The temp folder of one test step in RAM (/dev/shm): tests that make many small files, git repos above all, take up to three times as long on a
-// busy disk. Only for the time of the step, and only when the machine has room: agents' builds in RAM once filled it (src/temp-folder.js).
-// Whatever goes wrong here gives the step the folder on disk, never an error.
-import { appendFile, mkdir, mkdtemp, rm } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+// busy disk. Only for the time of the step, only when the machine has room, and only up to a size: agents' builds in RAM once filled it
+// (src/temp-folder.js). Whatever goes wrong here gives the step the folder on disk, never an error.
+import { appendFile, lstat, mkdir, mkdtemp } from "node:fs/promises";
+import { basename, dirname, join, sep } from "node:path";
 import { oneLine, readPlainText, writeJsonAtomic } from "./files.js";
-import { ownId } from "./process-id.js";
-import { remove, sizeOf } from "./remove.js";
+import { isGone, ownId } from "./process-id.js";
+import { foldersIn, remove, removeOwned, sizeOf } from "./remove.js";
 import { makeOwn, tempEnv } from "./temp-folder.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
-/** What a run left in RAM: `tempGb`, and whether the RAM ran full. @typedef {{tempGb?: number, ramFull?: true}} RamUse */
+/** @typedef {NonNullable<Awaited<ReturnType<Ctx["ramDir"]>>>} Ram */
+/** What a step did with the RAM: `tempGb`: what its runs left there; `ramFull`: it was too much, so one of its runs was red or ended; `onDisk`: the
+ *  second run had the disk. @typedef {{tempGb?: number, ramFull?: true, onDisk?: true}} RamUse */
 /**
  * @typedef {object} StepTemp
- * @property {() => {TMPDIR: string}} env  for the next run
+ * @property {() => {env: {TMPDIR: string}, endWhen?: Promise<void>}} next  what the next run gets (Ctx.sh): `endWhen`: it needs too much
+ * @property {() => Promise<void>} empty  between two runs that are to begin alike
  * @property {() => Promise<string|null>} leaveFull  after a red run: when the RAM ran full, the next one gets the disk; then why, else null
- * @property {() => Promise<RamUse>} end  removes the folder in RAM. Call it whatever happened
+ * @property {(red: boolean) => Promise<RamUse>} end  removes the folder in RAM. Call it whatever happened. `red`: the last run was
  */
 
-/** So much must be free in /dev/shm, and so much memory beside `minFreeGb`. */
+/** So much must be free in /dev/shm: a step that uses more is ended. */
 const ROOM_GB = 4;
-/** A step that needed more works on disk. */
+/** A step that left more works on disk the next time. */
 const MUCH_GB = 1;
 /** With less room than this, a red run may be red because of it. */
 const FULL_GB = 0.2;
+/** So much memory must stay free beside ROOM_GB. With less, a step that uses more than MUCH_GB is ended. */
+const LOW_MEMORY_GB = 2;
 const LOOK_MS = 2000;
+/** So many of its newest runs say how much a step needs (src/step-times.js). */
+export const LAST_RUNS = 20;
+
+/** For a red run that had no second one on disk. */
+export const RAM_FULL = "it needed too much RAM for its temp files: run it again, it works on disk then";
 
 /** Did this run need more RAM than a step may? What a file says, so anything. @param {Record<string, unknown>} run */
 export const neededMuch = ({ tempGb, ramFull }) => ramFull === true || (typeof tempGb === "number" && tempGb > MUCH_GB);
@@ -31,101 +41,165 @@ export const neededMuch = ({ tempGb, ramFull }) => ramFull === true || (typeof t
 /** Rounded down: "only 4.0 GB" would look like enough. @param {number} gb */
 const gbText = (gb) => `${(Math.floor(gb * 10) / 10).toFixed(1)} GB`;
 
+/** What this user may still write there. With quotas systemd gives a user 80 % of /dev/shm, and the free room does not show it. @param {Ram} ram */
+export const roomOf = ({ options, sizeGb, freeGb }) => Math.max(0, options.includes("usrquota") ? freeGb - 0.2 * sizeGb : freeGb);
+
 /**
  * Why a step works on disk; null: it can use the RAM.
- * @param {{on: boolean, much: boolean, ram: Awaited<ReturnType<Ctx["ramDir"]>>, freeGb: number|null, minFreeGb: number}} machine
+ * @param {{on: boolean, much: boolean, ram: Ram|null, freeGb: number|null}} machine
  *   `on`: tempInRam; `much`: the step needed much in one of its last runs; `freeGb`: memory
  */
-export function whyDisk({ on, much, ram, freeGb, minFreeGb }) {
+export function whyDisk({ on, much, ram, freeGb }) {
   if (!on) return "tempInRam is false in factory/project.json";
-  if (much) return `one of its last 20 runs needed more than ${MUCH_GB} GB`;
+  if (much) return `one of its last ${LAST_RUNS} runs needed more than ${MUCH_GB} GB`;
   if (!ram) return "no /dev/shm";
   if (ram.type !== "tmpfs") return "/dev/shm is no RAM";
   if (ram.options.includes("noexec")) return "/dev/shm runs no programs";
   if (ram.options.includes("ro")) return "/dev/shm is read-only";
-  if (ram.freeGb < ROOM_GB) return `only ${gbText(ram.freeGb)} free in /dev/shm`;
+  if (roomOf(ram) < ROOM_GB) return `only ${gbText(roomOf(ram))} free in /dev/shm`;
   if (freeGb === null) return "nobody knows how much memory is free";
-  return freeGb < minFreeGb + ROOM_GB ? `only ${gbText(freeGb)} of memory free, ${minFreeGb + ROOM_GB} GB needed` : null;
+  return freeGb < ROOM_GB + LOW_MEMORY_GB ? `only ${gbText(freeGb)} of memory free, ${ROOM_GB + LOW_MEMORY_GB} GB needed` : null;
 }
 
 /** This user's folder in RAM. @param {string} path that of /dev/shm */
 export const ramRoot = (path) => join(path, `factory-${process.getuid?.() ?? "user"}`);
 
-/** Whose a folder in RAM is; null: it does not say. @param {string} folder @returns {Promise<{process: import("./process-id.js").ProcessId, run: string}|null>} */
+/** Whose a folder in RAM is; null: it does not say. @param {string} folder @returns {Promise<{process: import("./process-id.js").ProcessId}|null>} */
 export async function readRamOwner(folder) {
   try {
-    const { process: id, run } = JSON.parse((await readPlainText(join(folder, "owner.json"))) ?? "null") ?? {};
-    return id && typeof id === "object" && typeof run === "string" && run === oneLine(run) ? { process: id, run } : null;
+    const { process: id } = JSON.parse((await readPlainText(join(folder, "owner.json"))) ?? "null") ?? {};
+    return id && typeof id === "object" ? { process: id } : null;
   } catch { return null; }
 }
 
-/** Makes the folder. Beside `t`, which the step gets: a test may expect an empty one. @param {string} root @param {string} name @param {string} run */
-async function makeFolder(root, name, run) {
+/** The process that still works in a folder: one that left its step's group, such as the daemon of a build tool. @param {Ctx} ctx @param {string} folder */
+const userOf = async (ctx, folder) => (await ctx.factoryProcesses()).find((p) => p.temp?.startsWith(folder + sep))?.pid;
+
+/**
+ * Deletes the folders in RAM whose check is dead: it was killed, else it had removed them itself. Those of all repos.
+ * @param {Ctx} ctx @param {{dryRun?: boolean}} [opts]
+ * @returns {Promise<{cleaned: {path: string, kb: number}[], kept: {path: string, why: string, failed?: string}[]}>} `failed`: it should have gone
+ */
+export async function sweepRam(ctx, { dryRun = false } = {}) {
+  /** @type {Awaited<ReturnType<typeof sweepRam>>} */
+  const result = { cleaned: [], kept: [] };
+  const ram = await ctx.ramDir();
+  if (!ram) return result;
+  const root = ramRoot(ram.path);
+  const st = await lstat(root).catch(() => null);
+  if (!st?.isDirectory() || st.uid !== (process.getuid?.() ?? st.uid)) return result;
+  for (const path of (await foldersIn(root)).sort()) {
+    const owner = await readRamOwner(path);
+    if (!owner) { result.kept.push({ path, why: "its owner.json does not say whose it is: delete the folder yourself when no check runs" }); continue; }
+    if (isGone(owner.process) !== true) continue;
+    const pid = await userOf(ctx, path);
+    if (pid !== undefined) { result.kept.push({ path, why: `process ${pid} still works in it` }); continue; }
+    const kb = await sizeOf(ctx, path), failed = dryRun ? null : await removeOwned(ctx, path);
+    if (failed) result.kept.push({ path, why: "", failed });
+    else result.cleaned.push({ path, kb });
+  }
+  return result;
+}
+
+/** Makes the folder. Beside `t`, which the step gets: a test may expect an empty one. @param {Ctx} ctx @param {string} root @param {string} name */
+async function makeFolder(ctx, root, name) {
   await makeOwn(root);
   const folder = await mkdtemp(join(root, `${name}-`));
   try {
-    await writeJsonAtomic(join(folder, "owner.json"), { process: ownId(), run });
+    await writeJsonAtomic(join(folder, "owner.json"), { process: ownId() });
     await mkdir(join(folder, "t"), { mode: 0o700 });
     return folder;
   } catch (e) {
-    await rm(folder, { recursive: true, force: true }).catch(() => {});
+    await remove(ctx, folder);
     throw e;
   }
 }
 
 /**
  * Opens the temp folder of a step that is about to run.
- * @param {Ctx} ctx @param {{disk: string, run: string, log: string, minFreeGb: number, on: boolean, much: () => Promise<boolean>}} opts `disk`: the folder of the
- *   job or task (useTemp); `run`: this run's name (reserveLog); `on`, `much`: see whyDisk @returns {Promise<StepTemp>}
+ * @param {Ctx} ctx @param {{disk: string, log: string, on: boolean, much: () => Promise<boolean>}} opts `disk`: the folder of the job or
+ *   task (useTemp); `on`, `much`: see whyDisk @returns {Promise<StepTemp>}
  */
-export async function stepTemp(ctx, { disk, run, log, minFreeGb, on, much }) {
+export async function stepTemp(ctx, { disk, log, on, much }) {
+  // What a killed check left holds the memory this step asks for.
+  if (on) await sweepRam(ctx).catch(() => {});
   const ram = on ? await ctx.ramDir() : null;
-  let why = whyDisk({ on, much: ram !== null && await much(), ram, freeGb: ram && await ctx.freeGb(), minFreeGb });
+  let why = whyDisk({ on, much: ram !== null && await much(), ram, freeGb: ram && await ctx.freeGb() });
   /** @type {string|null} */
   let folder = null;
   if (ram && why === null) {
     const root = ramRoot(ram.path);
     // Short: a socket's path may have 107 characters.
-    try { folder = await makeFolder(root, `${basename(dirname(disk))}-${basename(disk)}`, run); }
+    try { folder = await makeFolder(ctx, root, `${basename(dirname(disk))}-${basename(disk)}`); }
     catch (e) {
       const { code, message } = /** @type {NodeJS.ErrnoException} */ (e);
       why = typeof code === "string" ? `${root} cannot be made (${code})` : oneLine(message);
     }
   }
-  const tell = (/** @type {string|null} */ reason) => appendFile(log, `\n# temp: ${reason === null ? "RAM" : `disk (${reason})`}\n`);
-  await tell(why);
-  if (folder === null) return { env: () => tempEnv(disk), leaveFull: async () => null, end: async () => ({}) };
+  const tell = (/** @type {string} */ text) => appendFile(log, `\n# temp: ${text}\n`);
+  if (!ram || folder === null) {
+    await tell(`disk (${why})`);
+    return { next: () => ({ env: tempEnv(disk) }), empty: async () => {}, leaveFull: async () => null, end: async () => ({}) };
+  }
 
-  const keep = ctx.removeAtExit(folder);
-  let least = Number.POSITIVE_INFINITY, tempGb = 0;
-  const look = async () => { least = Math.min(least, (await ctx.ramDir())?.freeGb ?? least); };
-  // A test may fill the RAM and delete its files before it ends.
-  const looks = setInterval(() => { void look(); }, LOOK_MS);
+  const mine = folder, inside = join(mine, "t"), room = roomOf(ram);
+  const keep = ctx.removeAtExit(inside, mine);
+  let stop = () => {};
+  /** @type {Promise<void>} */
+  const tooMuch = new Promise((resolve) => { stop = resolve; });
+  let full = false, tempGb = 0, left = false;
+  const size = async () => await sizeOf(ctx, mine) / 1024 ** 2;
+  // While the step runs: a test may fill the RAM and delete its files before it ends.
+  const look = async () => {
+    const now = await ctx.ramDir(), memory = await ctx.freeGb();
+    if (left || !now) return;
+    if (roomOf(now) < FULL_GB) full = true;
+    const allowed = memory !== null && memory < LOW_MEMORY_GB ? MUCH_GB : ROOM_GB;
+    // du reads every file: only when so much went at all.
+    if (room - roomOf(now) <= allowed || await size() <= allowed || left) return;
+    full = true;
+    stop();
+  };
+  const looks = setInterval(() => { look().catch(() => {}); }, LOOK_MS);
   looks.unref();
   const leave = async () => {
-    if (folder === null) return;
-    const path = folder;
-    folder = null;
+    if (left) return;
+    left = true;
     clearInterval(looks);
-    tempGb = Math.round(await sizeOf(ctx, path) / 1024 ** 2 * 1000) / 1000;
-    const failed = await remove(ctx, path);
-    if (failed) ctx.err(`${path} cannot be deleted (${failed}): it holds memory until you delete it or restart the machine`);
+    tempGb = Math.round(await size() * 1000) / 1000;
     keep();
+    const pid = await userOf(ctx, mine);
+    if (pid !== undefined) return tell(`process ${pid} still works in ${mine}: the folder goes after it`).catch(() => {});
+    const failed = await removeOwned(ctx, mine);
+    if (failed) ctx.err(`${mine} cannot be deleted (${failed}): it holds memory until you delete it or restart the machine`);
   };
+  try { await tell("RAM"); }
+  catch (e) {
+    await leave();
+    throw e;
+  }
+  let moved = false;
   return {
-    env: () => tempEnv(folder === null ? disk : join(folder, "t")),
-    leaveFull: async () => {
-      if (folder === null) return null;
-      await look();
-      if (least >= FULL_GB) return null;
-      await leave();
-      await tell("the RAM folder was full");
-      return "the RAM folder was full";
+    next: () => moved ? { env: tempEnv(disk) } : { env: tempEnv(inside), endWhen: tooMuch },
+    empty: async () => {
+      if (moved) return;
+      await remove(ctx, inside);
+      await mkdir(inside, { recursive: true, mode: 0o700 });
     },
-    end: async () => {
-      if (folder !== null) await look();
+    leaveFull: async () => {
+      if (moved) return null;
+      await look();
+      if (!full) return null;
+      moved = true;
       await leave();
-      return { tempGb, ...(least < FULL_GB ? { ramFull: true } : {}) };
+      const reason = "it needed too much RAM for its temp files";
+      await tell(`disk (${reason})`);
+      return reason;
+    },
+    end: async (red) => {
+      if (!left && red) await look();
+      await leave();
+      return { tempGb, ...(moved || (full && red) ? { ramFull: true } : {}), ...(moved ? { onDisk: true } : {}) };
     },
   };
 }

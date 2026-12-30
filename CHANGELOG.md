@@ -17,11 +17,12 @@ Checks are faster on a busy machine: tests keep their temp files in RAM while th
   three times as long there while other jobs ran. The folder goes when the step ends. The log says `# temp: RAM` or why the step works on disk.
 - The step works on disk, as before, when the machine is short of memory, when `/dev/shm` has less than 4 GB free, or when the step needed more than 1 GB in one of its last 20 runs. macOS has
   no `/dev/shm`, so nothing changes there.
+- A step that uses more than 4 GB of RAM is ended and runs again on disk, as a whole. That does not count as a flaky test.
 - `"tempInRam": false` in `factory/project.json` turns it off for a project.
 
 ### Changed
 
-- `factory merge`, the start of `/factory` and `factory cleanup --old` also remove what a killed check left in RAM.
+- The next test step, `factory merge`, the start of `/factory` and `factory cleanup --old` also remove what a killed check left in RAM.
 
 ## 0.45.0 – 2026-12-30
 

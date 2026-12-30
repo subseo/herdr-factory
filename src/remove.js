@@ -1,5 +1,6 @@
 // Deletes a folder that tests or a container wrote, and says how big one is. For src/old-data.js and src/ram-temp.js.
-import { lstat, rm } from "node:fs/promises";
+import { lstat, readdir, rm } from "node:fs/promises";
+import { join } from "node:path";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 
@@ -29,3 +30,15 @@ export async function remove(ctx, path) {
   if (code === 124) podmanHung.add(ctx);
   return lstat(path).then(() => failed, (e) => e.code === "ENOENT" ? null : failed);
 }
+
+/** Deletes a folder, its owner.json last: what cannot go (a container's user wrote it), or a clean-up that is killed, still leaves a folder that
+ *  says whose it is. @param {Ctx} ctx @param {string} folder @returns {Promise<string|null>} why it is still there */
+export async function removeOwned(ctx, folder) {
+  /** @type {string|null} */
+  let failed = null;
+  for (const name of await readdir(folder)) if (name !== "owner.json") failed = await remove(ctx, join(folder, name)) ?? failed;
+  return failed ?? remove(ctx, folder);
+}
+
+/** @param {string} dir @returns {Promise<string[]>} the real folders in it */
+export const foldersIn = async (dir) => (await readdir(dir, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory()).map((e) => join(dir, e.name));

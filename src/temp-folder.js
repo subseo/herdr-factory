@@ -1,6 +1,6 @@
 // The temp folder of a job, with one part per task: ~/.cache/factory/tmp/<code><job number>/<t<n>|job>. The CLI makes it and gives it to every
-// run and agent as TMPDIR; src/old-data.js deletes it. On disk, because /tmp is often a tmpfs, so RAM; short, because a socket's path may have
-// 107 characters, and browsers put sockets there.
+// run and agent as TMPDIR (test steps get one in RAM when there is room: src/ram-temp.js); src/old-data.js deletes it. On disk, because /tmp is
+// often a tmpfs, so RAM; short, because a socket's path may have 107 characters, and browsers put sockets there.
 import { chmod, lstat, mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { FactoryError, sandboxDenied } from "./errors.js";

@@ -113,12 +113,11 @@ CHANGELOG.md         one section per version (see Conventions: Versions)
   runs after its run is known by it (`ctx.factoryProcesses`; fakeCtx answers from `processes`), never by its folder.
 - **Temp folder**: every start of an agent and every `factory check`, `test` and `live` gets its TMPDIR from `useTemp` (`src/temp-folder.js`; `job` or `t<n>`).
   Test steps and `factory test` work in RAM while they run (`stepTemp` in `src/ram-temp.js`; fakeCtx has no RAM folder unless a test gives `ramDir`): what goes wrong there gives
-  the disk, never an error. Deleting old data
-  happens only in `src/old-data.js`: only what the board says is done, never below a link, never what is in use or has another owner, and
-  it never fails its command (`kept` or a warning).
+  the disk, never an error. Deleting old data happens only in `src/old-data.js`: only what the board says is done (a folder in RAM goes with its process, `sweepRam`), never below a
+  link, never what is in use or has another owner, and it never fails its command (`kept` or a warning).
 - **Ending project commands**: a command that may leave processes behind runs with `ctx.sh`'s `group`, one
   with a time limit with `timeoutMs` (it includes `group`; `code` 124 and `timedOut`). After a signal `sh`
-  never resolves: write what must survive before you call it. `maxBytes` ends one that prints too much (`code` 125, `tooMuch`). Signal handlers live only in `src/ctx.js`.
+  never resolves: write what must survive before you call it. `maxBytes` ends one that prints too much (`code` 125, `tooMuch`), `endWhen` one when a promise resolves (125, `ended`). Signal handlers live only in `src/ctx.js`.
 - **Placeholders in project commands** (`design.render`): `{name}` becomes a `${FACTORY_…}`
   variable reference and the value goes into `ctx.sh`'s `env`, never into the command text.
 - **Terminal input** only through `ctx.ask` (null without a TTY; fakeCtx answers from

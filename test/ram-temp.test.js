@@ -5,17 +5,17 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ownId } from "../src/process-id.js";
-import { ramRoot, readRamOwner, stepTemp, whyDisk } from "../src/ram-temp.js";
+import { ramRoot, readRamOwner, roomOf, stepTemp, whyDisk } from "../src/ram-temp.js";
 import { fakeCtx } from "./helpers/fake-ctx.js";
 
 /** @param {object} [over] */
-const ram = (over = {}) => ({ path: "/dev/shm", type: "tmpfs", options: ["rw", "nosuid"], freeGb: 30, ...over });
+const ram = (over = {}) => ({ path: "/dev/shm", type: "tmpfs", options: ["rw", "nosuid"], sizeGb: 30, freeGb: 30, ...over });
 /** @param {object} [over] @returns {any} */
-const machine = (over = {}) => ({ on: true, much: false, ram: ram(), freeGb: 20, minFreeGb: 8, ...over });
+const machine = (over = {}) => ({ on: true, much: false, ram: ram(), freeGb: 20, ...over });
 
 test("AC2 whyDisk: each condition alone gives the disk, with its reason; none gives the RAM", () => {
   assert.equal(whyDisk(machine()), null);
-  assert.equal(whyDisk(machine({ ram: ram({ freeGb: 4 }), freeGb: 12 })), null, "exactly enough is enough");
+  assert.equal(whyDisk(machine({ ram: ram({ freeGb: 4 }), freeGb: 6 })), null, "exactly enough is enough");
   for (const [over, why] of /** @type {[object, RegExp][]} */ ([
     [{ on: false }, /^tempInRam is false in factory\/project\.json$/],
     [{ much: true }, /^one of its last 20 runs needed more than 1 GB$/],
@@ -24,49 +24,66 @@ test("AC2 whyDisk: each condition alone gives the disk, with its reason; none gi
     [{ ram: ram({ options: ["rw", "noexec"] }) }, /^\/dev\/shm runs no programs$/],
     [{ ram: ram({ options: ["ro"] }) }, /^\/dev\/shm is read-only$/],
     [{ ram: ram({ freeGb: 3.99 }) }, /^only 3\.9 GB free in \/dev\/shm$/],
-    [{ freeGb: 11.99 }, /^only 11\.9 GB of memory free, 12 GB needed$/],
+    [{ freeGb: 5.99 }, /^only 5\.9 GB of memory free, 6 GB needed$/],
     [{ freeGb: null }, /^nobody knows how much memory is free$/],
   ])) assert.match(whyDisk(machine(over)) ?? "RAM", why);
 });
 
-/** A machine with a RAM folder that is an ordinary one here. @param {import("node:test").TestContext} t @param {{free?: number[]}} [opts] `free`: at each look, the last one stays */
-function bench(t, { free = [30] } = {}) {
+test("roomOf: with quotas a fifth of /dev/shm is not this user's, which the free room does not show", () => {
+  assert.equal(roomOf(ram({ freeGb: 7 })), 7);
+  assert.equal(roomOf(ram({ freeGb: 7, options: ["rw", "usrquota"] })), 1);
+  assert.equal(roomOf(ram({ freeGb: 5, options: ["rw", "usrquota"] })), 0);
+  assert.match(whyDisk(machine({ ram: ram({ freeGb: 9.95, options: ["rw", "usrquota"] }) })) ?? "RAM", /^only 3\.9 GB free in \/dev\/shm$/);
+});
+
+/** A machine with a RAM folder that is an ordinary one here. @param {import("node:test").TestContext} t 
+ *  @param {{free?: number[], memory?: number[], processes?: any[], du?: (n: number) => number}} [opts] `free`, `memory`: at each look, the last one stays;
+ *  `du`: the KB of its nth answer */
+function bench(t, { free = [30], memory = [20], processes = [], du } = {}) {
   const base = mkdtempSync(join(tmpdir(), "fx-ram-")), path = join(base, "shm"), disk = join(base, "tmp/mr001/t1"), log = join(base, "log");
   mkdirSync(path);
   mkdirSync(disk, { recursive: true });
   writeFileSync(log, "");
-  const c = fakeCtx({ cwd: base, freeGb: 20, ramDir: () => ram({ path, freeGb: free.length > 1 ? free.shift() : free[0] }) });
-  const open = (/** @type {object} */ over = {}) => stepTemp(c, { disk, run: "/r/check-1", log, minFreeGb: 8, on: true, much: async () => false, ...over });
+  const c = fakeCtx({ cwd: base, processes, freeGb: () => (memory.length > 1 ? memory.shift() : memory[0]) ?? null,
+    ramDir: () => ram({ path, freeGb: free.length > 1 ? free.shift() : free[0] }) });
+  const { run } = c;
+  let asked = 0;
+  if (du) c.run = async (cmd, args, opts) => cmd === "du" ? { code: 0, stdout: `${du(++asked)}\t${args.at(-1)}\n`, stderr: "" } : run(cmd, args, opts);
+  /** @type {string[][]} */
+  const atExit = [];
+  c.removeAtExit = (...paths) => { atExit.push(paths); return () => { atExit.splice(atExit.indexOf(paths), 1); }; };
+  const open = (/** @type {object} */ over = {}) => stepTemp(c, { disk, log, on: true, much: async () => false, ...over });
   const root = ramRoot(path);
   t.after(() => { try { chmodSync(root, 0o700); } catch { /* gone */ } });
-  return { c, path, disk, root, open, log: () => readFileSync(log, "utf8"), folders: () => existsSync(root) ? readdirSync(root) : [] };
+  return { c, path, disk, root, open, atExit, log: () => readFileSync(log, "utf8"), folders: () => existsSync(root) ? readdirSync(root) : [] };
 }
 
 test("the step gets an empty folder of its own; it says whose it is and goes at the end", async (t) => {
   const b = bench(t);
   const one = await b.open(), two = await b.open();
-  const { TMPDIR } = one.env();
+  const { TMPDIR } = one.next().env;
   assert.match(TMPDIR, /\/shm\/factory-\d+\/mr001-t1-[A-Za-z0-9]{6}\/t$/);
-  assert.notEqual(TMPDIR, two.env().TMPDIR);
+  assert.notEqual(TMPDIR, two.next().env.TMPDIR);
   assert.deepEqual(readdirSync(TMPDIR), []);
   assert.equal(statSync(TMPDIR).mode & 0o777, 0o700);
-  assert.deepEqual(await readRamOwner(join(TMPDIR, "..")), { process: ownId(), run: "/r/check-1" });
+  assert.deepEqual(await readRamOwner(join(TMPDIR, "..")), { process: ownId() });
   assert.match(b.log(), /^\n# temp: RAM$/m);
+  assert.deepEqual(b.atExit[0], [TMPDIR, join(TMPDIR, "..")], "a signal takes it too, owner.json last");
   writeFileSync(join(TMPDIR, "big"), Buffer.alloc(3 * 1024 * 1024));
-  const { tempGb, ramFull } = await one.end();
+  const { tempGb, ramFull } = await one.end(false);
   assert.ok(tempGb !== undefined && tempGb > 0.002 && tempGb < 0.02, `${tempGb}`);
   assert.equal(ramFull, undefined);
   assert.equal(b.folders().length, 1, "the other one stays");
-  await two.end();
-  assert.deepEqual(b.folders(), []);
+  await two.end(false);
+  assert.deepEqual([b.folders(), b.atExit], [[], []]);
 });
 
 test("without the RAM it is the folder on disk, and the log says why", async (t) => {
   const b = bench(t);
   const temp = await b.open({ much: async () => true });
-  assert.deepEqual(temp.env(), { TMPDIR: b.disk });
+  assert.deepEqual(temp.next().env, { TMPDIR: b.disk });
   assert.equal(await temp.leaveFull(), null);
-  assert.deepEqual(await temp.end(), {});
+  assert.deepEqual(await temp.end(true), {});
   assert.ok(existsSync(b.disk));
   assert.match(b.log(), /# temp: disk \(one of its last 20 runs needed more than 1 GB\)/);
   assert.deepEqual(b.folders(), []);
@@ -77,7 +94,7 @@ test("a link in the place of our folder: the disk, and nothing behind the link",
   mkdirSync(other);
   symlinkSync(other, b.root);
   const temp = await b.open();
-  assert.deepEqual(temp.env(), { TMPDIR: b.disk });
+  assert.deepEqual(temp.next().env, { TMPDIR: b.disk });
   assert.match(b.log(), /# temp: disk \(.*not a real folder/);
   assert.deepEqual(readdirSync(other), []);
 });
@@ -87,52 +104,118 @@ test("a RAM folder nobody may write to: the disk", async (t) => {
   const b = bench(t);
   chmodSync(b.path, 0o500);
   t.after(() => chmodSync(b.path, 0o700));
-  assert.deepEqual((await b.open()).env(), { TMPDIR: b.disk });
+  assert.deepEqual((await b.open()).next().env, { TMPDIR: b.disk });
   assert.match(b.log(), /# temp: disk \(.* cannot be made \(EACCES\)\)/);
 });
 
 test("AC4 a RAM folder that ran full: the next run works on disk", async (t) => {
-  const b = bench(t, { free: [30, 0.1] });
-  const temp = await b.open(), { TMPDIR } = temp.env();
-  assert.equal(await temp.leaveFull(), "the RAM folder was full");
-  assert.deepEqual(temp.env(), { TMPDIR: b.disk });
+  const b = bench(t, { free: [30, 30, 0.1] });
+  const temp = await b.open(), { TMPDIR } = temp.next().env;
+  assert.equal(await temp.leaveFull(), "it needed too much RAM for its temp files");
+  assert.deepEqual(temp.next().env, { TMPDIR: b.disk });
   assert.ok(!existsSync(TMPDIR));
-  assert.match(b.log(), /# temp: disk \(the RAM folder was full\)/);
-  assert.equal((await temp.end()).ramFull, true);
+  assert.match(b.log(), /# temp: disk \(it needed too much RAM for its temp files\)/);
+  assert.deepEqual(await temp.end(false).then(({ ramFull, onDisk }) => ({ ramFull, onDisk })), { ramFull: true, onDisk: true });
 });
 
 test("room enough: the second run keeps the folder of the first", async (t) => {
-  const b = bench(t, { free: [30, 0.3] });
-  const temp = await b.open(), env = temp.env();
+  const b = bench(t, { free: [30, 30, 0.3] });
+  const temp = await b.open(), env = temp.next().env;
   assert.equal(await temp.leaveFull(), null);
-  assert.deepEqual(temp.env(), env);
-  assert.equal((await temp.end()).ramFull, undefined);
+  assert.deepEqual(temp.next().env, env);
+  assert.equal((await temp.end(true)).ramFull, undefined);
 });
 
 test("a test that filled the RAM and deleted its files again is noticed all the same", async (t) => {
   // The looks while the step runs come every 2 s: the clock of the test makes them.
   t.mock.timers.enable({ apis: ["setInterval"] });
-  const b = bench(t, { free: [30, 0.1, 30] });
+  const b = bench(t, { free: [30, 30, 0.1, 30] });
   const temp = await b.open();
   t.mock.timers.tick(2000);
   await new Promise((r) => setImmediate(r));
-  assert.equal(await temp.leaveFull(), "the RAM folder was full");
-  await temp.end();
+  assert.equal(await temp.leaveFull(), "it needed too much RAM for its temp files");
+  await temp.end(true);
 });
 
 test("a folder the test left without rights goes too", async (t) => {
   const b = bench(t);
-  const temp = await b.open(), dir = join(temp.env().TMPDIR, "locked");
+  const temp = await b.open(), dir = join(temp.next().env.TMPDIR, "locked");
   mkdirSync(join(dir, "in"), { recursive: true });
   chmodSync(dir, 0o500);
-  await temp.end();
+  await temp.end(true);
   assert.deepEqual(b.folders(), []);
 });
 
 test("an owner.json that says nothing is no owner", async (t) => {
   const b = bench(t);
-  for (const text of ["", "[]", "null", "{\"run\":1}", "{\"run\":\"a\\nb\",\"process\":{}}"]) {
+  for (const text of ["", "[]", "null", "{\"run\":1}", "{\"process\":\"1\"}"]) {
     writeFileSync(join(b.disk, "owner.json"), text);
     assert.equal(await readRamOwner(b.disk), null, text);
   }
+});
+
+/** Lets the looks of the interval end. */
+const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+const GB = 1024 ** 2;
+
+test("a step that uses more than 4 GB is ended, with little free memory one that uses more than 1 GB; then the disk", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  for (const { kb, memory, ended } of [{ kb: 4.5 * GB, memory: [20], ended: true }, { kb: 3 * GB, memory: [20], ended: false }, { kb: 3 * GB, memory: [20, 1.5], ended: true }, { kb: 0.5 * GB, memory: [20, 1.5], ended: false }]) {
+    const b = bench(t, { free: [30, 30, 25], memory, du: () => kb });
+    const temp = await b.open();
+    let over = false;
+    void temp.next().endWhen?.then(() => { over = true; });
+    t.mock.timers.tick(2000);
+    await settle();
+    assert.equal(over, ended, `${kb} KB, memory ${memory.at(-1)}`);
+    assert.equal(await temp.leaveFull(), ended ? "it needed too much RAM for its temp files" : null);
+    assert.equal(temp.next().endWhen === undefined, ended, "on disk nothing ends it");
+    await temp.end(true);
+  }
+});
+
+test("a green step is no step that ran full, whoever filled the RAM", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const b = bench(t, { free: [30, 30, 0.1] });
+  const temp = await b.open();
+  t.mock.timers.tick(2000);
+  await settle();
+  assert.equal((await temp.end(false)).ramFull, undefined);
+});
+
+test("empty: the same folder without the files of the run before", async (t) => {
+  const b = bench(t), temp = await b.open(), { TMPDIR } = temp.next().env;
+  writeFileSync(join(TMPDIR, "x"), "");
+  await temp.empty();
+  assert.deepEqual([temp.next().env.TMPDIR, readdirSync(TMPDIR)], [TMPDIR, []]);
+  await temp.end(false);
+});
+
+test("a process that left the step and still works in the folder keeps it, and the log names it", async (t) => {
+  /** @type {any[]} */
+  const processes = [];
+  const b = bench(t, { processes }), temp = await b.open(), { TMPDIR } = temp.next().env;
+  processes.push({ pid: 6, run: "/r", command: "x", temp: `${join(TMPDIR, "..")}-other/t` }, { pid: 7, run: "/r", command: "daemon", temp: TMPDIR });
+  await temp.end(false);
+  assert.ok(existsSync(TMPDIR));
+  assert.match(b.log(), /# temp: process 7 still works in .*: the folder goes after it/);
+});
+
+test("a folder that cannot go whole still says whose it is", async (t) => {
+  if (process.getuid?.() === 0) return t.skip("root may delete everything");
+  const b = bench(t), temp = await b.open(), { TMPDIR } = temp.next().env, { run } = b.c;
+  // As with a container's files: no chmod helps, and podman is not there (faked).
+  b.c.run = async (cmd, args, opts) => cmd === "find" ? { code: 1, stdout: "", stderr: "" } : run(cmd, args, opts);
+  mkdirSync(join(TMPDIR, "locked/in"), { recursive: true });
+  chmodSync(join(TMPDIR, "locked"), 0o500);
+  await temp.end(false);
+  chmodSync(join(TMPDIR, "locked"), 0o700);
+  assert.deepEqual(await readRamOwner(join(TMPDIR, "..")), { process: ownId() });
+  assert.match(b.c.errors.join(), /cannot be deleted \(.*\): it holds memory/);
+});
+
+test("a log nobody can write to: the error comes, and no folder stays", async (t) => {
+  const b = bench(t);
+  await assert.rejects(b.open({ log: join(b.path, "no/log") }), { code: "ENOENT" });
+  assert.deepEqual([b.folders(), b.atExit], [[], []]);
 });
