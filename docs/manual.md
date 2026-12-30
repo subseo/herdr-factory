@@ -175,6 +175,7 @@ In the manager's session (the Claude Code session where you typed `/factory`):
 | You type | What happens |
 |---|---|
 | `/factory <feature>` | a new job; it starts at once if a slot is free, else it waits in the queue. An unclear or big request first gets one question: "Clarify first (`/factory discover`) or start now?" |
+| `/factory bug <text>` | something works wrong: a [bug job](#bug-jobs) reproduces it, proves the cause, then fixes it. Telling the manager in your own words does the same; it never looks for the cause itself |
 | `/factory discover <idea>` | clarify a feature with the manager before it becomes a job: it writes a brief and a backlog line (see [Clarifying a feature](#clarifying-a-feature)) |
 | `/factory next` | the first open backlog line becomes a job |
 | `/factory review <targets> <request>` | a review job: the reviewers audit existing code (a folder, file, glob or git range such as `A^..A`), you decide per finding at the findings check |
@@ -291,6 +292,7 @@ and `factory manager start` sets the manager's (see [Presets](#presets)).
 | Manager | your session, skill `/factory` | you | your session's | your session's | `board.json`, `backlog.md`, merges to main |
 | `factory-lead` | terminal, one per job | manager (`factory job start`) | sonnet | medium | `lead.json`, `integration.md`, fixes, `lessons.md` |
 | `factory-developer` | terminal, one per task | lead (`factory task start`) | opus | medium | code in its worktree, `tasks/<task>.md` |
+| `factory-debugger` | subagent, [bug jobs](#bug-jobs) | lead | opus | high | `diagnosis.md`, `repro.patch` |
 | `factory-spec-writer` | subagent, size L (and M with a spec check) | lead | opus | medium | `spec.md` |
 | `factory-capability-planner` | subagent | manager | opus | medium | `factory/capabilities/<cap-id>.md` |
 | `factory-recon` | subagent, read-only | manager | sonnet | medium | no file: answers the manager's questions about the code |
@@ -353,10 +355,11 @@ Three rules keep your words intact:
 
 ### Lead
 
-One per job, in its own herdr space and the job worktree (branch `factory/<job>`). It
-coordinates; it doesn't write code, not even in a size S job. It:
+One per job, in its own herdr space and the job worktree (branch `factory/<job>`). The space is named after the
+job's type and id (`bug 190-totals`), the lead's tab and pane `Bug Job dv190`, only `Job dv190` until the type is
+known; its hc name stays `lead-dv190`, that is its address. It coordinates; it doesn't write code, not even in a size S job. It:
 
-1. sizes the job (S, M, L) and its type (feature, bugfix, refactor, chore, skeleton),
+1. sizes the job (S, M, L) and its type (feature, bugfix, refactor, chore, skeleton); `factory status` shows both, as `[bug S]`,
 2. gets spec and plan written (S: itself; M: architect; L, or M queued with `--spec-check`:
    spec-writer, your spec check, architect; a design job, also a request with an open look
    choice: spec-writer, your design check, architect),
@@ -524,6 +527,10 @@ stateDiagram-v2
     human --> audit: approve / rework
     audit --> approve: go, audit only
     audit --> plan: go, fix findings
+    spec --> diagnose: bug job
+    diagnose --> human: diagnosis ready - diagnosis check (hold)
+    human --> diagnose: rework
+    diagnose --> plan: go, a proven cause
 ```
 
 The lead writes the stages up to `approve` (`lead.json`); `factory go`, `factory hold`,
@@ -578,6 +585,36 @@ It does not reach what has a fixed path: a script that writes to `/tmp/…` or `
 downloads that jobs share (`~/.cargo`, the pnpm store). `factory app`, `factory prepare`, the setups
 after a merge and `factory watch` do not get the folder either, and `factory design render` has the one
 of the agent that runs it.
+
+### Bug jobs
+
+`factory job new --diagnose "<title> – <what you did and saw>"` (in the manager: `/factory bug <text>`, or just say
+what is wrong) queues a **bug job**. A backlog line ending in `(diagnose)` does the same. Use it when nobody knows the
+cause. A typo, a wrong color or a follow-up a reviewer proved is a normal job.
+
+1. **Diagnosis** (lead stage `diagnose`; the board stays at `spec`). The `factory-debugger` reproduces the bug, narrows it
+   down, and proves the cause with an experiment that switches the bug off and on again. It changes no code: it writes
+   `JOB/diagnosis.md`, and `JOB/repro.patch` when a test can show the bug. The file starts with a verdict: `PROVEN`,
+   `NOT PROVEN` (what is known and what is missing) or `NO BUG`. It names the ways to fix it (`## Fix`), places with the same
+   fault (`## Same fault`) and what is already broken, e.g. wrong data (`## Damage`).
+2. **Diagnosis check**, only when needed. With a proven cause and one way to fix it the job goes on by itself. It stops for you
+   when the cause is not proven, when there is no bug, when there are several ways, and always with `--diagnose-only`:
+
+   | You want | Command | What happens |
+   |---|---|---|
+   | a fix | `factory approve <job> --fix <n>` (one way: without `--fix`) | the lead builds way n |
+   | no fix | `factory approve <job> --fix none` | the job ends without code, its diagnosis stays in the history |
+   | another look | `factory rework <job> <note-file>` | the debugger looks again, with your note |
+
+   The band offers the same: `Fix 1`…, `No fix`, `Rework`.
+3. **Fix.** From here it is a job like any other, never XL. The first AC is your own case. The developer starts from the failing
+   test, the code reviewer checks that the change removes the proven cause and does not only hide it, and the lead repeats the
+   reproduction before the gate.
+
+`factory go` refuses a bug job without a usable diagnosis or without your answer where one is needed (exit 3). What the
+debugger should know about a project (logs, data, how to start the app beside yours, which accounts it may use) is in
+`factory/local/factory-debugger.md`; `/factory setup` and the first bug job write it. In a [night run](#night-run) a bug job never
+fills a free slot, and only a proven cause can be answered without you.
 
 ### Review jobs
 
@@ -1489,21 +1526,21 @@ Nothing is ever pushed. Pushing, changelog and versions stay with you.
 - `- [~]` is a capability feature that waits for the human check (`/factory approve`). `factory next`
   never starts it, and the autopilot pauses while one exists (`capability <cap-id> waits for the
   human check`).
-- A line can end in a tag `(cap: <cap-id>, after: <Title> & <Title>, brief: <slug>, design, spec check)`:
-  any of the five keys, in this order, separated by `, `, but never `cap` with `brief`.
+- A line can end in a tag `(cap: <cap-id>, after: <Title> & <Title>, brief: <slug>, design, spec check, diagnose)`:
+  any of the six keys, in this order, separated by `, `, but never `cap` with `brief`.
   `brief: <slug>` names the line's brief, `factory/briefs/<slug>.md` (lowercase letters, digits
-  and `-`; see [Clarifying a feature](#clarifying-a-feature)). `design` and `spec check` have no value:
+  and `-`; see [Clarifying a feature](#clarifying-a-feature)). `design`, `spec check` and `diagnose` have no value:
   `(design)`, `(cap: <cap-id>, design)`, `(after: <Title>, spec check)`; `factory next` makes a
   `design` line a [design job](#design-check) and queues a `spec check` line as with
-  `factory job new --spec-check`. `after:` lines wait until
+  `factory job new --spec-check` and a `diagnose` line as a [bug job](#bug-jobs). `after:` lines wait until
   the named lines are merged, so `factory next` takes the first open line whose predecessors are
   done. If all open lines wait it exits 3 (`all open lines wait: A after B`). An `after:` title that
   matches no line or several lines, or a cycle, is an error: `next` exits 3 naming the line and
   starts nothing. A line behind a dropped (`- [-]`) predecessor is blocked: `next` skips it, and every result
   prints a `blocked: A after dropped B` line (`blocked` in `--json`, only when non-empty). If
   nothing else is left, `next` exits 3 with `all open lines are blocked: …`. Since 0.9.0 a trailing
-  `(cap: …)`, `(after: …)` or `(brief: …)` bracket is a tag, and so is one that starts with the word `design`
-  or `spec check` followed by `:`, `,` or `)` (any case): if it is not the exact form (`(After: A)`,
+  `(cap: …)`, `(after: …)` or `(brief: …)` bracket is a tag, and so is one that starts with the word `design`,
+  `spec check` or `diagnose` followed by `:`, `,` or `)` (any case): if it is not the exact form (`(After: A)`,
   `(after:A)`, `(Design)`, `(design: yes)`, `(design, cap: …)`, `(spec-check)`, `(brief: Login Flow)`,
   `(cap: c, brief: x)`,
   `(spec check, design)`, no space before the bracket), `next` exits 3
@@ -1534,8 +1571,8 @@ decisions to the manager ("you decide", `--decide`), accept a blocker (`--anyway
 **The night.** The autopilot starts the lines of the run and what they wait for.
 
 **Free slots.** When no line of the run can start and at least two slots are free, `factory next --auto` starts another open
-line, a **fill job**; one slot always stays free for the run. Only a plain line fills: no capability, `design` or
-`spec check` tag. A follow-up of the same night counts too, once it is triaged; one that needs your decision gets
+line, a **fill job**; one slot always stays free for the run. Only a plain line fills: no capability, `design`,
+`spec check` or `diagnose` tag. A follow-up of the same night counts too, once it is triaged; one that needs your decision gets
 `(spec check)` and waits for you. A job of the run never waits for a fill job and merges before it. Questions about the behaviour
 or look of a fill job are always parked. A job that waits for your answer counts as a taken slot, as it
 comes back with it; a parked one does not. No new one starts while `maxParallel` jobs wait for you; waiting fill jobs never
@@ -1547,6 +1584,7 @@ job; the report lists it under **Also done**. Their check steps get a
 | Check | At night |
 |---|---|
 | spec check, and the spec of every new M and L job | a fresh agent checks the spec first ([Spec review](#sizes-s-m-l)); approved only with its `PASS` |
+| diagnosis check | a proven cause: the way that your answers or the documents support; not proven, no bug or only a diagnosis wanted: parked |
 | design check | the manager picks the artboard that fits your answers and the existing look |
 | manual check | merged; the steps are on your morning list |
 | a lead's question, an ESCALATE | answered from the capability, the brief, your answers, `product.md` or `decisions.md`; else parked |
@@ -1696,7 +1734,7 @@ Two presets are built in, so there is nothing to write: **`Claude Code low`** (t
 | `lead` | sonnet, medium | sonnet, high |
 | `developer`, `architect`, `spec-writer`, `approver` | opus, medium | opus, high |
 | `code-reviewer` | sonnet, medium | opus, high |
-| `security-reviewer`, `spec-reviewer` | opus, high | opus, high |
+| `security-reviewer`, `spec-reviewer`, `debugger` | opus, high | opus, high |
 | `ui-reviewer`, `ux-reviewer` | sonnet, medium | sonnet, high |
 | `manager` (only with `factory manager start`) | opus, medium | opus, medium |
 
@@ -1717,9 +1755,10 @@ the file:
       "approver": "openrouter/~deepseek/deepseek-flash-latest" } } } }
 ```
 
-- **The 10 roles**: `lead`, `developer`, `architect`, `spec-writer`, `code-reviewer`,
-  `security-reviewer`, `ui-reviewer`, `ux-reviewer`, `approver`, `spec-reviewer` (role `<r>` is
-  `.claude/agents/factory-<r>.md`). A pi or codex preset names a model for every role but `spec-reviewer`. The
+- **The 11 roles**: `lead`, `developer`, `architect`, `spec-writer`, `code-reviewer`,
+  `security-reviewer`, `ui-reviewer`, `ux-reviewer`, `approver`, `spec-reviewer`, `debugger` (role `<r>` is
+  `.claude/agents/factory-<r>.md`). A pi or codex preset names a model for every role but `spec-reviewer` and `debugger`: without one
+  the debugger takes the model and effort of the `architect`. The
   manager and its subagents are not job roles: see the manager roles of codex presets below.
 - **Codex presets** run the whole job on the Codex CLI with OpenAI models through your Codex login
   (`codex login`); for other providers use pi. An optional `effort` object sets the reasoning
@@ -1747,7 +1786,7 @@ the file:
   a broken one (only `factory settings --preset` wants it repaired first). Their names are reserved. `Claude Code`, the name of the only built-in preset before 0.37.0, still works everywhere and
   means `Claude Code low`; it is reserved too.
 - **Claude presets** may name a model and an `effort` (`low`, `medium`, `high`, `xhigh`, `max`) for any of
-  the 10 roles and for `manager`. A role you leave out keeps the values of the project's agent file. The
+  the 11 roles and for `manager`. A role you leave out keeps the values of the project's agent file. The
   lead and the developers get them as `--model` and `--effort`, the lead's subagents through
   `claude --agents` (the whole agent file with the preset's values; a file with a frontmatter key that
   `--agents` cannot carry is refused, exit 1). Claude Code's resume after a reboot does not keep `--agents`:
@@ -2069,6 +2108,8 @@ holds for `.claude/settings.json`, `.claude/settings.local.json` and `.claude/.g
 ### The JOB folder
 
 ```
+diagnosis.md         a bug job: the verdict, the proven cause, the ways to fix it (kept in the history)
+repro.patch          a bug job: a test that fails because of the bug, if there is one
 spec.md              goal, flows, ACs with test kinds, Given · When · Then test cases
 design/              a design job: <v>.html/.md artboards (designer), <v>.png, render.json,
                      render.log, canvas.html (factory design render), canvas.md (designer),
@@ -2199,7 +2240,7 @@ projects one code). A `codes.json` with one code for two repos is refused (exit 
 | `design.render` | `null` | the command that screenshots one artboard for `factory design render`: `{html}`, `{png}` (absolute paths), `{width}`, `{height}`; quote the path placeholders (`"file://{html}"`) |
 | `app.start` | none | the command `factory app <job>` runs in the job worktree for a manual check (the band's ▶); `{dataDir}` becomes `$FACTORY_DATA_DIR`, a new empty folder under the OS temp folder (not removed afterwards). Only main's value counts: a job branch that adds or changes it needs your approval like a weakened check. `factory init` writes none |
 | `models` | see [The agents](#the-agents) | model per role; `models.designer` (default opus) for the `factory-designer`, `models.recon` (default sonnet) for the `factory-recon` |
-| `effort` | see [The agents](#the-agents) | effort per role (`low`, `medium`, `high`, `xhigh`, `max`), same keys as `models`: `lead`, `developer`, `spec-writer`, `architect`, `security`, `approver`, `code`, `ux`, `ui`, `capability-planner`, `designer`, `recon` |
+| `effort` | see [The agents](#the-agents) | effort per role (`low`, `medium`, `high`, `xhigh`, `max`), same keys as `models`: `lead`, `developer`, `spec-writer`, `architect`, `security`, `approver`, `code`, `ux`, `ui`, `capability-planner`, `designer`, `recon`, `spec-reviewer`, `debugger` |
 
 Globs know `**`, `*` and `?`, relative to the repo. Project commands run with `sh -c`; every
 other external command runs as an argument list, never through a shell.
@@ -2224,9 +2265,10 @@ conflict, foreign files, a hand-edited file, no free slot, code that changed und
 | `factory panel` | manager | open the herdr panel beside the manager's own pane (from `herdr-app ls`), unless the panel it opened before is still in this tab: `board.json` `panel` holds `{pane, tab}`, and a pane herdr still knows (and that is no terminal's pane) is found by a `pane.rename` to `factory` (JSON `{pane, tab, opened}`); exit 2 without `HC_TERMINAL_ID`, 3 when not the manager, 1 when herdr has no pane for the terminal or the split fails |
 | `factory mod install` | init, you | install the herdr panel |
 | `factory status [--for approve\|rework\|resume]` | manager | the preset for new jobs and where it is set (`preset` in `--json`), every job: stage, live lead and developers, what they do, verdicts, and every capability not done (`cap-x  approved  3/5 merged, 1 running`, `(waits for the human check)` when it has `[~]` lines); `--for approve\|rework` also lists capabilities with `[~]` lines (stage `capability`, after the jobs); a job with `design` shows `(design check)` after its stage until the pick or the waiver (also when it has `specCheck`), a job with only `specCheck` `(spec check)` until the spec is approved, a report its lead could not deliver a line `report not delivered (<n> tries): <text>`, a developer's report that did not reach its lead a line `report to the lead not delivered (<n> tries): <text>` after the task (a status file that is not valid JSON, or not a regular file – a link, folder or FIFO –, shows `(status file broken: lead.json)`, JSON `lead.broken`, `broken` per task and `brokenFiles` per job (the names of its broken status files, e.g. `lead.json`); JSON: `specCheck`, `design`, `designPick` – the letter, `"none"` or `null` –, `brief` – the slug or `null` –, `pendingReport` per job and per task, `designer` per job – `{state, doing}` from `factory-designer.json` or `null`, shown as a `designer:` line until it is done –, and `idle`: `{minutes, reasons}` when no terminal of an active job works and no status file changed for 10 minutes, shown first as `idle 20 min: no job works – 007 needs the human (manual check), …`; `null` otherwise and when `hc ls` fails). A job that a [restart paused](#reboot-and-resume) shows `(paused since the restart)` (JSON `paused: true`); `--for resume` lists these and the jobs whose lead is gone or only a shell, each with its cut-off runs and the number of changed files (JSON `paused`, `cutOff`, `changed`, and `problem` when git or the CLI cannot read a worktree or its files). While something runs or waits in a slot, the last line of `factory checks`, over all projects (JSON `checks`: `{running, waiting, longestMinutes}`) |
-| `factory status set <job> <agent> [--reset] <key>=<value>…` | lead, developer, subagents | set fields in `JOB/status/<agent>.json` and keep the others (`tasks`, `pendingReport`); keys: `stage`, `round` (a number), `size` (S, M, L or XL), `type`, `sizeWhy`, `state`, `done`, `doing`, `next`; the value is everything after the first `=`; only the lead sets `size` (another agent: exit 2); the first `size` is also written to the board, a larger one later replaces it, a smaller one exits 3 (`size is L: a job never gets smaller – keep L (a bigger size only adds checks)`); from `factory go` on the board keeps the size, so a hand edit of `lead.json` no longer changes it; a status file that is not valid JSON or not a regular file (a link, folder or FIFO, never read through) exits 3, `--reset` moves it to `<agent>.json.broken` and writes only the named fields (exit 2 on a file that is not broken) |
+| `factory status set <job> <agent> [--reset] <key>=<value>…` | lead, developer, subagents | set fields in `JOB/status/<agent>.json` and keep the others (`tasks`, `pendingReport`); keys: `stage`, `round` (a number), `size` (S, M, L or XL), `type`, `sizeWhy`, `state`, `done`, `doing`, `next`; the value is everything after the first `=`; only the lead sets `size` and `type` (another agent: exit 2); `type` is `feature`, `bugfix`, `refactor`, `chore`, `skeleton` or `review` (exit 2), goes to the board and names the job's herdr space and the lead's tab; a bug job stays `bugfix`, a review job `review` (exit 3); the first `size` is also written to the board, a larger one later replaces it, a smaller one exits 3 (`size is L: a job never gets smaller – keep L (a bigger size only adds checks)`); from `factory go` on the board keeps the size, so a hand edit of `lead.json` no longer changes it; a status file that is not valid JSON or not a regular file (a link, folder or FIFO, never read through) exits 3, `--reset` moves it to `<agent>.json.broken` and writes only the named fields (exit 2 on a file that is not broken) |
 | `factory job new [--preset <name>] [--spec-check] [--design] "<feature>"` | manager | a job id and a queued job; `--preset` fixes the job's preset; `--spec-check`: the lead stops for your spec check also at size M (stored on the job, kept on resume); `--design`: a [design check](#design-check) instead (`design: true`, text `queued <id> (design check)`) |
 | `factory job new --review <target> … "<request>"` | manager | a [review job](#review-jobs) on paths, globs or git ranges (repeatable; combines with `--preset` and `--spec-check`); a bad target exits 2 |
+| `factory job new --diagnose \| --diagnose-only "<text>"` | manager | a [bug job](#bug-jobs): the cause is proven before the fix (`diagnose: "fix"`), or only found out (`"only"`); combines with `--preset`, `--spec-check` and `--design`; with `--review` exit 2 |
 | `factory job start <job>` | manager | job worktree + seed, lead in a new space (also resumes a job whose lead is gone or only a shell; its first message has a `Capability:` line for a capability's feature and a `Brief:` line for a job with a brief), with the job's preset (the active one on the first start). A job that a [restart paused](#reboot-and-resume) goes on with it, manager only: a lead that lives gets `restart: … First run factory job state <job> and follow it.` and all that was kept for it; exit 3, and still paused, when the message does not arrive |
 | `factory job state [<job>] [--task <task>]` | lead, developer, you | what a restart cut off: per worktree the last commit, the changed files and an unfinished merge or rebase, the newest check, live or test run without a result and without a process, answers and messages that wait for the lead, reports that did not arrive, a kit older than main's, and below it the steps to follow. In a job or task worktree without arguments. Changes nothing |
 | `factory job rebase <job>` | lead | merge main into the job branch; removes `basedOn` once that job is merged; says whether HEAD changed and which check comes next (`--full` only in the merge queue) |
@@ -2260,15 +2302,15 @@ conflict, foreign files, a hand-edited file, no free slot, code that changed und
 | `factory gate <job>` | lead | mechanical approval, see [Approval](#approval); rechecks the diff at HEAD per reviewer and names `factory reviewers <job> <n+1>` when one was never picked, its last review is not PASS or the commits since touch its paths |
 | `factory overlap <job>` | `factory go` | must this job wait for another one? `base` in `--json`: it can start on that job's built commit |
 | `factory design render <job>` | designer | render every artboard in `JOB/design/` with `design.render`: `<v>.png`, `render.json`, `render.log`, `canvas.html`; with the design canvas on, its text ends with `design canvas on: publish it to claude.ai`; exit 3 without `design.render`, artboards or a `Viewport:` line, when a `<v>.html` or `<v>.md` is not a plain file (symlink, hard link, folder, FIFO), or when an artboard failed (with its log tail) |
-| `factory go <job> [--self]` | lead (`--self`), manager | the plan is ready: component check of plan.md (exit 3 for an unknown component), a design job needs the human's pick on the board (`designPick`, set by `approve`/`rework --design`; a `chosen.md` alone does not count; exit 3 otherwise), a job at stage `spec` (or `audit`: a review job that builds its fix findings) with `--spec-check` or size L needs the human's answer in the spec check (`specApproved`, set by `approve`/`rework`, removed by `hold … spec check`; exit 3 `<job> waits for the spec check: …`), a review job's spec must name every `fix` finding as `(F<n>)` (exit 3 lists the missing ones), a job with a brief's spec every `B<n>` of the brief's `## Acceptance` (exit 3 `spec.md does not name every brief AC: B2 – name each in an AC as (B<n>), then run factory go again`, at stage `spec` before the spec check wait; the brief is read from REPO, exit 3 when it is missing (`restore it (git restore factory/briefs/<slug>.md), then run factory go again`) or not a plain file), a job with `specReview` that the human has not answered a passed `JOB/spec-review.md` for the current `spec.md` (exit 3 `<job> needs a passed spec review: …`; not at size S), overlap check, stage `plan` or `waiting` (a job that now waits releases the jobs that waited for it: `<id>: go` lines, `released`); without `--self` it sends the lead `go` or `wait for …` (exit 3: wait; a failed send is retried, see [the merge queue](#the-merge-queue)) |
-| `factory approve <job> [--design <v\|none>] [--night "<why>" \| --human]` | manager only | after the spec check (sets `specApproved`, which `factory go` needs, and stores the keys `hold … spec check` showed as `approvedCheckChanges`), or the findings check with every decision valid (stores the `fix` ids as `approvedFix`): the lead goes on; in the design check only with `--design` (the picked artboard, its render current and its files plain files, or `none` on your word): `chosen.*`, `designPick` on the board, the lead gets `go – design JOB/design/chosen.md`; otherwise into the merge queue, and the rebase starts if nothing is merging; after `hold … escalate` it adds the check keys that hold showed and the branch still weakens to `approvedCheckChanges` (`factory merge` refuses any other); `--json` lists every approved key |
+| `factory go <job> [--self]` | lead (`--self`), manager | the plan is ready: component check of plan.md (exit 3 for an unknown component), a design job needs the human's pick on the board (`designPick`, set by `approve`/`rework --design`; a `chosen.md` alone does not count; exit 3 otherwise), a job at stage `spec` (or `audit`: a review job that builds its fix findings) with `--spec-check` or size L needs the human's answer in the spec check (`specApproved`, set by `approve`/`rework`, removed by `hold … spec check`; exit 3 `<job> waits for the spec check: …`), a review job's spec must name every `fix` finding as `(F<n>)` (exit 3 lists the missing ones), a job with a brief's spec every `B<n>` of the brief's `## Acceptance` (exit 3 `spec.md does not name every brief AC: B2 – name each in an AC as (B<n>), then run factory go again`, at stage `spec` before the spec check wait; the brief is read from REPO, exit 3 when it is missing (`restore it (git restore factory/briefs/<slug>.md), then run factory go again`) or not a plain file), a job with `specReview` that the human has not answered a passed `JOB/spec-review.md` for the current `spec.md` (exit 3 `<job> needs a passed spec review: …`; not at size S), a [bug job](#bug-jobs) a `JOB/diagnosis.md` with a proven cause and one way to fix it, or the human's answer in the diagnosis check (`fixPick`; exit 3 otherwise), overlap check, stage `plan` or `waiting` (a job that now waits releases the jobs that waited for it: `<id>: go` lines, `released`); without `--self` it sends the lead `go` or `wait for …` (exit 3: wait; a failed send is retried, see [the merge queue](#the-merge-queue)) |
+| `factory approve <job> [--design <v\|none>] [--fix <n\|none>] [--night "<why>" \| --human]` | manager only | after the spec check (sets `specApproved`, which `factory go` needs, and stores the keys `hold … spec check` showed as `approvedCheckChanges`), or the findings check with every decision valid (stores the `fix` ids as `approvedFix`): the lead goes on; in the design check only with `--design` (the picked artboard, its render current and its files plain files, or `none` on your word): `chosen.*`, `designPick` on the board, the lead gets `go – design JOB/design/chosen.md`; in the diagnosis check with the way to fix it (`--fix <n>`, needed when there are several; `--fix none` ends the job without code; `fixPick` on the board): the lead gets `go – fix <n> of JOB/diagnosis.md` or `go – no fix`; otherwise into the merge queue, and the rebase starts if nothing is merging; after `hold … escalate` it adds the check keys that hold showed and the branch still weakens to `approvedCheckChanges` (`factory merge` refuses any other); `--json` lists every approved key |
 | `factory watch` | job start, auto on, update (restarts a live one) | runs without a model in its own terminal (`watch-<code>`, one per repo) and looks at the active jobs every 5 minutes. A job in which no terminal works and nothing changes for 15 minutes, and which waits neither for you (a check, an open question) nor for another job that can still wake it, is stalled (a job that a [restart paused](#reboot-and-resume) is not, and the autopilot is quiet with it): the manager gets `stalled: <job> – <reason>, for <n> min. Run: <commands>` (again after 60 minutes). When the manager does not start on it, you get a desktop notification (`notify-send`). While the autopilot is on it also watches the manager's own next step: follow-ups to triage, a queued job or a backlog line that could start while a slot is free, and the manager does nothing for 15 minutes → `stalled: autopilot – …`. It also tells the manager about a slow check step, a long wait for a slot and leftover processes of this project ([What runs on this machine](#what-runs-on-this-machine)). It never restarts an agent, ends a process, answers a dialog or changes the board, and ends when no job is active and the autopilot is off. `job start`, `auto on` and `manager claim` start it when none runs |
 | `factory report <job> [--task <task>] <text...>` | lead, developer | the lead: send the report line to the manager (`managerAddress`, read again before every try); a failed send is retried after 15, 30, 60, 120 and 240 s while the wait ends within 8 minutes; still not delivered: the line stays as `pendingReport` in `lead.json`, exit 3 (the lead ends its turn); a sandbox write denial ("Read-only file system", `os error 30`, "Permission denied" from hc's state) is not retried: one try, `pendingReport` kept, exit 3 `rerun factory report with escalated permissions`; delivered: `pendingReport` is cleared; stops when the manager has already answered the `pendingReport` (exit 0, not sent again). A developer, with `--task` (a task id of `JOB/plan.md`, else exit 2): send the line to the job's lead from `board.json` (read again before every try), same retries; still not delivered: `pendingReport` in `status/developer-<task>.json`, exit 3; the next delivered report or `factory task merge` clears it, and a report that finds it cleared while it waits stops (exit 0) |
-| `factory hold <job> <why>` | manager only | the job waits for you (`spec check` – also removes `specApproved` and `approvedCheckChanges`, prints and stores the keys of the spec's `## Check changes` –, `escalate` – prints and stores the check keys the branch weakens –, `design check` – also sets `design: true` and removes an old `designPick` –, `findings check`, `manual check`); like `approve` and `rework` it clears the job's `pendingReport`; jobs that waited for this one get `go` (`released`); `manual check` also runs every component's setup in the job worktree (`prepared`; a failure is a warning) |
+| `factory hold <job> <why>` | manager only | the job waits for you (`spec check` – also removes `specApproved` and `approvedCheckChanges`, prints and stores the keys of the spec's `## Check changes` –, `escalate` – prints and stores the check keys the branch weakens –, `design check` – also sets `design: true` and removes an old `designPick` –, `diagnosis check` – prints the verdict, the cause and the ways to fix it, removes an old `fixPick` –, `findings check`, `manual check`); like `approve` and `rework` it clears the job's `pendingReport`; jobs that waited for this one get `go` (`released`); `manual check` also runs every component's setup in the job worktree (`prepared`; a failure is a warning) |
 | `factory prepare [<job>] [--component <name>]…` | manager only | run the `setup` of every component (or the named ones) from main's `factory/project.json` in REPO, or in the job worktree; log `factory/log/prepare.log` (`JOB/prepare.log`); exit 3 names a failed setup, the others still run |
-| `factory rework <job> <note-file> [F<n>=fix\|backlog\|drop …] [--design <v\|none> \| --again] [--night "<why>" \| --human]` | manager only | your rework: in the spec check the lead gets `go – apply <file>` (and `specApproved` is set), in the design check only with `--design` (as `approve`, the lead gets `go – design JOB/design/chosen.md, apply <file>`), in the findings check `audit again – details in <file>` (removes `approvedFix`); `--again` (spec or design check only) approves nothing: the lead gets `spec again – apply <file>`, changes the spec and reports it again; otherwise the job goes back to `review` (out of the merge queue) and the lead gets `rework – details in <file>`. `F<n>=…` (a review job only) first writes those decisions into `findings.md` and updates `approvedFix`; an unknown id or decision exits 3 and changes nothing |
+| `factory rework <job> <note-file> [F<n>=fix\|backlog\|drop …] [--design <v\|none> \| --again] [--night "<why>" \| --human]` | manager only | your rework: in the spec check the lead gets `go – apply <file>` (and `specApproved` is set), in the design check only with `--design` (as `approve`, the lead gets `go – design JOB/design/chosen.md, apply <file>`), in the findings check `audit again – details in <file>` (removes `approvedFix`), in the diagnosis check `diagnose again – details in <file>`; `--again` (spec or design check only) approves nothing: the lead gets `spec again – apply <file>`, changes the spec and reports it again; otherwise the job goes back to `review` (out of the merge queue) and the lead gets `rework – details in <file>`. `F<n>=…` (a review job only) first writes those decisions into `findings.md` and updates `approvedFix`; an unknown id or decision exits 3 and changes nothing |
 | `factory ask <job\|-> "<text>" [--option <o>]… [--link <l>]…` | lead (its job), manager (`-` or any job); another terminal exits 3 | put a question to you on the board as `q<n>` (`questions`, `nextQuestion`); the band shows it. Text up to 2000 characters, at most 6 options of 80 and 6 links of 300; a link is a path in REPO or the job worktree (`<path>:<line>` allowed) or an `http(s)` URL (exit 2 otherwise) |
-| `factory questions [<id>] [--job <id>]` | lead, manager, band | the open questions: every unanswered `q<n>` and one per decision the board waits for (`<job>:spec`, `:design`, `:manual`, `:escalate`, `:findings`, `:capability`, `:hold`, `setup:<component>` for a setup a merge did not run); with an id one question, a `q<n>` also with its `answer` and `delivered` |
+| `factory questions [<id>] [--job <id>]` | lead, manager, band | the open questions: every unanswered `q<n>` and one per decision the board waits for (`<job>:spec`, `:design`, `:diagnosis`, `:manual`, `:escalate`, `:findings`, `:capability`, `:hold`, `setup:<component>` for a setup a merge did not run); with an id one question, a `q<n>` also with its `answer` and `delivered` |
 | `factory answer <id> <option…> [--note <text>] [--night "<why>" \| --human] [--resend]` | manager only, band | your answer. A `q<n>` with options also takes `Other --note <text>` (the answer is `Other – <text>`; `Other` without a note exits 2). A `q<n>` stores it and sends the asker `answer to q<n> from the human: <answer>` (`delivered: false` when the send fails: `factory status` shows `q<n> answered, not delivered to <lead>: factory answer q<n> --resend`); a `-` question goes nowhere; a `q<n>` of a merged or split job is closed (not listed, exit 3). A decision runs the manager's command: `Approve` → `factory approve`, `Rework --note` → `JOB/rework-<n>.md` and `factory rework`, an artboard letter → `approve --design <v>`, `Rework <v> --note` → `rework --design <v>`, design `Change --note` → `JOB/design/notes-<n>.md` (the job stays in the design check), `setup:<c>` `Run` → `factory prepare --component <c>`, `Not now` drops it. `findings`, `capability` and `hold` are answered in the chat. JSON `managerTurn`: true when the manager has to act (autopilot on, a `-` question, a design `Change`) |
 | `factory band [--steps] [--json]` | the band | everything the band draws in one call: `manager`, `summary` (the text output), `now`, `idle`, `settings`, `presets`, `questions`, `undelivered`, `commands` (the `/factory` commands with `name`, `args`, `text`); with `--steps` (only while the Settings tab is open) also `settings.steps` (each `test` and `e2e` step with its queue, usual time and the queue that fits) and `settings.reruns`; in a terminal that is not `managerAddress` only `{manager: false}`, a broken board `{manager: true, error}`, always exit 0 |
 | `factory app <job>` | manager only, band | start main's `app.start` in the job worktree in a new herdr terminal (`app-<job>`) with `FACTORY_DATA_DIR` set to a new empty folder; exit 3 without `app.start` or a job worktree |
@@ -2308,7 +2350,7 @@ With `--json` the refusal is `{"error": "<message>", "terminal": "<T>", "manager
 (once: a second `/factory` finds it open; a panel you closed comes back). It shows one
 lane per job (the active ones, plus the last three merged):
 
-- the stage strip (spec → plan → build → integrate → review → approve → merge), the size, a
+- the stage strip (spec → plan → build → integrate → review → approve → merge), the type and the size, a
   `design` pill for a job that stops for your design check (else a `spec check` pill for one
   that stops for your spec check), and the round,
 - one card per task with its developer's current step and live state (a pulsing dot while it

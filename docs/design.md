@@ -2186,3 +2186,19 @@ das Band wurde nicht gefunden.
 - **Claude Code ab 2.1.211.** Ältere Versionen lesen `settings.local.json` in einem Worktree nicht vom Haupt-Checkout. `factory doctor` prüft das.
 - **Logging ist nach `init` aus.** Ein Log enthält alles, was Agents lesen, auch aus `.env`. Das soll man bewusst einschalten.
 - **Der Mod `cc-tasks` ist raus.** Er war keine Voraussetzung, stand aber im Prompt des Leads.
+
+## Bug-Jobs (0.45.0, 2026-12-30)
+
+Anlass: Der Manager suchte die Ursache eines gemeldeten Bugs selbst. Seine Vermutung wurde zum Auftrag, niemand prüfte sie, und die Suche füllte den Kontext, den alle Jobs brauchen.
+
+- **Ein eigener Agent beweist die Ursache, bevor jemand den Fix plant.** Der `factory-debugger` stellt den Bug nach, grenzt ihn ein und schaltet ihn mit einem Experiment aus und wieder
+  ein. Verworfen: nur eine Regel „der Manager analysiert nicht“ (dann rät der Lead) und ein Skill für den Developer (dann stehen Größe, Spec und Tasks schon fest).
+- **Ein normaler Job mit einem Schritt davor**, kein eigener Ablauf. Worktree, Reviews, Gate und Merge bleiben gleich, und es gibt nur eine Stelle für jede Regel.
+- **Der Job hält nur an, wenn der Mensch etwas zu entscheiden hat:** Ursache nicht bewiesen, kein Bug, mehrere Wege, oder es war nur die Analyse gewünscht. Ein Halt bei jedem Bug
+  hätte die Jobs nachts und bei klaren Fehlern nur aufgehalten.
+- **Die CLI prüft die Form, der Reviewer den Inhalt.** `factory go` verlangt ein lesbares Urteil und die Antwort des Menschen (`fixPick` auf dem Board). Ob der Beweis stimmt, kann kein
+  Parser sagen; der Code-Reviewer beantwortet dazu drei feste Fragen.
+- **Auf dem Board bleibt die Stage `spec`**, nur `lead.json` sagt `diagnose`. So gelten alle Regeln für die Zeit vor `factory go` ohne Änderung.
+- **`--fix none` ist ein regulärer Abschluss.** Der Job geht ohne Check und Review durch den Merge, damit die Diagnose in der History landet.
+- **Der Typ steht in den herdr-Namen, nicht im hc-Namen.** `hc` kann ein Terminal nicht umbenennen, und `lead-hm126` ist die Adresse für Nachrichten. Am Anfang des Jobs ist der Typ
+  unbekannt; dann steht dort nur `Job hm126`, nie eine Vermutung.

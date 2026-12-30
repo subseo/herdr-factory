@@ -258,7 +258,7 @@ test("AC17 the READMEs and the design doc describe the design check", () => {
     assert.ok(kit.includes(s), `kit README: ${s}`);
   const doc = (/** @type {string} */ f) => flat(readFileSync(new URL(`../${f}`, import.meta.url), "utf8"));
   const readme = doc("docs/manual.md");
-  for (const s of ["`factory design render <job>`", "`factory approve <job> [--design <v\\|none>] [--night",
+  for (const s of ["`factory design render <job>`", "`factory approve <job> [--design <v\\|none>] [--fix <n\\|none>] [--night",
     "`factory rework <job> <note-file> [F<n>=fix\\|backlog\\|drop …] [--design <v\\|none> \\| --again] [--night", "`design check`", "`factory-designer`", "`design.render`",
     "{html}", "{png}", "{width}", "{height}", "playwright screenshot", "`models.designer`", "design/"])
     assert.ok(readme.includes(s), `docs/manual.md: ${s}`);

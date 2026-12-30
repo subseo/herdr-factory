@@ -20,7 +20,7 @@ const jobStage = (job, lead) => MANAGER_STAGES.includes(job.stage) || (lead.stag
   ? job.stage ?? "queued" : lead.stage ?? job.stage ?? "queued";
 // As factory status: a stale "waiting" (the go came) has a stale doing line too.
 const leadDoing = (job, lead) => lead.stage === "waiting" && !job.waitingFor ? null : lead.doing ?? null;
-const STAGE_AT = { queued: -1, spec: 0, audit: 0, plan: 1, waiting: 1, build: 2, integrate: 3,
+const STAGE_AT = { queued: -1, diagnose: 0, spec: 0, audit: 0, plan: 1, waiting: 1, build: 2, integrate: 3,
   review: 4, polish: 4, approve: 5, "needs-human": 5, "merge-queue": 6, merging: 6, merged: 7, split: 7 };
 // Same keys and order as REVIEWER_KEYS in src/config.js (test/mod.test.js checks it).
 const REVIEWERS = [["security", "factory-security-reviewer"], ["ux", "factory-ux-reviewer"], ["ui", "factory-ui-reviewer"],
@@ -280,7 +280,7 @@ export default class Factory extends View {
             .child(`${key}${v === "PASS" ? " ✓" : v === "CHANGES" ? " ✕" : skipped ? " –" : ""}`);
         }));
 
-      const files = [["spec.md", "spec"], ["findings.md", "findings"], ["plan.md", "plan"], ["review-plan.md", `plan check${d.planCheck ? ` ${d.planCheck}` : ""}`],
+      const files = [["diagnosis.md", "diagnosis"], ["spec.md", "spec"], ["findings.md", "findings"], ["plan.md", "plan"], ["review-plan.md", `plan check${d.planCheck ? ` ${d.planCheck}` : ""}`],
         ["integration.md", "integration"], ["follow-ups.md", "follow-ups"], ["decision.md", d.decision ?? "decision"]].filter(([f]) => d.has.has(f));
 
       return v_flex().id(`job-${job.id}`).w_full().p(10).gap(8).rounded(9).bg(t.surface).border_1()

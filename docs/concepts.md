@@ -125,6 +125,7 @@ You are the slowest part, so each stop has to be worth it. The factory asks for:
 
 - the spec of a large job, and the cut of a request that is too big for one,
 - a design choice, by picking one of the drafts,
+- a bug whose cause is not proven or that can be fixed in several ways,
 - a check that only a person can do,
 - a change that weakens the checks, or a new setup command,
 - a job whose second review still asks for changes, and what to do with the findings of an audit,
