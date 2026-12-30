@@ -381,7 +381,7 @@ test("AC12: factory status shows the lead's audit stage", async () => {
   writeFiles(s.jobDir, { "status/lead.json": JSON.stringify({ stage: "audit", type: "review" }) });
   const c = s.ctx();
   assert.equal(await main(["status"], c), 0);
-  assert.match(c.output.join("\n"), /^001-audit {2}audit\b/m);
+  assert.match(c.output.join("\n"), /^001-audit {2}\[review\] {2}audit\b/m);
 });
 
 test("AC11: a failing commit of an audit-only merge leaves main, the index and the backlog as they were", async () => {

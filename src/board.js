@@ -17,6 +17,8 @@ import { withLock } from "./lock.js";
  * @property {string|null} lead       the lead's hc name
  * @property {string|null} space
  * @property {"S"|"M"|"L"|"XL"} [size] set by factory status set (only the lead, only grows) or by factory go when absent
+ * @property {string} [type] what kind of job it is (JOB_TYPES in src/job-label.js): set by factory job new for a review job,
+ *   else by the lead's factory status set type=…; missing: nobody has said it yet
  * @property {string|null} [preset] the preset name, fixed at the first start; missing or null: not fixed yet / Claude Code low
  * @property {true} [codexOff] the human switched Codex off for this job (factory codex-off, manager only): the
  *   preset's codex block does not count (jobPreset), Claude reviews and developers write the AC tests

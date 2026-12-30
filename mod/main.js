@@ -75,6 +75,12 @@ const capProgress = (text, board) => {
   return [...caps.values()].filter((c) => !(c.merged > 0 && c.merged + c.dropped === c.total))
     .map(({ id, merged, total, held }) => ({ id, merged, total, held }));
 };
+// As typeOf and typeWord in src/job-label.js: the board's type, a review job's, else what an older kit's lead wrote; null when nobody said it.
+const TYPES = ["feature", "bugfix", "refactor", "chore", "skeleton", "review"];
+const typeWord = (job, lead) => {
+  const type = [job.type, job.review?.length ? "review" : null, lead.type].find((x) => TYPES.includes(x)) ?? null;
+  return type === "bugfix" ? "bug" : type;
+};
 // As jobNames(job).lead in src/names.js: the lead name the board keeps, else "lead-001" for job 001-export.
 const leadName = (job) => job.lead ?? `lead-${job.id.split("-")[0]}`;
 // As jobNames(job).dev(taskId) in src/names.js: "dev-hm001-t1-contract". The project code comes from
@@ -243,6 +249,7 @@ export default class Factory extends View {
       const taskState = lead.tasks ?? {};
       // Mirrors jobMeta (src/job-meta.js): the board's size wins over lead.json. XL is shown as is.
       const size = line(job.size ?? lead.size);
+      const type = typeWord(job, lead);
 
       const card = (task) => {
         const name = devName(job, task); // when the status file lost its terminal field
@@ -283,6 +290,7 @@ export default class Factory extends View {
             .child(h_flex().gap(6).items_center().child(dot(designerWorking ? "working" : leadT?.status ?? (leadT ? "idle" : null))).child(div().font_semibold().child(job.id))))
           .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(line(leadDoing(job, lead)) || line(job.feature)))
           .when(lead.round > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`round ${lead.round}`)))
+          .when(!!type, (el) => el.child(pill(type, t.muted, false)))
           .when(!!size, (el) => el.child(pill(size, t.muted, false)))
           .when(!!job.design, (el) => el.child(pill("design", t.muted, false)))
           .when(!!job.specCheck && !job.design, (el) => el.child(pill("spec check", t.muted, false)))

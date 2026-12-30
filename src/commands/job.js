@@ -76,7 +76,7 @@ export async function createJob(repo, feature, { capability = null, preset = nul
     if (fill && !(inRun && roomToFill(b, maxParallel, holdsSlot))) throw new FactoryError("the night run ended or its slots are taken: nothing started", 3);
     if (inRun) b.night?.jobs.push(id);
     b.jobs.push({ id, feature, branch: `factory/${id}`, stage: "queued", capability, waitingFor: null,
-      lead: null, space: null, preset, specCheck, ...(design ? { design: true } : {}), ...(brief ? { brief } : {}), review,
+      lead: null, space: null, preset, specCheck, ...(design ? { design: true } : {}), ...(brief ? { brief } : {}), review, ...(review?.length ? { type: "review" } : {}),
       ...(inRun ? { night, specReview: true, ...(fill ? { fill: true } : {}) } : {}) });
     b.queue.push(id);
   });

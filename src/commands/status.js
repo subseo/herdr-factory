@@ -17,6 +17,7 @@ import { verdictOf } from "../review-files.js";
 import { capProgress } from "../capabilities.js";
 import { autoText, untriaged } from "./next.js";
 import { idleOf } from "../idle.js";
+import { typeOf, typeTag } from "../job-label.js";
 import { jobState } from "../job-state.js";
 import { newJobPreset } from "../presets.js";
 import { undeliveredQuestions, undeliveredText } from "../questions.js";
@@ -57,6 +58,10 @@ async function latestRound(dir) {
 
 /** A field of an agent's status file that should be an object; anything else is empty. @param {unknown} v */
 const record = (v) => (v && typeof v === "object" && !Array.isArray(v) ? /** @type {Record<string, unknown>} */ (v) : {});
+/** What the job is and how big, null for what nobody has said yet. The board first, as jobMeta. @param {Job} job @param {Record<string, unknown>} lead its lead.json */
+const kindOf = (job, lead) => ({ type: typeOf(job, lead), size: job.size ?? (typeof lead.size === "string" ? lead.size : null) });
+/** `[bug S]  `, empty without either. @param {{type: string|null, size: string|null}} j */
+const kindText = (j) => { const tag = typeTag(j.type, j.size); return tag && `${tag}  `; };
 /** A pendingReport the CLI wrote (an object), else null. @param {unknown} v */
 const pending = (v) => (v && typeof v === "object" && !Array.isArray(v) ? /** @type {import("../status-file.js").PendingReport} */ (v) : null);
 const FOR = ["approve", "rework", "resume"];
@@ -88,11 +93,11 @@ async function candidates(ctx, repo, board, action) {
     const since = paused = await pausedJobs(ctx, repo, board);
     fits = (j) => active.includes(j) && (since.has(j.id) || !running.has(j.id));
   }
-  /** @type {{id: string, feature: string, stage: string, waitingFor: string|null, paused?: boolean, cutOff?: string[], changed?: number, problem?: string}[]} */
+  /** @type {{id: string, feature: string, stage: string, waitingFor: string|null, type: string|null, size: string|null, paused?: boolean, cutOff?: string[], changed?: number, problem?: string}[]} */
   const jobs = [];
   for (const j of board.jobs.filter(fits)) {
     /** @type {(typeof jobs)[number]} */
-    const row = { id: j.id, feature: j.feature, stage: j.stage, waitingFor: j.waitingFor ?? null };
+    const row = { id: j.id, feature: j.feature, stage: j.stage, waitingFor: j.waitingFor ?? null, ...kindOf(j, (await readStatus(join(repo, "factory/jobs", j.id), "lead")).data) };
     if (paused) {
       row.paused = paused.has(j.id);
       // A job that cannot be read must not hide the others.
@@ -106,7 +111,7 @@ async function candidates(ctx, repo, board, action) {
   // A capability with [~] lines waits for the human check, like a needs-human job.
   /** @type {typeof jobs} */
   const caps = action === "resume" ? [] : (await capProgress(repo)).filter((c) => c.waiting > 0)
-    .map((c) => ({ id: c.id, feature: c.title, stage: "capability", waitingFor: "capability check" }));
+    .map((c) => ({ id: c.id, feature: c.title, stage: "capability", waitingFor: "capability check", type: null, size: null }));
   return [...jobs, ...caps];
 }
 
@@ -159,7 +164,7 @@ export async function readJobs(ctx, repo, board, live) {
       updated: await newestStatus(dir) });
     const stale = isStaleWait(job, lead);
     const stage = shownStage(job, lead);
-    jobs.push({ id: job.id, stage, ...(paused.has(job.id) ? { paused: true } : {}), fill: !!job.fill, round: lead.round, doing: stale ? null : lead.doing ?? null,
+    jobs.push({ id: job.id, ...kindOf(job, lead), stage, ...(paused.has(job.id) ? { paused: true } : {}), fill: !!job.fill, round: lead.round, doing: stale ? null : lead.doing ?? null,
       waitingFor: job.waitingFor, deadWait: deadWait(board, job), basedOn: job.basedOn?.job ?? null, base: baseLine(board, job), lead: { name: job.lead, live: !!leadT, status: leadT?.status ?? null, broken: leadFile.broken },
       // A job not started yet has no names: its first start names the lead with the project code.
       terminals: job.lead ? { lead: names.lead, tests: names.tests } : { lead: null, tests: null }, brokenFiles: broken,
@@ -179,7 +184,7 @@ register("status", {
     const board = await readBoard(repo);
     if (action) {
       const list = await candidates(ctx, repo, board, action);
-      const text = list.length ? list.map((j) => `${j.id}  ${j.stage}${j.waitingFor ? `  waiting for ${j.waitingFor}` : ""}${j.paused ? "  paused since the restart" : ""}`
+      const text = list.length ? list.map((j) => `${j.id}  ${kindText(j)}${j.stage}${j.waitingFor ? `  waiting for ${j.waitingFor}` : ""}${j.paused ? "  paused since the restart" : ""}`
         + `${j.cutOff?.length ? `  cut off: ${j.cutOff.join(", ")}` : ""}${j.changed ? `  ${j.changed} changed file${j.changed === 1 ? "" : "s"}` : ""}${j.problem ? `  ${j.problem}` : ""}  – ${j.feature}`).join("\n")
         : `no job to ${action}`;
       return { data: { for: action, candidates: list }, text };
@@ -191,7 +196,7 @@ register("status", {
     const { jobs, idleJobs } = await readJobs(ctx, repo, board, live);
     const lines = jobs.flatMap((j) => [
       // Only while the human has not decided: a waived or picked design, an approved spec.
-      `${j.id}  ${j.stage}${j.round ? ` round ${j.round}` : ""}${"paused" in j ? " (paused since the restart)" : ""}${j.design ? (j.designPick ? "" : " (design check)") : j.specCheck && !j.specApproved ? " (spec check)" : ""}${j.fill ? " (fills a slot)" : ""}  ${j.lead.name ?? "no lead"} ${j.lead.live ? j.lead.status ?? "live" : "not running"}`
+      `${j.id}  ${kindText(j)}${j.stage}${j.round ? ` round ${j.round}` : ""}${"paused" in j ? " (paused since the restart)" : ""}${j.design ? (j.designPick ? "" : " (design check)") : j.specCheck && !j.specApproved ? " (spec check)" : ""}${j.fill ? " (fills a slot)" : ""}  ${j.lead.name ?? "no lead"} ${j.lead.live ? j.lead.status ?? "live" : "not running"}`
         + (j.waitingFor ? `  waiting for ${j.waitingFor}` : "") + (j.base ? `  ${j.base}` : "") + (j.doing ? `  – ${j.doing}` : "")
         + j.brokenFiles.map((f) => `  (status file broken: ${f})`).join(""),
       ...(j.deadWait ? [`    nobody wakes it: ${j.deadWait.why}. Run: ${j.deadWait.run}`] : []),
