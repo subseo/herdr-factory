@@ -557,6 +557,19 @@ makes it and passes it on as `TMPDIR`: to every agent it starts (Claude also get
 `mktemp`, Node, Rust, Python, Vite, Playwright and most other tools follow it. So the caches and test
 data of a job are in one place, not in `/tmp`, which often is RAM.
 
+**Test steps work in RAM.** Tests that make many small files (git repos above all) take up to three times as
+long on a busy disk. So the `test` and `e2e` steps of a check, and `factory test`, get a `TMPDIR` of their
+own in `/dev/shm/factory-<user id>/`, only while they run. The log says `# temp: RAM`, or
+`# temp: disk (<why>)` when the step works in the job's folder on disk instead:
+- `/dev/shm` is no RAM, runs no programs, or has less than 4 GB free,
+- less than `minFreeGb` + 4 GB of memory is free,
+- one of the last 20 runs of the step left more than 1 GB there, or filled it up,
+- `"tempInRam": false` in `project.json`.
+
+When the RAM ran full in a red run, the step runs its second time on disk, as a whole. `factory test` has no
+second run: it says to run it again. Agents, `setup`, `gate` and `factory live` always have the disk. Without
+`/dev/shm` (macOS) nothing changes.
+
 Nobody has to clean up:
 
 | When | What goes |
@@ -564,7 +577,8 @@ Nobody has to clean up:
 | `factory task merge` | what is in the task's part, and the build folders of its worktree (those of `seed`; one below a `target` folder means all of `target/`). The next run for the task copies them from the job worktree again. It waits up to 30 s for the developer's turn to end |
 | `factory merge`, `split`, `cleanup --all` | the job's whole temp folder, after its terminals ended |
 | 14 days after the merge | the job's `screenshots/` and `test-results-*` |
-| every `factory merge` and `/factory` start | temp folders of merged and split jobs that were left over (a crash, `merge --keep`), and the screenshots that are due |
+| the end of a test step | its folder in RAM, also when the check is ended by a signal |
+| every `factory merge` and `/factory` start | temp folders of merged and split jobs that were left over (a crash, `merge --keep`), folders in RAM of checks that were killed, and the screenshots that are due |
 
 `factory cleanup --old` does the last line by hand and lists each folder; with `--dry-run` it only shows
 what would go. The sizes are what `du` counts: blocks a copy-on-write file system shares with other
@@ -898,7 +912,7 @@ Each step also gets `FACTORY_RUN`, the path of the check's log without `.log`: a
 still there after the check is known by it (see
 [What runs on this machine](#what-runs-on-this-machine)). `factory live` gives its script
 `FACTORY_RUN` too. All of them, and `factory test`, set `TMPDIR` to the
-[temp folder](#temp-folders-and-old-data) of the job or task; `factory live` changes nothing else in
+[temp folder](#temp-folders-and-old-data) of the job or task, for test steps one in RAM; `factory live` changes nothing else in
 the environment.
 
 **Affected during the job, full after the rebase.** While the job is built and reviewed, the
@@ -2187,6 +2201,7 @@ projects one code). A `codes.json` with one code for two repos is refused (exit 
     "long": { "slots": 2, "minutes": 30 }
   },
   "minFreeGb": 8,
+  "tempInRam": true,
   "maxLive": 1,
   "components": {
     "core": {
@@ -2230,6 +2245,7 @@ projects one code). A `codes.json` with one code for two repos is refused (exit 
 | `maxParallel` | 3 | jobs that hold a slot (not `waiting` or `needs-human`) at once |
 | `queues.<name>` | `short` 4 slots, 10 min; `mid` 2, 20; `long` 2, 30 | per queue `slots` (check steps and `factory test` runs at once on this machine) and `minutes` (the time limit of one run, for `factory test` of all its runs together), see [Checks](#checks) |
 | `minFreeGb` | 8 | a `mid` or `long` step waits for this much free memory (GB) while another one runs; `0`: no such wait |
+| `tempInRam` | `true` | test steps have their temp folder in RAM when the machine has room, see [Temp folders](#temp-folders-and-old-data) |
 | `maxChecks` | none | outdated: counts as `queues.long.slots` only when that is missing. `factory update` moves it there |
 | `maxLive` | 1 | `factory live` app runs at once on this machine |
 | `components.<name>` | detected | `paths` (globs), `setup`, `gate` (list), `test`, `e2e` |

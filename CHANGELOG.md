@@ -7,6 +7,22 @@ not written down (0.9.0 is everything up to 2026-12-15).
 After 0.44.0 every section has the same form, and the notes of the GitHub release are made from it: a
 summary, then what applies of Before you update, New, Changed, Fixed and Security.
 
+## 0.46.0 – 2026-12-30
+
+Checks are faster on a busy machine: tests keep their temp files in RAM while they run.
+
+### New
+
+- `test` and `e2e` steps of `factory check`, and `factory test`, get a temp folder in `/dev/shm`. Since 0.40.0 it was on disk, and tests that make many small files, such as git repos, took up to
+  three times as long there while other jobs ran. The folder goes when the step ends. The log says `# temp: RAM` or why the step works on disk.
+- The step works on disk, as before, when the machine is short of memory, when `/dev/shm` has less than 4 GB free, or when the step needed more than 1 GB in one of its last 20 runs. macOS has
+  no `/dev/shm`, so nothing changes there.
+- `"tempInRam": false` in `factory/project.json` turns it off for a project.
+
+### Changed
+
+- `factory merge`, the start of `/factory` and `factory cleanup --old` also remove what a killed check left in RAM.
+
 ## 0.45.0 – 2026-12-30
 
 A bug gets its own kind of job: an agent reproduces it and proves the cause before anyone plans a fix. And you see at a glance what kind of job each lead works on.

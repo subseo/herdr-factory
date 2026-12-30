@@ -2102,7 +2102,7 @@ fertiger Tasks und 28 GB Screenshots längst gemergter Jobs. Die Idee des Mensch
 
 - **Die CLI legt den Ordner an und löscht ihn, nicht der Lead.** Ein Agent vergisst es, und ein Absturz verhindert es. So wird auch kein Prompt länger.
 - **Ein Teil pro Task.** Er wird schon beim Merge des Tasks geleert. Sonst läge der größte Teil bis zum Ende des Jobs.
-- **Unter `~/.cache`, mit kurzem Namen.** Auf der Platte sind die Tests fast so schnell wie in `/tmp`. Kurz, weil ein Socket-Pfad höchstens 107 Zeichen haben darf. Verworfen:
+- **Unter `~/.cache`, mit kurzem Namen.** Auf der Platte sind die Tests fast so schnell wie in `/tmp` (gemessen ohne Last; unter Last stimmt es nicht, siehe 0.46.0). Kurz, weil ein Socket-Pfad höchstens 107 Zeichen haben darf. Verworfen:
   `~/.config/factory`, denn dort liegen Einstellungen, die niemand mit wegwerfen darf.
 - **`target/` bleibt im Worktree** und geht zum selben Zeitpunkt. 27 Dateien der beiden Projekte nennen den Ort. Braucht der Task noch einen Build, kopiert die CLI ihn aus dem Job.
 - **Der kopierte Build bekommt ein Datum vor dem Worktree.** Cargo vergleicht Zeiten. Mit denen des Jobs hielt es den Code des Tasks für schon gebaut, und kaputter Code war grün
@@ -2202,3 +2202,18 @@ Anlass: Der Manager suchte die Ursache eines gemeldeten Bugs selbst. Seine Vermu
 - **`--fix none` ist ein regulärer Abschluss.** Der Job geht ohne Check und Review durch den Merge, damit die Diagnose in der History landet.
 - **Der Typ steht in den herdr-Namen, nicht im hc-Namen.** `hc` kann ein Terminal nicht umbenennen, und `lead-hm126` ist die Adresse für Nachrichten. Am Anfang des Jobs ist der Typ
   unbekannt; dann steht dort nur `Job hm126`, nie eine Vermutung.
+
+## Tests arbeiten im RAM (0.46.0, 2026-12-30)
+
+Anlass: In einem Projekt wurden die Tests seit 0.40.0 immer langsamer. Dasselbe Testprogramm brauchte unter Last auf der Platte 143 statt 48 s, ein anderes 141 statt 71 s. Es legt viele kleine
+git-Repos an. Ohne Last ist der Unterschied klein, deshalb fiel er bei 0.40.0 nicht auf.
+
+- **Nur Test-Schritte, nur solange sie laufen.** Voll wurde der RAM vor 0.40.0 durch Builds und Caches der Agents, nicht durch Tests (dort 57 bis 98 MB). Verworfen: `TMPDIR` für alles zurück
+  nach `/tmp`.
+- **`/dev/shm`, nicht `/tmp`.** `/tmp` ist nicht überall RAM, und dort liegt schon vieles.
+- **Im Zweifel die Platte.** Zu wenig Platz, zu wenig Speicher, ein Fehler beim Anlegen: Der Check läuft wie bisher, und das Log nennt den Grund. Der RAM-Ordner beendet nie einen Check.
+- **Die CLI lernt aus den letzten 20 Läufen, wer viel schreibt.** Niemand muss etwas einstellen, und nach 20 Läufen auf der Platte bekommt der Schritt eine neue Chance. Verworfen: eine Angabe pro
+  Komponente, denn sie wäre geraten und bald veraltet.
+- **Voller RAM ist kein flaky Test.** Der Platz wird alle 2 s gemessen, weil ein Test seine Dateien vor dem Ende löschen kann. War er weg, läuft der ganze Schritt noch einmal auf der Platte, und
+  daraus wird kein Follow-up.
+- **Den Ordner löscht der Check selbst, auch nach einem Signal.** Nach `kill -9` räumt der Sweep ihn weg. Er geht nach dem Prozess in `owner.json`, nicht nach dem Alter.
