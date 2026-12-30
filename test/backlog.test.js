@@ -89,3 +89,15 @@ test("job ids past 999 are read like nextJobId writes them", () => {
   assert.equal(id, "1000-export");
   assert.equal(parseBacklog(`- [x] Export → ${id}\n`)[0].jobId, "1000-export");
 });
+
+test("bug-jobs: (diagnose) alone and as the last key beside every other one; another order is an error, prose stays text", () => {
+  const one = (/** @type {string} */ bracket) => parseBacklog(`- [ ] A – x ${bracket}\n`)[0];
+  assert.deepEqual([one("(diagnose)").diagnose, one("(diagnose)").feature, one("(design)").diagnose], [true, "A – x", false]);
+  for (const bracket of ["(cap: cap-a, diagnose)", "(after: B & C, diagnose)", "(brief: b, diagnose)", "(design, diagnose)", "(spec check, diagnose)", "(cap: cap-a, after: B, design, spec check, diagnose)"]) {
+    const l = one(bracket);
+    assert.deepEqual([l.diagnose, l.badTag, withTags(l.feature, l)], [true, null, `A – x ${bracket}`], bracket);
+  }
+  assert.deepEqual(one("(after: B, diagnose)").after, ["B"]);
+  for (const bracket of ["(diagnose, design)", "(diagnose only)", "(Diagnose)", "(diagnose: x)"]) assert.equal(one(bracket).badTag, bracket);
+  for (const text of ["(diagnose the cache)", "and diagnose", "(we diagnose)"]) assert.deepEqual([one(text).diagnose, one(text).badTag], [false, null], text);
+});

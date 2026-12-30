@@ -14,6 +14,7 @@ import { checkOutputs } from "../check-partial.js";
 import { loadConfig, loadJobConfig, REVIEWER_KEYS } from "../config.js";
 import { designDir, irregularDesignDir } from "../design.js";
 import { hasChosen, pickState } from "../design-chosen.js";
+import { DIAGNOSIS_CHECK, NO_FIX } from "../diagnosis.js";
 import { FactoryError } from "../errors.js";
 import { exists, readJson, readText, writeTextAtomic } from "../files.js";
 import { jobMeta } from "../job-meta.js";
@@ -111,6 +112,23 @@ async function driftEscalate(id, dir, size, approved, drift) {
 }
 
 /**
+ * The gate of a bug job the human wants no fix for: nothing uncommitted, nothing built. Nobody writes follow-ups for it: a line in the
+ * triage would be built by the autopilot.
+ * @param {import("../ctx.js").Ctx} ctx @param {string} repo @param {string} id @param {{dir: string, worktree: string}} jp @param {string} main
+ * @returns {Promise<import("../cli.js").CommandResult>}
+ */
+async function noFixGate(ctx, repo, id, jp, main) {
+  const changed = await changedFiles(ctx, jp.worktree, main), dirty = await dirtyFiles(ctx, jp.worktree);
+  const problems = [...changed.length ? [`the human wants no fix, but the branch changes ${changed.join(", ")}: take that back, or the human picks a fix `
+    + `(the manager runs factory hold ${id} ${DIAGNOSIS_CHECK}, then factory approve ${id} --fix <n>)`] : [],
+  ...dirty.length ? [`the job worktree has uncommitted changes: ${dirty.join(", ")}`] : []];
+  if (problems.length) return { code: 3, data: { ok: false, noFix: true, problems }, text: [`gate: not yet (${problems.length})`, ...problems.map((p) => `  - ${p}`)].join("\n") };
+  const decision = "VERDICT: APPROVE\n\nGate: diagnosis only, the human wants no fix – no change, so no check and no review round.\n";
+  await pass(repo, id, jp.dir, await headSha(ctx, jp.worktree), decision);
+  return { data: { ok: true, decision, noFix: true }, text: "gate: APPROVE (diagnosis only) – decision.md written" };
+}
+
+/**
  * The gate of an audit-only review job: findings.md with valid decisions, follow-ups.md, nothing
  * uncommitted. The check and the review round are left out: the branch changes nothing.
  * @param {import("../ctx.js").Ctx} ctx @param {string} repo @param {string} id @param {{dir: string, worktree: string}} jp
@@ -150,6 +168,7 @@ register("gate", {
     // REPO's main by its full name: the job's config could name another branch, a tag could shadow it.
     const { mainBranch } = await loadConfig(repo);
     const main = await mainSha(ctx, repo, mainBranch);
+    if (job.fixPick === NO_FIX) return noFixGate(ctx, repo, id, jp, main);
     if (review) {
       const drift = approvalDrift(id, job.approvedFix, findings);
       if (drift.length) return driftEscalate(id, jp.dir, size, job.approvedFix, drift);

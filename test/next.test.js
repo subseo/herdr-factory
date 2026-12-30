@@ -295,3 +295,14 @@ test("AC7 the backlog is free again when the job starts: a start takes a while",
   const r = await run("next", { onRun: () => { locked = existsSync(join(repo, "factory/backlog.md.lock")); } });
   assert.deepEqual([r.code, locked], [0, false]);
 });
+
+test("bug-jobs AC3 a (diagnose) line becomes a bug job, and does not wait in factory/later.md for one", async () => {
+  const { board, run, repo } = await setup({ backlog: "# Backlog\n\n- [ ] Tables break on page 9 – src/a.js (diagnose)\n- [ ] Second – src/a.js (diagnose)\n" });
+  const r = await run("next");
+  assert.equal(r.code, 0);
+  assert.deepEqual([board().jobs[0].diagnose, board().jobs[0].type, board().jobs[0].feature], ["fix", "bugfix", "Tables break on page 9 – src/a.js"]);
+  const c = await run("manager", "claim").then(() => run("triage", "later", "Second"));
+  assert.equal(c.code, 3);
+  assert.match(c.data.error, /"Second" stays in the backlog: it is a bug somebody reported/);
+  assert.equal(existsSync(join(repo, "factory/later.md")), false);
+});

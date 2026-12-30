@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { register } from "../cli.js";
 import { findJob, readBoard, updateBoard } from "../board.js";
 import { FactoryError } from "../errors.js";
-import { JOB_TYPES, showType, typeOf } from "../job-label.js";
+import { JOB_TYPES, fixedType, showType, typeOf, typeWord } from "../job-label.js";
 import { SIZE_ORDER } from "../job-meta.js";
 import { repoRoot } from "../repo.js";
 import { keepMark } from "../restart.js";
@@ -61,8 +61,8 @@ register("status set", {
       if (typeof size === "string" && j.size && SIZE_ORDER.indexOf(size) < SIZE_ORDER.indexOf(j.size))
         throw new FactoryError(`size is ${j.size}: a job never gets smaller – keep ${j.size} (a bigger size only adds checks)`, 3);
       if (typeof type === "string") {
-        const fixed = j.review?.length ? "review" : null;
-        if (fixed && type !== fixed) throw new FactoryError(`${id} is a ${fixed} job: its type stays ${fixed}`, 3);
+        const fixed = fixedType(j);
+        if (fixed && type !== fixed) throw new FactoryError(`${id} is a ${typeWord(fixed)} job: its type stays ${fixed}`, 3);
         if (typeOf(j) !== type) renamed = j;
         j.type = type;
       }

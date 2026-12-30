@@ -24,11 +24,12 @@ export async function openLead(ctx, repo, board, job, { lead, preset, resumed, t
   const wtBase = await worktreeBase(ctx, repo), p = jobPaths(repo, wtBase, job.id);
   const manager = ctx.env.HC_TERMINAL_ID ?? board.managerAddress ?? "unknown";
   const reviewLine = job.review?.length ? `Review: ${job.review.join(", ")}.` : "";
+  const bugLine = job.diagnose ? `Diagnosis: ${job.diagnose === "only" ? "only (the human asked for nothing else)" : "first"} ("Bug job" in your agent file).` : "";
   // Only the roles; what the lead does with them is in its agent file.
   const codexLine = preset.codex
     ? `Codex roles: ${CODEX_BLOCK_ROLES.filter((r) => codexRole(preset, r)).join(", ")} ("Codex roles" in your agent file).` : "";
   const message = session && told ? told
-    : [`Job ${job.id}. REPO=${repo}. JOB=${p.dir}. Manager=${manager}. Test terminal: ${jobNames({ id: job.id, lead }).tests}.`, ...sourceLines(repo, job), reviewLine, codexLine,
+    : [`Job ${job.id}. REPO=${repo}. JOB=${p.dir}. Manager=${manager}. Test terminal: ${jobNames({ id: job.id, lead }).tests}.`, ...sourceLines(repo, job), reviewLine, bugLine, codexLine,
       resumed ? "Resume this job from its files." : "", told?.replace(/\.?$/, ".") ?? "", "Read factory/README.md, then run the feature loop."].filter(Boolean).join(" ");
   const temp = await useTemp(ctx, repo, { id: job.id, lead }, JOB_PART);
   // Before the old terminal ends: when this fails, nothing is lost.

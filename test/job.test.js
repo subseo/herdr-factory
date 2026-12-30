@@ -167,7 +167,7 @@ test("AC7: without --preset the job gets preset null; the usage names --preset",
   assert.equal(board(repo).jobs[0].preset, null);
   const d = ctx();
   assert.equal(await main(["job", "new"], d), 2);
-  assert.equal(errorOf(d), 'usage: factory job new [--preset <name>] [--spec-check] [--design] [--review <target>]… "<feature>"');
+  assert.equal(errorOf(d), 'usage: factory job new [--preset <name>] [--spec-check] [--design] [--diagnose | --diagnose-only | --review <target>…] "<feature>"');
 });
 
 // ---------- spec check (012) ----------

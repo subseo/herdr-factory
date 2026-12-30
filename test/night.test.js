@@ -69,7 +69,7 @@ test("canFill: only a plain open line", () => {
   const can = (/** @type {string} */ text) => canFill(parseBacklog(text)[0]);
   assert.equal(can("- [ ] A – text\n"), true);
   assert.equal(can("- [ ] A (after: B)\n"), true);
-  for (const t of ["- [ ] A (cap: cap-a)\n", "- [ ] A (design)\n", "- [ ] A (spec check)\n", "- [~] A\n", "- [x] A → 001-a\n", "## Triage\n- [ ] A\n",
+  for (const t of ["- [ ] A (cap: cap-a)\n", "- [ ] A (design)\n", "- [ ] A (spec check)\n", "- [ ] A (diagnose)\n", "- [ ] A – x (diagnose) (from 003-a)\n", "- [~] A\n", "- [x] A → 001-a\n", "## Triage\n- [ ] A\n",
     // A tag that is not the last bracket does not count as one, but the human meant it.
     "- [ ] A – x (spec check) (from 003-a)\n", "- [ ] A – x (design) (finding F1)\n", "- [ ] A (cap: cap-a) – x\n", "- [ ] A – x (after: B, spec check) (from 003-a)\n"]) assert.equal(can(t), false, t);
 });

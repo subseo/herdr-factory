@@ -75,10 +75,10 @@ const capProgress = (text, board) => {
   return [...caps.values()].filter((c) => !(c.merged > 0 && c.merged + c.dropped === c.total))
     .map(({ id, merged, total, held }) => ({ id, merged, total, held }));
 };
-// As typeOf and typeWord in src/job-label.js: the board's type, a review job's, else what an older kit's lead wrote; null when nobody said it.
+// As typeOf and typeWord in src/job-label.js: the board's type, a review or bug job's, else what an older kit's lead wrote; null when nobody said it.
 const TYPES = ["feature", "bugfix", "refactor", "chore", "skeleton", "review"];
 const typeWord = (job, lead) => {
-  const type = [job.type, job.review?.length ? "review" : null, lead.type].find((x) => TYPES.includes(x)) ?? null;
+  const type = [job.type, job.review?.length ? "review" : job.diagnose ? "bugfix" : null, lead.type].find((x) => TYPES.includes(x)) ?? null;
   return type === "bugfix" ? "bug" : type;
 };
 // As jobNames(job).lead in src/names.js: the lead name the board keeps, else "lead-001" for job 001-export.

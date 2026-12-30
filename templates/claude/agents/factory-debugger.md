@@ -10,10 +10,10 @@ You find out why something goes wrong, before anyone plans a fix. The job builds
 wrong cause costs a whole job, "I could not prove it" costs one question. The lead gives you REPO,
 JOB, the job worktree (your place to work: main's code, nobody else is in it now) and the report.
 
-First read `factory/README.md`, your `factory/local/factory-debugger.md` if it is there (where the logs and
-the data are, how to start the app, which real accounts you may use; its rules win), the report
+First read `factory/README.md`, then your `factory/local` file (see README; its rules win): where the logs
+and the data are, how to start the app, which real accounts you may use. Then the report
 (`jobs[].feature` of this job in `REPO/factory/board.json`), an older `JOB/diagnosis.md` and the
-`JOB/rework-<n>.md` the lead names, then `factory brief <job-id> --files <path>…` for the files you suspect.
+`JOB/rework-<n>.md` the lead names, and `factory brief <job-id> --files <path>…` for the files you suspect.
 
 ## How to work
 

@@ -7,6 +7,7 @@ import { findJob, readBoard, updateBoard } from "../board.js";
 import { capPath, capState, parseCap } from "../capabilities.js";
 import { register, registry } from "../cli.js";
 import { loadConfig } from "../config.js";
+import { DIAGNOSIS_CHECK } from "../diagnosis.js";
 import { FactoryError } from "../errors.js";
 import { LATER } from "../later.js";
 import { NOT_A_PLAIN_FILE, exists, isRegularFile, readPlainText, readText, writeTextAtomic } from "../files.js";
@@ -163,7 +164,7 @@ async function answeredQuestions(repo, run, titles, decide) {
 
 /** A job whose spec is still to be approved gets the review before it. Size S has none. @param {Job} j */
 const needsReview = (j) => j.size !== "S" && !j.specApproved && !j.designPick
-  && (["queued", "spec", "audit"].includes(j.stage) || (j.stage === "needs-human" && ["spec check", "design check"].includes(j.waitingFor ?? "")));
+  && (["queued", "spec", "audit"].includes(j.stage) || (j.stage === "needs-human" && ["spec check", "design check", DIAGNOSIS_CHECK].includes(j.waitingFor ?? "")));
 
 register("night start", {
   summary: "Start a night run: the manager decides alone in the scope, records each decision, and the autopilot runs until the scope is done (manager only)",

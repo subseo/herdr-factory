@@ -19,6 +19,10 @@ import { withLock } from "./lock.js";
  * @property {"S"|"M"|"L"|"XL"} [size] set by factory status set (only the lead, only grows) or by factory go when absent
  * @property {string} [type] what kind of job it is (JOB_TYPES in src/job-label.js): set by factory job new for a review job,
  *   else by the lead's factory status set type=…; missing: nobody has said it yet
+ * @property {"fix"|"only"} [diagnose] a bug job (factory job new --diagnose | --diagnose-only): the cause is proven before anything
+ *   is planned (src/diagnosis.js); "only": the human asked only for the analysis, so it always stops after it
+ * @property {string} [fixPick] the human's answer in the diagnosis check: the number of a way in JOB/diagnosis.md, or "none" (the job
+ *   ends without code); set only by factory approve there, removed by factory hold <id> diagnosis check
  * @property {string|null} [preset] the preset name, fixed at the first start; missing or null: not fixed yet / Claude Code low
  * @property {true} [codexOff] the human switched Codex off for this job (factory codex-off, manager only): the
  *   preset's codex block does not count (jobPreset), Claude reviews and developers write the AC tests

@@ -31,7 +31,7 @@ import { failureText, runSetups, settlePendingSetups } from "../prepare.js";
 import { ACCEPTANCE, nextAcceptance, testFileProblems } from "../test-tasks.js";
 import { mergeMainInto } from "./job.js";
 
-const HISTORY = ["spec.md", "spec-review.md", "plan.md", "findings.md", "decision.md", "follow-ups.md", "built.md", "lessons.md"];
+const HISTORY = ["diagnosis.md", "spec.md", "spec-review.md", "plan.md", "findings.md", "decision.md", "follow-ups.md", "built.md", "lessons.md"];
 const LESSONS_KEPT = 40;
 
 /** The "- item" lines of a JOB file, without "None.". @param {string|null} text */

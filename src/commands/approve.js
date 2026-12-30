@@ -4,6 +4,8 @@
 // The design check: approve and rework need the human's pick (--design <v|none>), which
 // src/design-pick.js checks and copies to JOB/design/chosen.*; the board records it as designPick
 // (what factory go checks), then the lead gets its go.
+// The diagnosis check of a bug job: approve stores the way the human picked (--fix <n|none>, fixPick), which factory go and factory
+// gate ask for; rework there runs the debugger again.
 // A review job's findings check: approve checks every decision in findings.md, stores the fix ids
 // on the board (approvedFix), then the lead goes on. rework F<n>=… sets decisions in findings.md
 // (only the human, through the manager) and keeps approvedFix in step.
@@ -25,8 +27,9 @@ import { checkChanges, formatChange, specCheckChanges } from "../check-changes.j
 import { loadConfig } from "../config.js";
 import { NOT_A_FOLDER, designDir, irregularDesignDir } from "../design.js";
 import { DESIGN_CHECK, assertPickable, designValue, noPickError, writePick } from "../design-pick.js";
+import { DIAGNOSIS_CHECK, NO_FIX, fixValue, readDiagnosis, soundDiagnosis, wayLines } from "../diagnosis.js";
 import { FactoryError } from "../errors.js";
-import { exists, readPlainText } from "../files.js";
+import { cut, exists, oneLine, readPlainText } from "../files.js";
 import { FINDINGS_CHECK, fixIds, invalidDecisions, parseDecisionArgs, readFindings, setDecisions, setSummary, withApproved }
   from "../findings.js";
 import { assertManager } from "../manager.js";
@@ -150,6 +153,60 @@ async function answerDesignCheck(ctx, repo, job, design, values, rework) {
     text: [`${id}: ${done}`, ...out.lines].join("\n") };
 }
 
+/** @param {Job} job */
+function assertDiagnosisCheck(job) {
+  if (job.stage !== "needs-human" || job.waitingFor !== DIAGNOSIS_CHECK)
+    throw new FactoryError(`${job.id} is not in the diagnosis check (now: ${job.waitingFor ?? job.stage}): nothing changed`, 3);
+}
+
+/** The way approve stores: the one picked, or the only one there is. @param {string} repo @param {Job} job @param {string|null} fix @param {boolean} night the manager decides alone */
+async function pickedWay(repo, job, fix, night) {
+  const { id } = job;
+  if (fix === NO_FIX) {
+    if (night) throw new FactoryError(`${id}: at night a bug is never left without a fix: ${parkHint(id)}`, 3);
+    return fix;
+  }
+  const d = await soundDiagnosis(repo, id, `then factory approve ${id} again`);
+  if (night && (d.verdict !== "PROVEN" || job.diagnose === "only"))
+    throw new FactoryError(`${id}: ${job.diagnose === "only" ? "the human asked only for the analysis" : `the verdict is ${d.verdict}`}, that is not decided at night: ${parkHint(id)}`, 3);
+  const way = fix ?? (d.ways.length === 1 ? "1" : null);
+  if (way !== null && Number(way) <= d.ways.length) return way;
+  const answers = `factory approve ${id} --fix <${[...d.ways.map((_, i) => i + 1), NO_FIX].join("|")}>, or factory rework ${id} <note-file> to look again`;
+  throw new FactoryError([`${id}: ${way ? `the diagnosis has no fix ${way}` : d.ways.length ? "the diagnosis names several ways" : "the diagnosis names no way to fix it"} – ${answers}`,
+    ...wayLines(d)].join("\n"), 3, { ways: d.ways });
+}
+
+/**
+ * approve (with the way) or rework (with the note) in the diagnosis check: the lead goes on to the spec, ends the job without a fix, or
+ * runs the debugger again. Every refusal comes before anything changes.
+ * @param {Ctx} ctx @param {string} repo @param {Job} held @param {{fix: string|null, file: string|null}} answer file: rework's note as the lead knows it @param {Record<string, unknown>} values
+ * @returns {Promise<import("../cli.js").CommandResult>}
+ */
+async function answerDiagnosis(ctx, repo, held, { fix, file }, values) {
+  const { id } = held;
+  assertDiagnosisCheck(held);
+  const way = file ? null : await pickedWay(repo, held, fix, nightReason(values) !== null);
+  await updateBoard(repo, (b) => {
+    const job = findJob(b, id);
+    assertDiagnosisCheck(job);
+    if (answerAs(b, job, values, ctx) === "manager") recordDecision(b, id, DIAGNOSIS_CHECK, `approve --fix ${way}`, values, ctx);
+    delete job.parked;
+    job.stage = "spec";
+    job.waitingFor = null;
+    if (way) job.fixPick = way;
+    else delete job.fixPick;
+  });
+  /** @type {string[]} */
+  const warnings = [];
+  await endPause(ctx, repo, id);
+  await clearReport(ctx, repo, id, warnings);
+  const message = file ? `diagnose again – details in ${file}` : way === NO_FIX ? "go – no fix" : `go – fix ${way} of JOB/diagnosis.md`;
+  const w = await tellLead(ctx, repo, id, message);
+  if (w) warnings.push(w);
+  const out = warned(warnings);
+  return { data: { go: !!way && way !== NO_FIX, ...(way ? { fix: way } : { file }), merging: null, ...out.data }, text: [`${id}: sent ${message}`, ...out.lines].join("\n") };
+}
+
 /**
  * factory answer passes `expectWaiting` (values, never a CLI flag): the job must still wait for
  * that, checked before approve and rework pick their branch and again inside the board lock, so a
@@ -187,15 +244,16 @@ function assertGatePassed(job, tip, manager) {
     + `(hc send ${jobNames(job).lead} 'run factory gate ${job.id}, then report')`, 3);
 }
 
-const APPROVE_USAGE = `factory approve <job> [--design <v|none>] ${WHO_USAGE}`;
+const APPROVE_USAGE = `factory approve <job> [--design <v|none> | --fix <n|none>] ${WHO_USAGE}`;
 
 register("approve", {
-  summary: "The human approves a job: after the spec check the lead goes on, after the design check with the picked artboard (--design); otherwise it joins the merge queue",
+  summary: "The human approves a job: after the spec check the lead goes on, after the design check with the picked artboard (--design), after the diagnosis check of a bug job with the way to fix it (--fix); otherwise it joins the merge queue",
   usage: APPROVE_USAGE,
-  options: { design: { type: "string" }, ...WHO },
+  options: { design: { type: "string" }, fix: { type: "string" }, ...WHO },
   async run(ctx, { positionals: [id], values }) {
     if (!id) throw new FactoryError(`usage: ${APPROVE_USAGE}`, 2);
-    const design = designValue(values.design);
+    const design = designValue(values.design), fix = fixValue(values.fix);
+    if (design !== null && fix !== null) throw new FactoryError(`--design and --fix answer different checks\nusage: ${APPROVE_USAGE}`, 2);
     const repo = await repoRoot(ctx);
     await assertManager(ctx, repo, "factory approve");
     const reason = nightReason(values);
@@ -210,6 +268,7 @@ register("approve", {
     // Before the branch is picked from held: a job that moved on would take another branch.
     assertStillWaiting(held, values);
     if (design !== null || held.waitingFor === DESIGN_CHECK) return answerDesignCheck(ctx, repo, held, design, values, null);
+    if (fix !== null || held.waitingFor === DIAGNOSIS_CHECK) return answerDiagnosis(ctx, repo, held, { fix, file: null }, values);
     if (reason !== null && held.waitingFor && ![SPEC_CHECK, MANUAL_CHECK].includes(held.waitingFor))
       throw new FactoryError(`${id}: ${held.waitingFor} is not approved at night: ${parkHint(id)}`, 3);
     if (reason !== null && held.waitingFor === SPEC_CHECK) await assertReviewed(repo, id);
@@ -326,7 +385,7 @@ async function prepareJob(ctx, repo, id, warnings) {
 }
 
 register("hold", {
-  summary: "A job waits for the human (spec check, design check, findings check, manual check, escalate)",
+  summary: "A job waits for the human (diagnosis check, spec check, design check, findings check, manual check, escalate)",
   usage: "factory hold <job> <why...>",
   async run(ctx, { positionals: [id, ...why] }) {
     const reason = why.join(" ").trim();
@@ -352,6 +411,18 @@ register("hold", {
       if (text === null) warnings.push("JOB/spec.md is missing or not a plain file: no check changes stored for the human");
       specChecks = specCheckChanges(text ?? "");
     }
+    // The diagnosis check of a bug job: its result for the human. A hold never stops on a file that is not right.
+    /** @type {string[]} */
+    let found = [];
+    if (reason === DIAGNOSIS_CHECK) {
+      if (!findJob(await readBoard(repo), id).diagnose) throw new FactoryError(`${id} is no bug job, it has no diagnosis: nothing changed`, 3);
+      const d = await readDiagnosis(repo, id);
+      if (!d) warnings.push("JOB/diagnosis.md is missing or not a plain file");
+      else {
+        found = [`diagnosis: ${d.verdict ?? "no verdict"}`, ...(d.cause ? [`cause: ${cut(oneLine(d.cause), 600)}`] : []), ...wayLines(d)];
+        if (d.problems.length) warnings.push(`JOB/diagnosis.md: ${d.problems.join("; ")}`);
+      }
+    }
     let wasMerging = false, specReview = false;
     await updateBoard(repo, (b) => {
       const job = findJob(b, id);
@@ -368,6 +439,7 @@ register("hold", {
       else delete job.escalatedCheckChanges;
       if (specChecks) job.specCheckChanges = specChecks.map((e) => e.key);
       else delete job.specCheckChanges;
+      if (reason === DIAGNOSIS_CHECK) delete job.fixPick;
       if (reason === DESIGN_CHECK) {
         job.design = true;
         delete job.designPick;
@@ -385,9 +457,9 @@ register("hold", {
     const open = specReview ? await openReviewPoints(join(repo, "factory/jobs", id)) : [];
     const out = warned(warnings);
     const shown = escalated ? escalated.map(formatChange) : (specChecks ?? []).map((e) => e.why ? `${e.key} – ${e.why}` : e.key);
-    const text = [`${id}: waits for the human (${reason})`, ...shown.map((l) => `check changes for the human: ${l}`), ...open.map((l) => `spec review for the human: ${l}`),
+    const text = [`${id}: waits for the human (${reason})`, ...found, ...shown.map((l) => `check changes for the human: ${l}`), ...open.map((l) => `spec review for the human: ${l}`),
       ...(merging ? [`${merging}: merging – rebase sent to its lead`] : []), ...released.map((r) => `${r}: go`), ...out.lines];
-    return { data: { waitingFor: reason, merging, released, ...(prepared ? { prepared } : {}), ...(shown.length ? { checkChanges: shown } : {}), ...(open.length ? { specReview: open } : {}), ...out.data }, text: text.join("\n") };
+    return { data: { waitingFor: reason, merging, released, ...(prepared ? { prepared } : {}), ...(found.length ? { diagnosis: found } : {}), ...(shown.length ? { checkChanges: shown } : {}), ...(open.length ? { specReview: open } : {}), ...out.data }, text: text.join("\n") };
   },
 });
 
@@ -439,7 +511,7 @@ async function specAgain(ctx, repo, id, file, values) {
 }
 
 register("rework", {
-  summary: "The human sends a job back with a note file: in the spec check the lead goes on with it, in the design check with the picked artboard too (--design), and with --again the spec comes back to the human changed; otherwise the job goes back to review. F<n>=fix|backlog|drop sets a review job's decisions",
+  summary: "The human sends a job back with a note file: in the spec check the lead goes on with it, in the design check with the picked artboard too (--design), in the diagnosis check the debugger looks again, and with --again the spec comes back to the human changed; otherwise the job goes back to review. F<n>=fix|backlog|drop sets a review job's decisions",
   usage: REWORK_USAGE,
   options: { design: { type: "string" }, again: { type: "boolean" }, ...WHO },
   async run(ctx, { positionals: [id, note, ...args], values }) {
@@ -470,6 +542,7 @@ register("rework", {
     if (sets.length && (!held.review?.length || design !== null || held.waitingFor === DESIGN_CHECK))
       throw new FactoryError("F<n>=<decision> only works for a review job", 2);
     if (design !== null || held.waitingFor === DESIGN_CHECK) return answerDesignCheck(ctx, repo, held, design, values, { note, file });
+    if (held.waitingFor === DIAGNOSIS_CHECK) return answerDiagnosis(ctx, repo, held, { fix: null, file }, values);
     if (sets.length && !isActive(held.stage))
       throw new FactoryError(`${id} is ${held.stage}: nothing to rework`, 3);
     const findingsFile = join(repo, "factory/jobs", id, "findings.md");

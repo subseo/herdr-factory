@@ -9,12 +9,15 @@ import { jobNames } from "./names.js";
 /** What `type` on the board may be. */
 export const JOB_TYPES = ["feature", "bugfix", "refactor", "chore", "skeleton", "review"];
 
+/** The type a job has from its start and keeps, null for the others. @param {Pick<Job, "review"|"diagnose">} job */
+export const fixedType = (job) => job.review?.length ? "review" : job.diagnose ? "bugfix" : null;
+
 /**
  * The job's type, null when nobody has said it yet: never a guess. The board's wins; a job from an older kit has it only in lead.json.
- * @param {Pick<Job, "type"|"review">} job @param {Record<string, unknown>} [lead] its lead.json @returns {string|null}
+ * @param {Pick<Job, "type"|"review"|"diagnose">} job @param {Record<string, unknown>} [lead] its lead.json @returns {string|null}
  */
 export function typeOf(job, lead = {}) {
-  const known = [job.type, job.review?.length ? "review" : null, lead.type].find((t) => typeof t === "string" && JOB_TYPES.includes(t));
+  const known = [job.type, fixedType(job), lead.type].find((t) => typeof t === "string" && JOB_TYPES.includes(t));
   return typeof known === "string" ? known : null;
 }
 
@@ -27,10 +30,10 @@ export function typeTag(type, size) {
   return parts.length ? `[${parts.join(" ")}]` : "";
 }
 
-/** The type first: a narrow sidebar cuts the end. @param {Pick<Job, "id"|"type"|"review">} job */
+/** The type first: a narrow sidebar cuts the end. @param {Pick<Job, "id"|"type"|"review"|"diagnose">} job */
 export const spaceName = (job) => [typeWord(typeOf(job)), job.id].filter(Boolean).join(" ");
 
-/** The title of the lead's tab and pane: "Feature Job hm126". @param {Pick<Job, "id"|"type"|"review"|"lead">} job */
+/** The title of the lead's tab and pane: "Feature Job hm126". @param {Pick<Job, "id"|"type"|"review"|"diagnose"|"lead">} job */
 export function leadTitle(job) {
   const word = typeWord(typeOf(job));
   return `${word ? `${word[0].toUpperCase()}${word.slice(1)} ` : ""}Job ${jobNames(job).lead.replace(/^lead-/, "")}`;

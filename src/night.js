@@ -31,10 +31,10 @@ export function scopeLines(night, lines) {
 }
 
 /** A tag bracket left in the text, because another bracket came after it: it does not count as a tag, but someone meant it. */
-const LOST_TAG = /\([^()]*(?:cap:|\bdesign\b|spec[\s-]*check)[^()]*\)/i;
+const LOST_TAG = /\([^()]*(?:cap:|\bdesign\b|\bdiagnose\b|spec[\s-]*check)[^()]*\)/i;
 
-/** A plain open line may fill a free slot of a run: none the human asked to look at, none of a capability. @param {BacklogLine} l */
-export const canFill = (l) => l.mark === " " && !l.triage && !l.cap && !l.design && !l.specCheck && !LOST_TAG.test(l.feature);
+/** A plain open line may fill a free slot of a run: none the human asked to look at, none that may end in a question to them (a bug job), none of a capability. @param {BacklogLine} l */
+export const canFill = (l) => l.mark === " " && !l.triage && !l.cap && !l.design && !l.specCheck && !l.diagnose && !LOST_TAG.test(l.feature);
 
 /** A job of a run goes before one that only fills a slot of that run. @param {Job|undefined} me @param {Job} other */
 export const goesBefore = (me, other) => !!me?.night && !me.fill && !!other.fill && other.night === me.night;

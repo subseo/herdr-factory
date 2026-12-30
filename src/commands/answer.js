@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { register, registry } from "../cli.js";
 import { readBoard, updateBoard } from "../board.js";
 import { NOT_A_FOLDER, designDir, irregularDesignDir } from "../design.js";
+import { NO_FIX } from "../diagnosis.js";
 import { FactoryError } from "../errors.js";
 import { createNumbered } from "../files.js";
 import { assertManager } from "../manager.js";
@@ -209,6 +210,10 @@ async function answerDerived(ctx, repo, id, words, note, values) {
     if (option.rest.length !== 1 || !letters.includes(v))
       throw new FactoryError(`Rework needs the artboard to build: factory answer ${id} Rework <${letters.join("|")}> --note "<what to change>"`, 2);
     done = await rework(ctx, repo, job, /** @type {string} */ (note), { design: v, expectWaiting: waiting, ...who });
+  } else if (q.kind === "Diagnosis check" && label !== "Rework") {
+    const fix = label === "No fix" ? NO_FIX : label.replace("Fix ", "");
+    const r = await runCommand(ctx, "approve", [job], { fix, expectWaiting: waiting, ...who });
+    done = { ran: `factory approve ${job} --fix ${fix}`, data: r.data };
   } else if (label === "Approve") {
     const r = await runCommand(ctx, "approve", [job], { expectWaiting: waiting, ...who });
     done = { ran: `factory approve ${job}`, data: r.data };
