@@ -117,7 +117,7 @@ test("AC9 status --for resume lists paused jobs and those whose lead is only a s
   appendFileSync(join(s.jobWt, "src/types.ts"), "b\n");
   writeFiles(s.jobDir, { "check-3.log": "$ x\n" });
   const list = async (/** @type {object} */ over = {}) => { const c = s.ctx(over); assert.equal(await main(["status", "--for", "resume", "--json"], c), 0); return lastJson(c).candidates; };
-  assert.deepEqual(await list(), [{ id: "001-export", feature: "export", stage: "build", waitingFor: null, paused: true, cutOff: ["check-3"], changed: 1 }]);
+  assert.deepEqual(await list(), [{ id: "001-export", feature: "export", stage: "build", waitingFor: null, type: null, size: null, paused: true, cutOff: ["check-3"], changed: 1 }]);
   const text = s.ctx();
   await main(["status", "--for", "resume"], text);
   assert.equal(text.output.join("\n"), "001-export  build  paused since the restart  cut off: check-3  1 changed file  – export");

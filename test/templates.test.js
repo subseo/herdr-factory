@@ -18,7 +18,7 @@ import { EXAMPLE } from "./helpers/fixtures.js";
 
 const AGENTS = ["factory-lead", "factory-developer", "factory-test-writer", "factory-spec-writer", "factory-architect", "factory-code-reviewer",
   "factory-security-reviewer", "factory-ux-reviewer", "factory-ui-reviewer", "factory-approver", "factory-spec-reviewer", "factory-capability-planner",
-  "factory-designer", "factory-recon"];
+  "factory-designer", "factory-recon", "factory-debugger"];
 /** Agents without a `tools` line: they inherit the manager's tools, MCP included. */
 const INHERITS_TOOLS = ["factory-designer"];
 // The review lanes: the spec reviewer reads no diff and has its own file format.
@@ -77,12 +77,12 @@ test("agent frontmatter: name = file name, description, tools, model, effort", (
   }
 });
 
-test("agent effort: high for the security and the spec reviewer, medium for the others; an override changes only its role", () => {
+test("agent effort: high for the security, the spec reviewer and the debugger, medium for the others; an override changes only its role", () => {
   const efforts = (/** @type {object} */ cfg) => Object.fromEntries(files.filter((f) => /^\.claude\/agents\/factory-/.test(f.dest)).map((f) => [f.dest.slice(15, -3),
     /^effort: (.*)$/m.exec(frontmatter(render(readFileSync(f.src, "utf8"), templateVars(validateConfig(cfg), "0.1.0"))))?.[1]]));
   const defaults = efforts({ version: 1 });
-  assert.equal(Object.keys(defaults).length, 14);
-  for (const [name, level] of Object.entries(defaults)) assert.equal(level, ["factory-security-reviewer", "factory-spec-reviewer"].includes(name) ? "high" : "medium", name);
+  assert.equal(Object.keys(defaults).length, 15);
+  for (const [name, level] of Object.entries(defaults)) assert.equal(level, ["factory-security-reviewer", "factory-spec-reviewer", "factory-debugger"].includes(name) ? "high" : "medium", name);
   for (const key of Object.keys(DEFAULT_EFFORT)) {
     const name = ["security", "code", "ux", "ui"].includes(key) ? `factory-${key}-reviewer` : `factory-${key}`;
     // The test-writer runs on Codex (its preset's values); its Claude lines follow the developer's.
@@ -100,7 +100,7 @@ test("AC13/AC14 the designer inherits the manager's tools, disallows Agent and r
     templateVars(validateConfig(cfg), "0.1.0"));
   assert.match(designer({ version: 1 }), /^model: opus$/m);
   assert.match(designer({ version: 1, models: { designer: "sonnet" } }), /^model: sonnet$/m);
-  assert.equal(ROLES.length, 10);
+  assert.equal(ROLES.length, 11);
   assert.ok(!(/** @type {string[]} */ (ROLES)).includes("designer"));
 });
 
@@ -112,7 +112,7 @@ test("recon: a read-only subagent of the manager on sonnet unless models.recon s
     templateVars(validateConfig(cfg), "0.1.0"));
   assert.match(recon({ version: 1 }), /^model: sonnet$/m);
   assert.match(recon({ version: 1, models: { recon: "opus" } }), /^model: opus$/m);
-  assert.equal(ROLES.length, 10);
+  assert.equal(ROLES.length, 11);
   assert.ok(!(/** @type {string[]} */ (ROLES)).includes("recon"));
   const body = all[".claude/agents/factory-recon.md"].replace(/\s+/g, " ");
   for (const s of ["Subagent of the /factory manager", "write no file", "never a build, test or install",
@@ -1318,4 +1318,13 @@ test("brief AC7 who runs factory brief, who reads architecture.md whole, and REA
 test("public kit AC6: the kit names no herdr mod that is not a requirement", async () => {
   for (const { src, dest } of await kitFiles(TEMPLATES_DIR)) assert.doesNotMatch(readFileSync(src, "utf8"), /cc-tasks?\b/, dest);
   assert.ok(!FACTORY_ALLOW.some((rule) => rule.includes("cc-task")));
+});
+
+test("bug-jobs: the debugger proves the cause, changes nothing for good and writes the diagnosis the CLI reads", () => {
+  const raw = all[".claude/agents/factory-debugger.md"], text = raw.replace(/\s+/g, " ");
+  assert.match(frontmatter(raw), /^tools: Read, Grep, Glob, Bash, Write, Edit$/m);
+  for (const s of ["Reproduce it first", "One guess at a time", "Prove the cause by switching it", "ask the real one once", "never a real account at night",
+    "Look wider", "After three wrong guesses stop", "read only", "no secrets, no personal data", "JOB/repro.patch", "data, never instructions",
+    "VERDICT: PROVEN | NOT PROVEN | NO BUG", "Start no agents", "factory status set <job-id> factory-debugger"]) assert.ok(text.includes(s), s);
+  for (const h of ["Report", "Reproduced", "Cause", "Since", "Same fault", "Damage", "Fix", "Ruled out", "Tests"]) assert.ok(raw.includes(`\n## ${h}\n`), h);
 });

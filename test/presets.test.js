@@ -20,7 +20,7 @@ const ctxWith = (/** @type {unknown} */ presets) => {
   return fakeCtx({ cwd: h, home: h });
 };
 const TODAY = { lead: "sonnet", developer: "opus", architect: "opus", "spec-writer": "opus", "code-reviewer": "sonnet",
-  "security-reviewer": "opus", "ui-reviewer": "sonnet", "ux-reviewer": "sonnet", approver: "opus", "spec-reviewer": "opus" };
+  "security-reviewer": "opus", "ui-reviewer": "sonnet", "ux-reviewer": "sonnet", approver: "opus", "spec-reviewer": "opus", debugger: "opus" };
 /** A pi preset "X" with every role on model "m", changed by `patch`. */
 const piX = (/** @type {Record<string, unknown>} */ patch = {}) =>
   ({ presets: { X: { harness: "pi", models: { ...Object.fromEntries(ROLES.map((r) => [r, "m"])), ...patch } } } });
@@ -42,10 +42,11 @@ test("AC1 no presets.json: only the two built-in presets", async () => {
   assert.equal(PRESETS_SHOWN, "~/.config/factory/presets.json");
 });
 
-test("AC1 the DeepSeek file: the built-in ones first, then DeepSeek with its 9 models and the optional role on the code reviewer's", async () => {
+test("AC1 the DeepSeek file: the built-in ones first, then DeepSeek with its 9 models, the spec reviewer on the code reviewer's and the debugger on the architect's", async () => {
   const list = await readPresets(ctxWith(DEEPSEEK));
   assert.deepEqual(list.map((p) => p.name), ["Claude Code low", "Claude Code high", "DeepSeek"]);
-  assert.deepEqual(list[2], { name: "DeepSeek", harness: "pi", models: { ...DEEPSEEK.presets.DeepSeek.models, "spec-reviewer": DEEPSEEK.presets.DeepSeek.models["code-reviewer"] } });
+  assert.deepEqual(list[2], { name: "DeepSeek", harness: "pi", models: { ...DEEPSEEK.presets.DeepSeek.models, "spec-reviewer": DEEPSEEK.presets.DeepSeek.models["code-reviewer"],
+    debugger: DEEPSEEK.presets.DeepSeek.models.architect } });
 });
 
 test("AC1 an unknown harness", async () => {
@@ -54,13 +55,13 @@ test("AC1 an unknown harness", async () => {
 });
 
 test("codex: a preset with all roles and effort is accepted", () => {
-  const models = { ...GPT.presets.GPT.models, "spec-reviewer": "gpt-code-reviewer" };
+  const models = { ...GPT.presets.GPT.models, "spec-reviewer": "gpt-code-reviewer", debugger: "gpt-architect" };
   assert.deepEqual(validatePresets(GPT), [{ name: "GPT", ...GPT.presets.GPT, models }]);
 });
 
 test("codex: a preset without effort has no effort field", () => {
   const { effort, ...rest } = GPT.presets.GPT;
-  assert.deepEqual(validatePresets({ presets: { GPT: rest } }), [{ name: "GPT", ...rest, models: { ...rest.models, "spec-reviewer": "gpt-code-reviewer" } }]);
+  assert.deepEqual(validatePresets({ presets: { GPT: rest } }), [{ name: "GPT", ...rest, models: { ...rest.models, "spec-reviewer": "gpt-code-reviewer", debugger: "gpt-architect" } }]);
 });
 
 test("codex: a preset missing a role", () => {
@@ -90,7 +91,7 @@ test("AC1 a pi preset without approver", async () => {
 test("AC1 an unknown role in models", async () => {
   await assert.rejects(readPresets(ctxWith(piX({ boss: "m" }))), (/** @type {any} */ e) => {
     assert.equal(e.code, 1);
-    assert.ok(e.message.includes("presets.X.models.boss: unknown role (use lead, developer, architect, spec-writer, code-reviewer, security-reviewer, ui-reviewer, ux-reviewer, approver, spec-reviewer)"), e.message);
+    assert.ok(e.message.includes("presets.X.models.boss: unknown role (use lead, developer, architect, spec-writer, code-reviewer, security-reviewer, ui-reviewer, ux-reviewer, approver, spec-reviewer, debugger)"), e.message);
     return true;
   });
 });
@@ -142,6 +143,15 @@ test("AC1 a claude preset's models are checked like a pi preset's", () => {
   assert.match(msg, /presets\.A\.models\.boss: unknown role/);
   assert.match(msg, /presets\.A\.models\.lead: not a model id/);
   assert.ok(!msg.includes("is missing"), msg);
+});
+
+test("a codex preset that does not name the debugger gives it the architect's effort too; one that names it keeps its own", () => {
+  const models = { ...Object.fromEntries(ROLES.map((r) => [r, "m"])), architect: "big" };
+  const { debugger: _, ...without } = /** @type {Record<string, string>} */ (models);
+  const [a, b, c] = validatePresets({ presets: { A: { harness: "codex", models: without, effort: { architect: "xhigh" } },
+    B: { harness: "codex", models: { ...models, debugger: "own" }, effort: { architect: "xhigh" } },
+    C: { harness: "codex", models: { ...models, debugger: "own" }, effort: { architect: "low", debugger: "high" } } } });
+  assert.deepEqual([a, b, c].map((p) => [p.models.debugger, p.effort?.debugger]), [["big", "xhigh"], ["own", undefined], ["own", "high"]]);
 });
 
 // AC2
