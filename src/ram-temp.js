@@ -75,12 +75,12 @@ async function makeFolder(root, name, run) {
 
 /**
  * Opens the temp folder of a step that is about to run.
- * @param {Ctx} ctx @param {{disk: string, run: string, log: string, minFreeGb: number, on: boolean, much: boolean}} opts `disk`: the folder of the job or
- *   task (useTemp); `run`: this run's name (reserveLog); `on`, `much`: see whyDisk @returns {Promise<StepTemp>}
+ * @param {Ctx} ctx @param {{disk: string, run: string, log: string, minFreeGb: number, on: boolean, much: () => Promise<boolean>}} opts `disk`: the folder of the
+ *   job or task (useTemp); `run`: this run's name (reserveLog); `on`, `much`: see whyDisk @returns {Promise<StepTemp>}
  */
 export async function stepTemp(ctx, { disk, run, log, minFreeGb, on, much }) {
-  const ram = on && !much ? await ctx.ramDir() : null;
-  let why = whyDisk({ on, much, ram, freeGb: ram && await ctx.freeGb(), minFreeGb });
+  const ram = on ? await ctx.ramDir() : null;
+  let why = whyDisk({ on, much: ram !== null && await much(), ram, freeGb: ram && await ctx.freeGb(), minFreeGb });
   /** @type {string|null} */
   let folder = null;
   if (ram && why === null) {

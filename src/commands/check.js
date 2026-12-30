@@ -33,18 +33,22 @@ import { runEnv, STEP_ENV } from "../prepare.js";
 import { JOB_PART, taskPart, tempEnv, useTemp } from "../temp-folder.js";
 import { warmBuild } from "../seed.js";
 import { freePlace, secondRuns } from "../rerun.js";
+import { stepTemp } from "../ram-temp.js";
+import { muchTemp } from "../step-times.js";
 
 /** @typedef {import("../ctx.js").Ctx} Ctx */
 /** @typedef {import("../affected.js").Step} Step */
 /** @typedef {import("../config.js").ProjectConfig} ProjectConfig */
 /** How a step ended. `seconds`: all its runs; `runs`: each of them when it ran twice; `timedOut`: its last run was over the time limit; `tooMuch`: it printed too much;
+ *  `tempGb`, `ramFull`: what it left in its temp folder in RAM (ram-temp.js); none for a step that worked on disk only;
  *  `retried`: the second run was red too; `firstCode`: the exit code of the first run when the second was over the limit.
  *  `whole`: only of a step with `rerun`: the run that counts was the whole step, not only what had failed (check-reuse.js goes by it).
- *  @typedef {{code: number, seconds: number, timedOut?: true, tooMuch?: true, flaky?: {code: number}, retried?: true, firstCode?: number, runs?: number[], whole?: boolean}} StepRun */
+ *  @typedef {{code: number, seconds: number, timedOut?: true, tooMuch?: true, flaky?: {code: number}, retried?: true, firstCode?: number, runs?: number[], whole?: boolean} & import("../ram-temp.js").RamUse} StepRun */
 /** A step of the result: one that ran has `queue` (null: it took no slot) and `waitedMs`, one from an earlier check `reused`.
  *  @typedef {Step & StepRun & {queue?: import("../config.js").Queue|null, waitedMs?: number, reused?: string, byKey?: true}} StepResult */
 /** @typedef {import("../check-partial.js").Code} Code */
 /** @typedef {import("../rerun.js").SecondRun} SecondRun */
+/** @typedef {import("../ram-temp.js").StepTemp} StepTemp */
 /** @typedef {import("../rerun.js").NotCopied} NotCopied */
 
 /** A step that ran longer than this is named in the check's text (see "Fast checks" in the kit README). */
@@ -149,30 +153,31 @@ async function assertCurrent(ctx, steps, { dir, jobDir, job, taskId, small, main
  * Runs a step. A red test or e2e step runs once more right away, with the full time limit again: a flake need not cost a
  * whole new check. With `rerun` (`second`) that is only what failed, when the first run's list can be used. A run over its limit is
  * not repeated: it would most likely hang again. Before every second run comes a `look` at the code: it may be green only for an edit
- * that is taken back before the step ends.
+ * that is taken back before the step ends. When the RAM folder ran full, the whole step runs again on disk; green then, it is not called flaky.
  * @param {Ctx} ctx @param {Step} step
- * @param {{cwd: string, logFile: string, timeoutMs: number, env: Record<string, string>, look: import("../rerun.js").Look, second?: SecondRun,
- *   whyWhole?: string, nextRun: () => Promise<void>}} opts `whyWhole`: why a step without `rerun` runs again as a whole, for the log;
+ * @param {{cwd: string, logFile: string, timeoutMs: number, env: Record<string, string>, temp: Pick<StepTemp, "env"|"leaveFull">,
+ *   look: import("../rerun.js").Look, second?: SecondRun, whyWhole?: string, nextRun: () => Promise<void>}} opts `whyWhole`: why a step without `rerun` runs again as a whole, for the log;
  *   `nextRun`: right before the second run @returns {Promise<StepRun>}
  */
-async function runStep(ctx, step, { cwd, logFile, timeoutMs, env, look, second, whyWhole, nextRun }) {
-  const run = (command = step.command) => loggedRun(ctx, command, { cwd, logFile, env: { ...env, ...second?.env }, timeoutMs });
+async function runStep(ctx, step, { cwd, logFile, timeoutMs, env, temp, look, second, whyWhole, nextRun }) {
+  const run = (command = step.command) => loggedRun(ctx, command, { cwd, logFile, env: { ...env, ...temp.env(), ...second?.env }, timeoutMs });
   await appendFile(logFile, `\n$ ${step.command}  [${step.component ?? "repo"} ${step.kind}]\n`);
   await second?.open(look);
   const whole = (/** @type {boolean} */ is) => step.rerun === undefined ? {} : { whole: is };
   const first = await run();
   if (first.code === 0 || first.timedOut || first.tooMuch || (step.kind !== "test" && step.kind !== "e2e")) return { ...first, ...whole(true) };
-  const why = await second?.unusable(first.code) ?? null;
+  const full = await temp.leaveFull();
+  const why = full ?? await second?.unusable(first.code) ?? null;
   // With or without `rerun`, and after the screenshots are set aside, which takes time: a commit ends the check here.
   const changes = await look();
   const next = await second?.next(why, changes);
-  const because = next ? next.why : whyWhole;
+  const because = next ? next.why : full ?? whyWhole;
   const what = next?.command ? `, only what failed: ${next.command}` : because ? `, the whole step: ${because}` : "";
   await appendFile(logFile, `\n# rerun after exit ${first.code}${what}\n`);
   await nextRun();
   const again = await run(next?.command);
   return { ...again, ...whole(next?.command === undefined), runs: [first.seconds, again.seconds], seconds: Math.round((first.seconds + again.seconds) * 10) / 10,
-    ...(again.code === 0 ? { flaky: { code: first.code } } : { retried: true, ...(again.timedOut ? { firstCode: first.code } : {}) }) };
+    ...(again.code === 0 ? full ? {} : { flaky: { code: first.code } } : { retried: true, ...(again.timedOut ? { firstCode: first.code } : {}) }) };
 }
 
 register("check", {
@@ -285,6 +290,9 @@ register("check", {
     const filesNow = async () => ({ tracked: await trackedChanges(ctx, dir),
       untracked: new Map([...await untrackedStamps(ctx, dir)].filter(([f]) => inComponent(config, f))) });
     let waitedMs = 0;
+    const onDisk = { env: () => tempEnv(temp), leaveFull: async () => null };
+    /** The steps that need too much room for the RAM, read when the first one asks. @type {Set<string>|undefined} */
+    let much;
     /**
      * Runs a step in a slot of its queue, held only while it runs: a check never holds two, so checks cannot block each other for good.
      * @param {Step} step @param {SecondRun} [second]
@@ -293,11 +301,16 @@ register("check", {
       const place = placeOf(repoConfig, step), { queue, minutes } = place;
       const work = { run, step: { component: step.component, kind: step.kind, command: step.command }, minutes };
       const opts = { place, minFreeGb: repoConfig.minFreeGb, owner: { ...owner, waited: waitedMs, work }, log };
-      return inSlot(ctx, opts, async ({ waitedMs: waited, nextRun }) => {
+      /** @type {StepTemp|undefined} */
+      let inRam;
+      const ran = await inSlot(ctx, opts, async ({ waitedMs: waited, nextRun }) => {
         waitedMs += waited;
         await lookAgain();
+        // After the wait: the room counts that is there now.
+        if (step.kind === "test" || step.kind === "e2e") inRam = await stepTemp(ctx, { disk: temp, run, log, minFreeGb: repoConfig.minFreeGb, on: repoConfig.tempInRam,
+          much: async () => (much ??= await muchTemp(repo)).has(stepKey(step)) });
         steady = true;
-        const result = await runStep(ctx, step, { cwd: dir, logFile: log, timeoutMs: minutes * 60_000, env: { ...STEP_ENV, ...runEnv(run), ...tempEnv(temp) },
+        const result = await runStep(ctx, step, { cwd: dir, logFile: log, timeoutMs: minutes * 60_000, env: { ...STEP_ENV, ...runEnv(run) }, temp: inRam ?? onDisk,
           look: lookInStep, second, whyWhole: whyWhole.get(stepKey(step)), nextRun });
         // The step may write tracked files itself (a formatter), but a commit is somebody else's.
         const { changes } = stamp;
@@ -315,7 +328,12 @@ register("check", {
         }
         await others.add(stamp.changes);
         return { ...result, queue, waitedMs: waited };
+      }).catch(async (e) => {
+        await inRam?.end();
+        throw e;
       });
+      // Not in the slot: cleaning up holds nobody up.
+      return { ...ran, ...await inRam?.end() };
     };
     let screenshots = 0;
     /** @type {string|null} */

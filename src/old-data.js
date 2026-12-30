@@ -1,5 +1,5 @@
 // Deletes what a job no longer needs: a merged task's temp files and build folders, an ended job's temp folder, and the screenshots of jobs merged
-// two weeks ago. Only the board says that a job is done; what is in use, a link, somebody else's or not known to be ours stays. Nothing here
+// two weeks ago. Also the folders in RAM of checks that were killed (src/ram-temp.js). Only the board says that a job is done; what is in use, a link, somebody else's or not known to be ours stays. Nothing here
 // fails its command: what cannot go is `kept` or a warning.
 import { lstat, readdir, realpath } from "node:fs/promises";
 import { basename, join, relative, sep } from "node:path";
@@ -13,6 +13,8 @@ import { remove, sizeOf } from "./remove.js";
 import { irregularJobDir, jobDirs, jobPaths, worktreeBase } from "./repo.js";
 import { machineChecks } from "./running-checks.js";
 import { readStatus } from "./status-file.js";
+import { isGone } from "./process-id.js";
+import { ramRoot, readRamOwner } from "./ram-temp.js";
 import { fitsJob, readOwner, taskPart, tempName, tempRoot } from "./temp-folder.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
@@ -211,6 +213,25 @@ async function cleanScreenshots(ctx, repo, job, dryRun, { cleaned, kept }) {
   if (some) cleaned.push({ kind: "screenshots", name: job.id, path: dir, kb });
 }
 
+/** Deletes the folders in RAM whose check is dead: it was killed, else it had removed them itself. Those of all repos: they hold memory.
+ *  @param {Ctx} ctx @param {boolean} dryRun @param {Result} result */
+async function sweepRam(ctx, dryRun, { cleaned, kept }) {
+  const ram = await ctx.ramDir();
+  if (!ram) return;
+  const root = ramRoot(ram.path), st = await lstat(root).catch(() => null);
+  if (!st?.isDirectory() || st.uid !== (process.getuid?.() ?? st.uid)) return;
+  for (const path of (await foldersIn(root)).sort()) {
+    const owner = await readRamOwner(path);
+    if (!owner) { kept.push({ path, why: "its owner.json does not say whose it is: delete the folder yourself when no check runs" }); continue; }
+    if (isGone(owner.process) !== true) continue;
+    const left = (await ctx.factoryProcesses()).find((p) => p.run === owner.run);
+    if (left) { kept.push({ path, why: `process ${left.pid} of its run is still there` }); continue; }
+    const kb = await sizeOf(ctx, path), failed = dryRun ? null : await remove(ctx, path);
+    if (failed) kept.push(notDeleted(path, failed));
+    else cleaned.push({ kind: "temp", name: `${basename(path)} in RAM`, path, kb });
+  }
+}
+
 /**
  * Deletes what the jobs of a repo that are done left: temp folders a crash or `merge --keep` left over, and old screenshots.
  * @param {Ctx} ctx @param {string} repo @param {{dryRun?: boolean}} [opts] `dryRun`: only say what would go @returns {Promise<Result>}
@@ -218,6 +239,7 @@ async function cleanScreenshots(ctx, repo, job, dryRun, { cleaned, kept }) {
 export async function sweep(ctx, repo, { dryRun = false } = {}) {
   /** @type {Result} */
   const result = { cleaned: [], kept: [] };
+  await sweepRam(ctx, dryRun, result);
   const root = tempRoot(ctx.home), own = await realpath(repo);
   // Before the board: a job made in between is not one the board does not know.
   const found = [];

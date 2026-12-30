@@ -36,7 +36,7 @@ function bench(t, { free = [30] } = {}) {
   mkdirSync(disk, { recursive: true });
   writeFileSync(log, "");
   const c = fakeCtx({ cwd: base, freeGb: 20, ramDir: () => ram({ path, freeGb: free.length > 1 ? free.shift() : free[0] }) });
-  const open = (/** @type {object} */ over = {}) => stepTemp(c, { disk, run: "/r/check-1", log, minFreeGb: 8, on: true, much: false, ...over });
+  const open = (/** @type {object} */ over = {}) => stepTemp(c, { disk, run: "/r/check-1", log, minFreeGb: 8, on: true, much: async () => false, ...over });
   const root = ramRoot(path);
   t.after(() => { try { chmodSync(root, 0o700); } catch { /* gone */ } });
   return { c, path, disk, root, open, log: () => readFileSync(log, "utf8"), folders: () => existsSync(root) ? readdirSync(root) : [] };
@@ -63,7 +63,7 @@ test("the step gets an empty folder of its own; it says whose it is and goes at 
 
 test("without the RAM it is the folder on disk, and the log says why", async (t) => {
   const b = bench(t);
-  const temp = await b.open({ much: true });
+  const temp = await b.open({ much: async () => true });
   assert.deepEqual(temp.env(), { TMPDIR: b.disk });
   assert.equal(await temp.leaveFull(), null);
   assert.deepEqual(await temp.end(), {});

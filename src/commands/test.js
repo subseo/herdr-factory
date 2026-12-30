@@ -13,7 +13,8 @@ import { runEnv, STEP_ENV } from "../prepare.js";
 import { readRepoConfig } from "../queues.js";
 import { headSha } from "../repo.js";
 import { inSlot } from "../step-slot.js";
-import { tempEnv } from "../temp-folder.js";
+import { stepTemp } from "../ram-temp.js";
+import { testNeededMuch } from "../step-times.js";
 
 const USAGE = "factory test <job> [--task <task>] [--repeat <n>] [--keep-going] [--queue mid|long] -- <command>";
 
@@ -66,21 +67,28 @@ register("test", {
     const { n, log, run } = await reserveLog(jobDir, prefix("test"));
     const owner = { job: id, task, project: await realpath(repo).catch(() => repo), rank: slotRank(board, job, ctx.now()),
       work: { run, step: { component: null, kind: "factory test", command }, minutes } };
+    /** @type {import("../ram-temp.js").StepTemp|undefined} */
+    let inRam;
     const { waitedMs, head, runs, seconds, limit } = await inSlot(ctx, { place, minFreeGb: config.minFreeGb, owner, log }, async ({ waitedMs }) => {
       // After the wait: a commit may have come meanwhile.
       const head = await headSha(ctx, dir);
       await appendFile(log, `# factory test ${id}${task ? ` --task ${task}` : ""} at ${head}\n$ ${command}\n`);
+      inRam = await stepTemp(ctx, { disk: temp, run, log, minFreeGb: config.minFreeGb, on: config.tempInRam, much: () => testNeededMuch(jobDir, command) });
       // The slot's `nextRun` is not called: it starts the time of one run again, and here the limit is for all of them.
-      return { waitedMs, head, ...await runAll(ctx, command, { cwd: dir, log, env: { ...STEP_ENV, ...runEnv(run), ...tempEnv(temp) }, minutes, repeat, keepGoing }) };
+      return { waitedMs, head, ...await runAll(ctx, command, { cwd: dir, log, env: { ...STEP_ENV, ...runEnv(run), ...inRam.env() }, minutes, repeat, keepGoing }) };
+    }).catch(async (e) => {
+      await inRam?.end();
+      throw e;
     });
+    const used = await inRam?.end();
     const red = runs.filter((r) => r.code !== 0).length, timedOut = limit !== null, ok = !red && !timedOut;
-    const data = { n, task: task ?? null, dir, command, repeat, runs, red, seconds, timedOut, queue, waitedMs, head, ok, log };
+    const data = { n, task: task ?? null, dir, command, repeat, runs, red, seconds, timedOut, queue, waitedMs, head, ok, log, ...used };
     await writeJsonAtomic(`${run}.json`, data);
     const all = `${runs.length} ${runs.length === 1 ? "run" : "runs"}`, time = `${Math.round(seconds)} s`;
     const end = limit ? `time limit (${queue}, ${minutes} min) ${limit} run ${runs.length} of ${repeat}, ${runs.length - red} green: find out what hangs, or repeat less`
       : ok ? `green (${all}, ${time})`
         : keepGoing ? `red (${all}, ${red} red, ${time})`
           : `red (run ${runs.length} of ${repeat}, ${exitText(runs.at(-1))}, ${time})`;
-    return { code: ok ? 0 : 1, data, text: `${basename(run)}: ${end}\nlog: ${log}` };
+    return { code: ok ? 0 : 1, data, text: [`${basename(run)}: ${end}`, ...(!ok && used?.ramFull ? ["the RAM folder for its temp files was full: run it again, it works on disk then"] : []), `log: ${log}`].join("\n") };
   },
 });
