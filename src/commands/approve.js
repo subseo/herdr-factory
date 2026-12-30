@@ -210,17 +210,22 @@ async function answerDiagnosis(ctx, repo, held, fix, values) {
   return { data: { go: way !== NO_FIX, fix: way, merging: null, ...out.data }, text: [`${id}: sent ${message}`, ...out.lines].join("\n") };
 }
 
-/** A note to this job is one for the debugger: it waits in the diagnosis check, or may not build yet. Parked, it goes back to where it was. @param {string} repo @param {Job} job */
+/** What was answered, approved or built for an earlier diagnosis says nothing about the next one. @param {Job} job */
+function forgetAnswers(job) {
+  for (const k of /** @type {const} */ (["fixPick", "fixSeen", "gatePassed", "specApproved", "approvedCheckChanges", "designPick", "built"])) delete job[k];
+}
+
+/** A note to this job is one for the debugger: it waits in the diagnosis check, or has not started to build. Parked, it goes back to where it was. @param {string} repo @param {Job} job */
 async function isUndiagnosed(repo, job) {
   if (!job.diagnose || !isActive(job.stage) || job.waitingFor === PARKED) return false;
-  if (job.waitingFor === DIAGNOSIS_CHECK) return true;
+  if (job.waitingFor === DIAGNOSIS_CHECK || job.stage === "spec") return true;
   try { await assertDiagnosed(repo, job); }
   catch (e) { if (e instanceof FactoryError) return true; throw e; }
   return false;
 }
 
 /**
- * rework of a bug job that may not build yet, whatever stage it is in: the debugger looks again with the human's note, and an earlier
+ * rework of a bug job that does not build yet, whatever stage it is in: the debugger looks again with the human's note, and an earlier
  * answer is gone. Back to `review` like another job, it would build what nobody has diagnosed.
  * @param {Ctx} ctx @param {string} repo @param {Job} held @param {string} file the note as the lead knows it @param {Record<string, unknown>} values
  * @returns {Promise<import("../cli.js").CommandResult>}
@@ -238,7 +243,8 @@ async function diagnoseAgain(ctx, repo, held, file, values) {
     b.mergeQueue = b.mergeQueue.filter((q) => q !== id);
     job.stage = "spec";
     job.waitingFor = null;
-    for (const k of /** @type {const} */ (["parked", "fixPick", "fixSeen", "gatePassed", "escalatedCheckChanges", "specCheckChanges"])) delete job[k];
+    forgetAnswers(job);
+    for (const k of /** @type {const} */ (["parked", "escalatedCheckChanges", "specCheckChanges"])) delete job[k];
   });
   /** @type {string[]} */
   const warnings = [];
@@ -248,9 +254,12 @@ async function diagnoseAgain(ctx, repo, held, file, values) {
   const w = await tellLead(ctx, repo, id, message);
   if (w) warnings.push(w);
   const merging = wasMerging ? await advanceMergeQueue(ctx, repo, warnings) : null;
+  // It no longer builds or waits for its merge: who waited for that goes on.
+  const { released, warnings: more } = await releaseWaiters(ctx, repo, id);
+  warnings.push(...more);
   const out = warned(warnings);
-  return { data: { go: false, file, merging, ...out.data },
-    text: [`${id}: sent ${message}`, ...(merging ? [`${merging}: merging – rebase sent to its lead`] : []), ...out.lines].join("\n") };
+  return { data: { go: false, file, merging, released, ...out.data },
+    text: [`${id}: sent ${message}`, ...(merging ? [`${merging}: merging – rebase sent to its lead`] : []), ...released.map((r) => `${r}: go`), ...out.lines].join("\n") };
 }
 
 /**
@@ -488,8 +497,7 @@ register("hold", {
       if (specChecks) job.specCheckChanges = specChecks.map((e) => e.key);
       else delete job.specCheckChanges;
       if (reason === DIAGNOSIS_CHECK) {
-        delete job.fixPick;
-        delete job.gatePassed;
+        forgetAnswers(job);
         job.fixSeen = seen;
       }
       if (reason === DESIGN_CHECK) {

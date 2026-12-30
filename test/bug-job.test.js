@@ -182,6 +182,27 @@ test("AC6 a gate that passed for no fix is worth nothing for a fix, and nothing 
   for (const f of ["backlog.md", "later.md"]) assert.ok(!existsSync(join(s.repo, "factory", f)) || !readFileSync(join(s.repo, "factory", f), "utf8").includes("same fault"), f);
 });
 
+test("AC5 a new diagnosis starts clean: no spec approval, no check key and no built code of the old one counts", async () => {
+  const s = await bugJob({ diagnosis: doc("PROVEN", TWO), held: true });
+  const old = () => s.setBoard((b) => { Object.assign(b.jobs[0], { size: "L", specApproved: true, approvedCheckChanges: ["components.core.test"], built: "a".repeat(40), designPick: "A" }); });
+  const clean = () => assert.deepEqual(["specApproved", "approvedCheckChanges", "built", "designPick"].filter((k) => k in s.job()), []);
+  await run(s, "approve", s.id, "--fix", "1");
+  old();
+  await run(s, "hold", s.id, "diagnosis", "check");
+  clean();
+  assert.equal((await run(s, "approve", s.id, "--fix", "2")).code, 0);
+  await s.refused(/waits for the spec check/, 3, "go", s.id, "--self");
+  // News before it builds, though the diagnosis is answered: the debugger, not a way around the spec check.
+  old();
+  writeFiles(s.jobDir, { "rework-1.md": "it also happens on Mondays\n" });
+  assert.deepEqual(told((await run(s, "rework", s.id, join(s.jobDir, "rework-1.md"))).c), ["diagnose again – details in JOB/rework-1.md"]);
+  clean();
+  assert.equal(s.job().fixPick, undefined);
+  s.setBoard((b) => { b.jobs[0].stage = "merged"; });
+  rmSync(join(s.jobDir, "diagnosis.md"));
+  await s.refused(/is merged/, 3, "go", s.id, "--self");
+});
+
 test("AC2/AC9 a lead started again during the diagnosis: the same names, and it hears that the diagnosis comes first", async () => {
   const s = await bugJob({ diagnosis: null });
   await run(s, "status", "set", s.id, "lead", "stage=diagnose");

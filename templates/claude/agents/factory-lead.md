@@ -354,8 +354,8 @@ A job with a `Diagnosis:` line finds the cause before anything else (step 2 come
 - Before step 7 run the reproduction of `## Reproduced` once more on the job's code (a real service only as
   the diagnosis did, never at night) and write the result into `integration.md`. Still wrong: that is no
   polish, the cause is not fixed.
-- Resume before `spec.md` exists: no `diagnosis.md`, `status/factory-debugger.json` not at `done` (it was cut off), or an
-  unhandled `rework-<n>.md` → the debugger. `waitingFor: diagnosis check` on
+- Resume before the build: no `diagnosis.md`, `status/factory-debugger.json` not at `done` (it was cut off), or an
+  unhandled `rework-<n>.md` with news about the bug (a note on the spec: as in step 1) → the debugger. `waitingFor: diagnosis check` on
   the board → end your turn. `fixPick` there: the human's answer (`none`: no fix), go on as after its `go`.
 
 ## Review job

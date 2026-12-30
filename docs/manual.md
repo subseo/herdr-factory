@@ -607,7 +607,8 @@ cause. A typo, a wrong color or a follow-up a reviewer proved is a normal job.
    | no fix | `factory approve <job> --fix none` | the job ends without code, its diagnosis stays in the history; a commit on its branch stops the merge |
    | another look | `factory rework <job> <note-file>` | the debugger looks again, with your note |
 
-   A rework before that answer, also while the debugger still works, goes to the debugger too. Your pick counts for the ways
+   Until the job builds, every other rework goes to the debugger too, except one in the spec or design check. An earlier pick or
+   spec approval is gone then. Your pick counts for the ways
    you saw: when the file changes afterwards, the job asks again.
 
    The band offers the same: `Fix 1`…, `No fix`, `Rework`.

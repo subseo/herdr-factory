@@ -160,8 +160,8 @@ export async function goJob(ctx, repo, id, { self, note, seen = new Set() }) {
     // At the spec stage the brief check comes before the spec check wait: the human never checks
     // a spec that misses a brief AC.
     const briefFirst = findJob(board, id).stage === "spec";
-    // At every stage: a rework may have moved a job on that nobody has diagnosed.
-    await assertDiagnosed(repo, findJob(board, id));
+    // At every stage of a running job: a rework may have moved one on that nobody has diagnosed.
+    if (isActive(findJob(board, id).stage)) await assertDiagnosed(repo, findJob(board, id));
     if (briefFirst) await assertBriefAcsNamed(ctx, repo, findJob(board, id));
     assertCanGo(findJob(board, id), size);
     await assertPlanTasks(ctx, repo, id);

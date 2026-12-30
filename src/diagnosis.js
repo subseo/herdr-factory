@@ -21,7 +21,8 @@ export const DIAGNOSIS_CHECK = "diagnosis check";
 /** The human wants no fix: the job ends without code. */
 export const NO_FIX = "none";
 
-const FENCE = /^\s*```/;
+/** A code block begins or ends; "```x```" on one line does neither. */
+const FENCE = /^\s*```[^`]*$/;
 
 /** The lines of each `## ` section, by its heading in lower case. @param {string[]} lines */
 function sections(lines) {
@@ -43,7 +44,7 @@ function sections(lines) {
 /** "None.", also with a reason behind it; "None of these is safe" is not. @param {string} text */
 const isNone = (text) => /^(?:-\s*)?none(?:$|[.,:;]|\s+[–—(-])/i.test(text);
 
-/** Numbered items, as far left as the first one; what is indented more, stands in a code block or right below belongs to the item. @param {string[]} lines */
+/** Numbered items, as far left as the first one; what is indented more, stands in a code block or right below belongs to the item. @param {string[]} lines @returns {{items: {n: number, text: string}[], open: boolean}} open: a code block never ends, so a way may hide in it */
 function numbered(lines) {
   /** @type {{n: number, text: string}[]} */
   const items = [];
@@ -51,12 +52,12 @@ function numbered(lines) {
   for (const line of lines) {
     if (FENCE.test(line)) { code = !code; continue; }
     if (code) continue;
-    const m = /^( {0,3})(\d+)[.)]\s+(\S.*)$/.exec(line.trimEnd());
+    const m = /^( {0,3})(?:[-*] |\*\*)?(\d+)[.)](?:\*\*)?\s+(\S.*)$/.exec(line.trimEnd());
     if (m && m[1].length <= left) { left = items.length ? left : m[1].length; items.push({ n: Number(m[2]), text: m[3] }); open = true; }
     else if (!line.trim()) open = false;
     else if (open) items[items.length - 1].text += ` ${line.trim()}`;
   }
-  return items;
+  return { items, open: code };
 }
 
 /** @param {string} text @returns {Diagnosis} */
@@ -69,10 +70,11 @@ export function parseDiagnosis(text) {
   // The whole line: the format's own "PROVEN | NOT PROVEN | NO BUG" is no verdict.
   const word = /^(NOT PROVEN|PROVEN|NO BUG)(?:\.|\s*[–—:,(-][^|]*)?$/i.exec(said ?? "")?.[1].toUpperCase();
   const verdict = /** @type {Diagnosis["verdict"]} */ (word ?? null);
-  const fix = at.get("fix") ?? [], items = numbered(fix);
+  const fix = at.get("fix") ?? [], { items, open } = numbered(fix);
   const body = (/** @type {string} */ name) => (at.get(name) ?? []).join("\n").trim();
   const problems = [...verdict ? [] : ["no line VERDICT: PROVEN, NOT PROVEN or NO BUG above the first section"],
     ...["Reproduced", "Cause", "Fix"].filter((h) => !body(h.toLowerCase())).map((h) => `## ${h} is missing or empty`)];
+  if (open) problems.push("a code block under ## Fix never ends");
   if (items.some((w, i) => w.n !== i + 1)) problems.push("the ways under ## Fix are not numbered 1, 2, 3 …");
   else if (!items.length && body("fix") && !isNone(fix.find((l) => l.trim())?.trim() ?? "")) problems.push('## Fix has no numbered way ("1. …") and does not say None.');
   return { verdict, ways: items.map((w) => w.text), cause: body("cause").split(/\n\s*\n/)[0].replace(/\s+/g, " "), problems };
@@ -118,7 +120,7 @@ export async function assertDiagnosed(repo, job) {
   if (job.fixPick === NO_FIX) throw new FactoryError(`${job.id}: the human wants no fix, nothing is built – factory gate ${job.id}, then report. A fix after all is a new diagnosis check`, 3);
   const d = await soundDiagnosis(repo, job.id, "the lead runs the factory-debugger, then goes on");
   if (job.fixPick) {
-    if (job.fixSeen !== waysSeen(d)) throw new FactoryError(`the ways in JOB/diagnosis.md of ${job.id} changed since the human picked fix ${job.fixPick} – report "${job.id} diagnosis ready – details in JOB/diagnosis.md" again`, 3);
+    if (job.fixSeen !== waysSeen(d)) throw new FactoryError(`the ways in JOB/diagnosis.md of ${job.id} changed since the human picked fix ${job.fixPick} – report "${job.id} diagnosis ready – details in JOB/diagnosis.md" again (the manager: factory hold ${job.id} ${DIAGNOSIS_CHECK})`, 3);
     return;
   }
   const why = stopReason(job, d);

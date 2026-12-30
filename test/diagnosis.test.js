@@ -27,6 +27,10 @@ test("the ways: several, none, and what nobody can pick from", () => {
   for (const none of ["None.", "- None.", "none", "None. It works as the docs say.", "None – works as decided"]) assert.deepEqual([read({ fix: none }).ways, read({ fix: none }).problems], [[], []]);
   assert.match(read({ fix: "None of these is safe" }).problems.join(), /no numbered way/);
   assert.deepEqual(read({ fix: "1. Move the edge:\n   1. in a.js\n   2. in b.js\n\n   ```\n1. a log\n   ```\n2. big" }).ways, ["Move the edge: 1. in a.js 2. in b.js", "big"]);
+  // Nothing may hide a second way: the job would build without the human's pick.
+  assert.deepEqual(read({ fix: "1. small\n   ```if (!x) return```\n2. big" }).ways, ["small ```if (!x) return```", "big"]);
+  for (const second of ["**2.** big", "- 2. big", "**2. big**"]) assert.equal(read({ fix: `1. small\n${second}` }).ways.length, 2, second);
+  assert.match(read({ fix: "1. small\n```\n2. big" }).problems.join(), /code block under ## Fix never ends/);
   assert.match(read({ fix: "- small\n- big" }).problems.join(), /no numbered way/);
   assert.match(read({ fix: "1. small\n1. big" }).problems.join(), /not numbered 1, 2, 3/);
   assert.match(read({ fix: "2. big" }).problems.join(), /not numbered/);
