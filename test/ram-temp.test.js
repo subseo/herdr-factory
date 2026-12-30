@@ -1,11 +1,11 @@
 // The RAM folder of one step: when it is used, that it goes, and that nothing about it ends a check.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ownId } from "../src/process-id.js";
-import { ramRoot, readRamOwner, roomOf, stepTemp, whyDisk } from "../src/ram-temp.js";
+import { ramRoot, readRamOwner, roomOf, stepTemp, sweepRam, whyDisk } from "../src/ram-temp.js";
 import { fakeCtx } from "./helpers/fake-ctx.js";
 
 /** @param {object} [over] */
@@ -198,6 +198,7 @@ test("a process that left the step and still works in the folder keeps it, and t
   processes.push({ pid: 6, run: "/r", command: "x", temp: `${join(TMPDIR, "..")}-other/t` }, { pid: 7, run: "/r", command: "daemon", temp: TMPDIR });
   await temp.end(false);
   assert.ok(existsSync(TMPDIR));
+  assert.equal(b.c.slept.length, 4, "one that is just ending gets a moment");
   assert.match(b.log(), /# temp: process 7 still works in .*: the folder goes after it/);
 });
 
@@ -218,4 +219,67 @@ test("a log nobody can write to: the error comes, and no folder stays", async (t
   const b = bench(t);
   await assert.rejects(b.open({ log: join(b.path, "no/log") }), { code: "ENOENT" });
   assert.deepEqual([b.folders(), b.atExit], [[], []]);
+});
+
+test("after too much RAM not even a process that works on keeps the folder", async (t) => {
+  /** @type {any[]} */
+  const processes = [];
+  const b = bench(t, { processes, free: [30, 30, 0.1] }), temp = await b.open(), { TMPDIR } = temp.next().env;
+  processes.push({ pid: 7, run: "/r", command: "writer", temp: TMPDIR });
+  assert.notEqual(await temp.leaveFull(), null);
+  assert.ok(!existsSync(TMPDIR));
+  await temp.end(true);
+});
+
+test("a folder that is gone already is no error", async (t) => {
+  const b = bench(t), temp = await b.open();
+  rmSync(join(temp.next().env.TMPDIR, ".."), { recursive: true });
+  assert.equal((await temp.end(false)).tempGb, 0);
+});
+
+test("two sweeps of the same dead folders at once: both end, and nothing is left", async (t) => {
+  const b = bench(t);
+  for (const n of [1, 2, 3, 4]) {
+    mkdirSync(join(b.root, `mr001-t${n}-x/t/in`), { recursive: true });
+    writeFileSync(join(b.root, `mr001-t${n}-x/owner.json`), JSON.stringify({ process: { pid: 1, boot: "another boot" } }));
+  }
+  chmodSync(b.root, 0o700);
+  await Promise.all([sweepRam(b.c), sweepRam(b.c)]);
+  assert.deepEqual(b.folders(), []);
+});
+
+test("the 4 GB count also while others give room back", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  // 10 GB at the start; others give back 18, then 7 go: never less room than at the start.
+  const b = bench(t, { free: [10, 10, 28, 21], du: () => 7 * GB }), temp = await b.open();
+  let over = false;
+  void temp.next().endWhen?.then(() => { over = true; });
+  t.mock.timers.tick(2000);
+  await settle();
+  assert.equal(over, false);
+  t.mock.timers.tick(2000);
+  await settle();
+  assert.equal(over, true);
+  await temp.end(true);
+});
+
+test("looks never overlap", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const b = bench(t, { free: [30, 30, 20] }), temp = await b.open(), { run } = b.c;
+  let now = 0, most = 0;
+  /** @type {() => void} */
+  let go = () => {};
+  const wait = new Promise((r) => { go = () => r(undefined); });
+  b.c.run = async (cmd, args, opts) => {
+    if (cmd !== "du") return run(cmd, args, opts);
+    most = Math.max(most, ++now);
+    await wait;
+    now--;
+    return { code: 0, stdout: "1\tx", stderr: "" };
+  };
+  for (let i = 0; i < 4; i++) { t.mock.timers.tick(2000); await settle(); }
+  go();
+  await settle();
+  assert.equal(most, 1);
+  await temp.end(false);
 });

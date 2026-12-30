@@ -2220,5 +2220,6 @@ git-Repos an. Ohne Last ist der Unterschied klein, deshalb fiel er bei 0.40.0 ni
 - **systemd gibt jedem User nur 80 % von `/dev/shm`,** und der freie Platz zeigt das nicht an. Die CLI zieht das Fünftel ab, sonst merkt sie nie, dass der RAM voll ist.
 - **Zu wenig RAM ist kein flaky Test.** Der Platz wird alle 2 s gemessen, weil ein Test seine Dateien vor dem Ende löschen kann. Aus der Wiederholung auf der Platte wird kein Follow-up.
 - **Ein Prozess, der weiterlebt, behält den Ordner,** z. B. der Daemon von Gradle. Ohne den Ordner scheiterten die nächsten Builds. Der Sweep holt ihn später.
+  Ausnahme: Nach zu viel RAM geht der Ordner trotzdem, sonst hielte ein Prozess den Speicher ohne Grenze fest.
 - **Den Ordner löscht der Check selbst, auch nach einem Signal.** Nach `kill -9` nimmt ihn der nächste Test-Schritt irgendeines Projekts weg. Das geht nach dem Prozess in
   `owner.json`, nicht nach dem Alter. Gelöscht wird mit `rm --one-file-system`, denn `rmSync` löscht auch, was ein Test im Ordner gemountet hat.

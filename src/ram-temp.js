@@ -77,10 +77,10 @@ const userOf = async (ctx, folder) => (await ctx.factoryProcesses()).find((p) =>
 
 /**
  * Deletes the folders in RAM whose check is dead: it was killed, else it had removed them itself. Those of all repos.
- * @param {Ctx} ctx @param {{dryRun?: boolean}} [opts]
+ * @param {Ctx} ctx @param {{dryRun?: boolean, quick?: boolean}} [opts] `quick`: as for `remove`
  * @returns {Promise<{cleaned: {path: string, kb: number}[], kept: {path: string, why: string, failed?: string}[]}>} `failed`: it should have gone
  */
-export async function sweepRam(ctx, { dryRun = false } = {}) {
+export async function sweepRam(ctx, { dryRun = false, quick = false } = {}) {
   /** @type {Awaited<ReturnType<typeof sweepRam>>} */
   const result = { cleaned: [], kept: [] };
   const ram = await ctx.ramDir();
@@ -94,7 +94,7 @@ export async function sweepRam(ctx, { dryRun = false } = {}) {
     if (isGone(owner.process) !== true) continue;
     const pid = await userOf(ctx, path);
     if (pid !== undefined) { result.kept.push({ path, why: `process ${pid} still works in it` }); continue; }
-    const kb = await sizeOf(ctx, path), failed = dryRun ? null : await removeOwned(ctx, path);
+    const kb = await sizeOf(ctx, path), failed = dryRun ? null : await removeOwned(ctx, path, { quick });
     if (failed) result.kept.push({ path, why: "", failed });
     else result.cleaned.push({ path, kb });
   }
@@ -121,8 +121,8 @@ async function makeFolder(ctx, root, name) {
  *   task (useTemp); `on`, `much`: see whyDisk @returns {Promise<StepTemp>}
  */
 export async function stepTemp(ctx, { disk, log, on, much }) {
-  // What a killed check left holds the memory this step asks for.
-  if (on) await sweepRam(ctx).catch(() => {});
+  // What a killed check left holds the memory this step asks for. Quick: the step has its slot already.
+  if (on) await sweepRam(ctx, { quick: true }).catch(() => {});
   const ram = on ? await ctx.ramDir() : null;
   let why = whyDisk({ on, much: ram !== null && await much(), ram, freeGb: ram && await ctx.freeGb() });
   /** @type {string|null} */
@@ -142,18 +142,24 @@ export async function stepTemp(ctx, { disk, log, on, much }) {
     return { next: () => ({ env: tempEnv(disk) }), empty: async () => {}, leaveFull: async () => null, end: async () => ({}) };
   }
 
-  const mine = folder, inside = join(mine, "t"), room = roomOf(ram);
+  const mine = folder, inside = join(mine, "t");
   const keep = ctx.removeAtExit(inside, mine);
   let stop = () => {};
   /** @type {Promise<void>} */
   const tooMuch = new Promise((resolve) => { stop = resolve; });
-  let full = false, tempGb = 0, left = false;
+  // The most room seen: others give theirs back while this step takes some.
+  let full = false, tempGb = 0, left = false, room = roomOf(ram);
   const size = async () => await sizeOf(ctx, mine) / 1024 ** 2;
-  // While the step runs: a test may fill the RAM and delete its files before it ends.
-  const look = async () => {
+  /** One look at a time: du can take longer than the pause. @type {Promise<void>|null} */
+  let looking = null;
+  // While the step runs: a test may fill the RAM and delete its files before it ends. Files that are deleted but still open count for nobody:
+  // only a full RAM shows them.
+  const look = () => looking ??= lookNow().finally(() => { looking = null; });
+  const lookNow = async () => {
     const now = await ctx.ramDir(), memory = await ctx.freeGb();
     if (left || !now) return;
     if (roomOf(now) < FULL_GB) full = true;
+    room = Math.max(room, roomOf(now));
     const allowed = memory !== null && memory < LOW_MEMORY_GB ? MUCH_GB : ROOM_GB;
     // du reads every file: only when so much went at all.
     if (room - roomOf(now) <= allowed || await size() <= allowed || left) return;
@@ -168,7 +174,12 @@ export async function stepTemp(ctx, { disk, log, on, much }) {
     clearInterval(looks);
     tempGb = Math.round(await size() * 1000) / 1000;
     keep();
-    const pid = await userOf(ctx, mine);
+    // One that is just ending gets a moment. After too much RAM nothing may keep it.
+    let pid = full ? undefined : await userOf(ctx, mine);
+    for (let i = 0; pid !== undefined && i < 4; i++) {
+      await ctx.sleep(500);
+      pid = await userOf(ctx, mine);
+    }
     if (pid !== undefined) return tell(`process ${pid} still works in ${mine}: the folder goes after it`).catch(() => {});
     const failed = await removeOwned(ctx, mine);
     if (failed) ctx.err(`${mine} cannot be deleted (${failed}): it holds memory until you delete it or restart the machine`);

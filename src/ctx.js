@@ -136,9 +136,11 @@ const groups = new Map();
 const results = new Set();
 /** What goes when this process ends. @type {Set<string[]>} */
 const leaving = new Set();
-/** With rm, not rmSync: that one also deletes what is mounted below (seen with sshfs). What cannot go stays for the next sweep. */
+/** With rm, not rmSync: that one also deletes what is mounted below (seen with sshfs). What cannot go, or what a process that left its command's
+ *  group still has as TMPDIR, stays for the next sweep. */
 function removeLeaving() {
-  for (const paths of leaving) try { for (const p of paths) execFileSync("rm", ["-rf", "--one-file-system", "--", p], { stdio: "ignore" }); } catch { /* stays */ }
+  const used = leaving.size ? runsNow().map((p) => p.temp ?? "") : [];
+  for (const paths of leaving) if (!used.some((temp) => paths.some((p) => `${temp}/`.startsWith(`${p}/`)))) try { for (const p of paths) execFileSync("rm", ["-rf", "--one-file-system", "--", p], { stdio: "ignore" }); } catch { /* stays */ }
   leaving.clear();
 }
 /** @type {Ctx["removeAtExit"]} */
@@ -249,7 +251,7 @@ function sh(command, { cwd, logFile, group, env, timeoutMs, maxBytes = MAX_OUTPU
     stop = () => { void end(); };
     let timedOut = false, ended = false, over = false;
     void endWhen?.then(() => {
-      if (over) return;
+      if (over || timedOut) return;
       ended = true;
       void end();
     });
@@ -359,8 +361,8 @@ async function claudeArgs(address) {
   return found.sort((a, b) => a.start - b.start)[0]?.args ?? null;
 }
 
-/** Reads /proc in one go, as onlyZombies does: about 20 ms for a thousand processes. @type {Ctx["factoryProcesses"]} */
-async function factoryProcesses() {
+/** Reads /proc in one go, as onlyZombies does: about 20 ms for a thousand processes. @returns {Awaited<ReturnType<Ctx["factoryProcesses"]>>} */
+function runsNow() {
   return allPids().flatMap((p) => {
     try {
       if (Number(p) === process.pid || statSync(`/proc/${p}`).uid !== process.getuid?.()) return [];
@@ -388,7 +390,7 @@ export function createCtx(overrides = {}) {
     freeGb,
     ramDir,
     removeAtExit,
-    factoryProcesses,
+    factoryProcesses: async () => runsNow(),
     claudeArgs,
     herdrRun: () => findHerdrRun(),
     ...overrides,

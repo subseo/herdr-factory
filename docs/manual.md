@@ -570,7 +570,7 @@ While the step runs, its folder may grow to 4 GB (1 GB when less than 2 GB of me
 run is ended. After that, and after a red run with `/dev/shm` full, the step runs its second time on disk, as a
 whole, and green then does not count as `flaky`. `factory test` has no second run: it says to run it again.
 A process that outlives the step and still has the folder as `TMPDIR`, such as the daemon of a build tool, keeps
-the folder until it ends. Agents, `setup`, `gate` and `factory live` always have the disk. Without
+the folder until it ends (not after a run that needed too much RAM). Agents, `setup`, `gate` and `factory live` always have the disk. Without
 `/dev/shm` (macOS) nothing changes.
 
 Nobody has to clean up:

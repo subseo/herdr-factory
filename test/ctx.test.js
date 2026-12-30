@@ -437,3 +437,20 @@ test("endWhen: ends a command with all it started, code 125; one that is done be
   const green = await sh("true", { group: true, cwd, endWhen: new Promise(() => {}) });
   assert.deepEqual([green.code, "ended" in green], [0, false]);
 });
+
+test("endWhen after the time limit: it stays a time limit, so nobody repeats a step that hangs", LIMIT, async (t) => {
+  const cwd = folder(t);
+  const r = await sh("trap 'sleep 1; exit' TERM; echo $$ > pid; sleep 60 & wait", { cwd, timeoutMs: 300, endWhen: wait(600) });
+  assert.deepEqual([r.code, r.timedOut, r.ended], [124, true, undefined]);
+});
+
+test("a signal: a folder that a process outside the group has as TMPDIR stays", PROC, async (t) => {
+  const cwd = folder(t);
+  await sh("mkdir -p used/t free/t", { cwd });
+  const c = cli(t, cwd, `removeAtExit(cwd + "/used/t", cwd + "/used"); removeAtExit(cwd + "/free/t", cwd + "/free");
+    await sh("setsid sh -c 'echo $$ > pid; exec sleep 60' & wait", { group: true, cwd, env: { FACTORY_RUN: "/r/x", TMPDIR: cwd + "/used/t" } });`);
+  await c.wrote("pid");
+  c.child.kill("SIGTERM");
+  await c.ended;
+  assert.deepEqual([existsSync(join(cwd, "used/t")), existsSync(join(cwd, "free"))], [true, false]);
+});
