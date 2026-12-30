@@ -935,8 +935,8 @@ const partialsOf = (/** @type {any} */ s) => readdirSync(s.jobDir).filter((f) =>
 const readJob = (/** @type {any} */ s, /** @type {string} */ name) => JSON.parse(readFileSync(join(s.jobDir, name), "utf8"));
 const commands = (/** @type {any} */ r) => r.steps.map((/** @type {any} */ x) => x.command);
 
-/** Its third step writes its pid and hangs as long as the file `block` is there. */
-const HANGS = { version: 1, components: { core: { paths: ["src/**"], gate: ["echo gate >> ran.txt"], test: "echo test >> ran.txt",
+/** Its third step writes its pid and hangs as long as the file `block` is there. Not in RAM: the real CLI would use the machine's /dev/shm. */
+const HANGS = { version: 1, tempInRam: false, components: { core: { paths: ["src/**"], gate: ["echo gate >> ran.txt"], test: "echo test >> ran.txt",
   e2e: "echo $$ > pid; [ ! -e block ] || sleep 60; echo e2e >> ran.txt" } } };
 
 /**
