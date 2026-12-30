@@ -24,7 +24,9 @@ test("the verdict: marks and a remark behind it are fine; the format's own line,
 
 test("the ways: several, none, and what nobody can pick from", () => {
   assert.deepEqual(read({ fix: "1. small\n2) big" }).ways, ["small", "big"]);
-  for (const none of ["None.", "- None.", "none"]) assert.deepEqual([read({ fix: none }).ways, read({ fix: none }).problems], [[], []]);
+  for (const none of ["None.", "- None.", "none", "None. It works as the docs say.", "None – works as decided"]) assert.deepEqual([read({ fix: none }).ways, read({ fix: none }).problems], [[], []]);
+  assert.match(read({ fix: "None of these is safe" }).problems.join(), /no numbered way/);
+  assert.deepEqual(read({ fix: "1. Move the edge:\n   1. in a.js\n   2. in b.js\n\n   ```\n1. a log\n   ```\n2. big" }).ways, ["Move the edge: 1. in a.js 2. in b.js", "big"]);
   assert.match(read({ fix: "- small\n- big" }).problems.join(), /no numbered way/);
   assert.match(read({ fix: "1. small\n1. big" }).problems.join(), /not numbered 1, 2, 3/);
   assert.match(read({ fix: "2. big" }).problems.join(), /not numbered/);
@@ -51,4 +53,12 @@ test("--fix takes a number from 1 or none; a way is shown on one line", () => {
   assert.deepEqual([undefined, "1", "12", "None"].map(fixValue), [null, "1", "12", "none"]);
   for (const bad of ["0", "x", "", "1.5", "123"]) assert.throws(() => fixValue(bad), factoryError(/--fix takes the number of a way/, 2));
   assert.deepEqual(wayLines(read({ fix: `1. a\u001b[31m b\n2. ${"x".repeat(400)}` })).map((l) => l.length), ["fix 1: a [31m b".length, 307]);
+});
+
+test("a very long line of blanks with a lone \\r or U+2028 in it is read at once", () => {
+  for (const head of ["## ", "VERDICT:", "1. "]) for (const br of ["\r", "\u2028", ""]) {
+    const from = performance.now();
+    parseDiagnosis(`${head}${" ".repeat(60_000)}a${br}b\n## Fix\n${head}${" ".repeat(60_000)}a${br}b`);
+    assert.ok(performance.now() - from < 1000, `${head}${JSON.stringify(br)}`);
+  }
 });

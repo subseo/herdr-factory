@@ -14,13 +14,13 @@ import { checkOutputs } from "../check-partial.js";
 import { loadConfig, loadJobConfig, REVIEWER_KEYS } from "../config.js";
 import { designDir, irregularDesignDir } from "../design.js";
 import { hasChosen, pickState } from "../design-chosen.js";
-import { DIAGNOSIS_CHECK, NO_FIX } from "../diagnosis.js";
+import { DIAGNOSIS_CHECK, NO_FIX, assertDiagnosed } from "../diagnosis.js";
 import { FactoryError } from "../errors.js";
 import { exists, readJson, readText, writeTextAtomic } from "../files.js";
 import { jobMeta } from "../job-meta.js";
 import { componentsFor, diffChoice } from "../affected.js";
 import { approvalDrift, closingCheck, invalidDecisions, readFindings } from "../findings.js";
-import { changedFiles, dirtyFiles, headSha, jobPaths, mainSha, repoRoot, untrackedFiles, workingChanges, worktreeBase } from "../repo.js";
+import { changedFiles, dirtyFiles, git, headSha, jobPaths, mainSha, repoRoot, untrackedFiles, workingChanges, worktreeBase } from "../repo.js";
 import { verdictOf } from "../review-files.js";
 import { NO_ACS, changedTestFiles, hasAcs, isTestTask, jobNeedsTests, readAcs, testFileProblems, textsAt, uncovered } from "../test-tasks.js";
 import { parsePlanTasks } from "../plan.js";
@@ -119,8 +119,11 @@ async function driftEscalate(id, dir, size, approved, drift) {
  */
 async function noFixGate(ctx, repo, id, jp, main) {
   const changed = await changedFiles(ctx, jp.worktree, main), dirty = await dirtyFiles(ctx, jp.worktree);
+  // Commits that cancel each other out would still bring what they held into main's history.
+  const own = (await git(ctx, ["rev-list", "--count", `${main}..HEAD`], jp.worktree)).trim();
   const problems = [...changed.length ? [`the human wants no fix, but the branch changes ${changed.join(", ")}: take that back, or the human picks a fix `
-    + `(the manager runs factory hold ${id} ${DIAGNOSIS_CHECK}, then factory approve ${id} --fix <n>)`] : [],
+    + `(the manager runs factory hold ${id} ${DIAGNOSIS_CHECK}, then factory approve ${id} --fix <n>)`]
+    : own !== "0" ? [`the human wants no fix, but the branch has ${own} commits of its own, though they change nothing: git reset --hard "$(git merge-base HEAD ${main})"`] : [],
   ...dirty.length ? [`the job worktree has uncommitted changes: ${dirty.join(", ")}`] : []];
   if (problems.length) return { code: 3, data: { ok: false, noFix: true, problems }, text: [`gate: not yet (${problems.length})`, ...problems.map((p) => `  - ${p}`)].join("\n") };
   const decision = "VERDICT: APPROVE\n\nGate: diagnosis only, the human wants no fix – no change, so no check and no review round.\n";
@@ -169,6 +172,8 @@ register("gate", {
     const { mainBranch } = await loadConfig(repo);
     const main = await mainSha(ctx, repo, mainBranch);
     if (job.fixPick === NO_FIX) return noFixGate(ctx, repo, id, jp, main);
+    // Whatever way it came here: nothing is approved that was built without a proven cause or the human's answer.
+    await assertDiagnosed(repo, job);
     if (review) {
       const drift = approvalDrift(id, job.approvedFix, findings);
       if (drift.length) return driftEscalate(id, jp.dir, size, job.approvedFix, drift);

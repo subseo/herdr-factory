@@ -530,7 +530,8 @@ stateDiagram-v2
     spec --> diagnose: bug job
     diagnose --> human: diagnosis ready - diagnosis check (hold)
     human --> diagnose: rework
-    diagnose --> plan: go, a proven cause
+    diagnose --> spec: a proven cause
+    human --> approve: no fix
 ```
 
 The lead writes the stages up to `approve` (`lead.json`); `factory go`, `factory hold`,
@@ -603,15 +604,18 @@ cause. A typo, a wrong color or a follow-up a reviewer proved is a normal job.
    | You want | Command | What happens |
    |---|---|---|
    | a fix | `factory approve <job> --fix <n>` (one way: without `--fix`) | the lead builds way n |
-   | no fix | `factory approve <job> --fix none` | the job ends without code, its diagnosis stays in the history |
+   | no fix | `factory approve <job> --fix none` | the job ends without code, its diagnosis stays in the history; a commit on its branch stops the merge |
    | another look | `factory rework <job> <note-file>` | the debugger looks again, with your note |
+
+   A rework before that answer, also while the debugger still works, goes to the debugger too. Your pick counts for the ways
+   you saw: when the file changes afterwards, the job asks again.
 
    The band offers the same: `Fix 1`…, `No fix`, `Rework`.
 3. **Fix.** From here it is a job like any other, never XL. The first AC is your own case. The developer starts from the failing
    test, the code reviewer checks that the change removes the proven cause and does not only hide it, and the lead repeats the
    reproduction before the gate.
 
-`factory go` refuses a bug job without a usable diagnosis or without your answer where one is needed (exit 3). What the
+`factory go` and `factory gate` refuse a bug job without a usable diagnosis or without your answer where one is needed (exit 3). What the
 debugger should know about a project (logs, data, how to start the app beside yours, which accounts it may use) is in
 `factory/local/factory-debugger.md`; `/factory setup` and the first bug job write it. In a [night run](#night-run) a bug job never
 fills a free slot, and only a proven cause can be answered without you.

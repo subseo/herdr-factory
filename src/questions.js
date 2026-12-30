@@ -170,7 +170,8 @@ async function jobQuestion(ctx, repo, board, job, now, start) {
   if (why === DIAGNOSIS_CHECK) {
     const file = join(dir, "diagnosis.md"), d = await readDiagnosis(repo, id);
     // First, before the human's own words: the band cuts a long text.
-    const found = d ? [...(d.verdict ? [`${d.verdict}: ${cut(oneLine(d.cause), 160)}`] : []), ...wayLines(d)] : [];
+    const found = d ? [...(d.verdict ? [`${d.verdict}: ${cut(oneLine(d.cause), 160)}`] : []), ...wayLines(d),
+      ...(d.problems.length ? [`not complete: ${cut(oneLine(d.problems.join("; ")), 300)}`] : [])] : [];
     // What approve would refuse is no option.
     const ways = d && !d.problems.length ? d.ways.map((_, i) => plain(`Fix ${i + 1}`)) : [];
     return make("diagnosis", "Diagnosis check", [...ways, plain("No fix"), withNote("Rework")], [...await fileLinks([file]), leadLink], [file],

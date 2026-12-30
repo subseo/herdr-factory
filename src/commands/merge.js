@@ -17,6 +17,7 @@ import { NOT_A_FOLDER, designDir, irregularDesignDir } from "../design.js";
 import { keepChosen } from "../design-chosen.js";
 import { FactoryError } from "../errors.js";
 import { NOT_A_PLAIN_FILE, cut, exists, isObject, oneLine, readCommittedText, readPlainBytes, readPlainText, readText, writeTextAtomic } from "../files.js";
+import { DIAGNOSIS_CHECK, NO_FIX } from "../diagnosis.js";
 import { conflictFiles, currentBranch, git, headSha, irregularJobDir, jobFolderIds, jobPaths, mainSha, repoRoot, worktreeBase } from "../repo.js";
 import { jobNames } from "../names.js";
 import { advanceMergeQueue } from "../merge-queue.js";
@@ -359,6 +360,9 @@ register("merge", {
     const inMain = (await ctx.run("git", ["merge-base", "--is-ancestor", tip, main], { cwd: repo })).code === 0;
     const addsNothing = inMain || (await git(ctx, ["rev-parse", `${tip}^{tree}`], repo)).trim()
       === (await git(ctx, ["rev-parse", `${main}^{tree}`], repo)).trim();
+    // The gate saw an empty branch, so nobody has reviewed what came after it. No rebase helps: the human is asked again.
+    if (job.fixPick === NO_FIX && !inMain) throw new FactoryError(`${id}: the human wants no fix, but ${job.branch} has commits of its own – factory hold ${id} ${DIAGNOSIS_CHECK}, `
+      + "then ask the human again", 3, { noFix: true, head: tip });
     const refuse = async (/** @type {string} */ why, /** @type {Record<string, unknown>} */ data) => {
       const warning = await sendRebase(ctx, repo, job, config.mainBranch);
       return new FactoryError(`${why} (${warning ? `warning: ${warning}` : `rebase sent to ${jobNames(job).lead}`})`, 3,
@@ -503,7 +507,7 @@ register("merge", {
           }
         }
         // Only what the history commit holds reaches the backlog and the lessons.
-        const sorted = sortFollowUps(items(await readText(join(history, "follow-ups.md"))), { id, built: items(await readText(join(history, "built.md"))),
+        const sorted = sortFollowUps(job.fixPick === NO_FIX ? [] : items(await readText(join(history, "follow-ups.md"))), { id, built: items(await readText(join(history, "built.md"))),
           later: parseLater(laterBefore ?? ""), tracked: await trackedFiles(ctx, repo), backlog: backlogBefore ?? "" });
         // The backlog is REPO's: a line only the branch has was never triaged, and the autopilot would start it.
         if (backlogBefore !== null && await readText(backlogPath) !== backlogBefore) {

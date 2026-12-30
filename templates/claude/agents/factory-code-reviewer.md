@@ -43,7 +43,7 @@ Your lane, in every round (a lane the lead names adds to it, never replaces it):
 **A bug job** (`JOB/diagnosis.md` is there): read it and answer three questions in your file. Does the
 experiment under `## Cause` prove the cause, or does the code only look wrong? Does the diff change that
 cause, or hide what it does (a retry, a wait, a catch, a default)? Is each place under `## Same fault`
-fixed or a follow-up? A "no" is a CHANGES item.
+fixed or a follow-up? A "no" is a CHANGES item, and so is a secret or personal data in the file: it goes into git.
 
 **Size S** (`size` in `JOB/status/lead.json`): you are the only reviewer besides security.
 Also check briefly what the others would: idiomatic use of the frameworks and the right place

@@ -27,7 +27,7 @@ import { checkChanges, formatChange, specCheckChanges } from "../check-changes.j
 import { loadConfig } from "../config.js";
 import { NOT_A_FOLDER, designDir, irregularDesignDir } from "../design.js";
 import { DESIGN_CHECK, assertPickable, designValue, noPickError, writePick } from "../design-pick.js";
-import { DIAGNOSIS_CHECK, NO_FIX, fixValue, readDiagnosis, soundDiagnosis, wayLines } from "../diagnosis.js";
+import { DIAGNOSIS_CHECK, NO_FIX, assertDiagnosed, fixValue, readDiagnosis, soundDiagnosis, wayLines, waysSeen } from "../diagnosis.js";
 import { FactoryError } from "../errors.js";
 import { cut, exists, oneLine, readPlainText } from "../files.js";
 import { FINDINGS_CHECK, fixIds, invalidDecisions, parseDecisionArgs, readFindings, setDecisions, setSummary, withApproved }
@@ -166,9 +166,11 @@ async function pickedWay(repo, job, fix, night) {
     if (night) throw new FactoryError(`${id}: at night a bug is never left without a fix: ${parkHint(id)}`, 3);
     return fix;
   }
-  const d = await soundDiagnosis(repo, id, `then factory approve ${id} again`);
+  const d = await soundDiagnosis(repo, id, `factory rework ${id} <note-file> has the factory-debugger complete it`);
   if (night && (d.verdict !== "PROVEN" || job.diagnose === "only"))
     throw new FactoryError(`${id}: ${job.diagnose === "only" ? "the human asked only for the analysis" : `the verdict is ${d.verdict}`}, that is not decided at night: ${parkHint(id)}`, 3);
+  if (job.fixSeen !== undefined && job.fixSeen !== waysSeen(d))
+    throw new FactoryError(`${id}: the ways in JOB/diagnosis.md changed since the human saw them – factory hold ${id} ${DIAGNOSIS_CHECK} again, then ask again`, 3);
   const way = fix ?? (d.ways.length === 1 ? "1" : null);
   if (way !== null && Number(way) <= d.ways.length) return way;
   const answers = `factory approve ${id} --fix <${[...d.ways.map((_, i) => i + 1), NO_FIX].join("|")}>, or factory rework ${id} <note-file> to look again`;
@@ -177,15 +179,15 @@ async function pickedWay(repo, job, fix, night) {
 }
 
 /**
- * approve (with the way) or rework (with the note) in the diagnosis check: the lead goes on to the spec, ends the job without a fix, or
- * runs the debugger again. Every refusal comes before anything changes.
- * @param {Ctx} ctx @param {string} repo @param {Job} held @param {{fix: string|null, file: string|null}} answer file: rework's note as the lead knows it @param {Record<string, unknown>} values
+ * approve in the diagnosis check: the lead goes on to the spec with the way, or ends the job without a fix. Every refusal comes before
+ * anything changes.
+ * @param {Ctx} ctx @param {string} repo @param {Job} held @param {string|null} fix @param {Record<string, unknown>} values
  * @returns {Promise<import("../cli.js").CommandResult>}
  */
-async function answerDiagnosis(ctx, repo, held, { fix, file }, values) {
+async function answerDiagnosis(ctx, repo, held, fix, values) {
   const { id } = held;
   assertDiagnosisCheck(held);
-  const way = file ? null : await pickedWay(repo, held, fix, nightReason(values) !== null);
+  const way = await pickedWay(repo, held, fix, nightReason(values) !== null);
   await updateBoard(repo, (b) => {
     const job = findJob(b, id);
     assertDiagnosisCheck(job);
@@ -193,18 +195,62 @@ async function answerDiagnosis(ctx, repo, held, { fix, file }, values) {
     delete job.parked;
     job.stage = "spec";
     job.waitingFor = null;
-    if (way) job.fixPick = way;
-    else delete job.fixPick;
+    job.fixPick = way;
+    // It counts for an empty branch or for an older pick.
+    delete job.gatePassed;
   });
   /** @type {string[]} */
   const warnings = [];
   await endPause(ctx, repo, id);
   await clearReport(ctx, repo, id, warnings);
-  const message = file ? `diagnose again – details in ${file}` : way === NO_FIX ? "go – no fix" : `go – fix ${way} of JOB/diagnosis.md`;
+  const message = way === NO_FIX ? "go – no fix" : `go – fix ${way} of JOB/diagnosis.md`;
   const w = await tellLead(ctx, repo, id, message);
   if (w) warnings.push(w);
   const out = warned(warnings);
-  return { data: { go: !!way && way !== NO_FIX, ...(way ? { fix: way } : { file }), merging: null, ...out.data }, text: [`${id}: sent ${message}`, ...out.lines].join("\n") };
+  return { data: { go: way !== NO_FIX, fix: way, merging: null, ...out.data }, text: [`${id}: sent ${message}`, ...out.lines].join("\n") };
+}
+
+/** A note to this job is one for the debugger: it waits in the diagnosis check, or may not build yet. Parked, it goes back to where it was. @param {string} repo @param {Job} job */
+async function isUndiagnosed(repo, job) {
+  if (!job.diagnose || !isActive(job.stage) || job.waitingFor === PARKED) return false;
+  if (job.waitingFor === DIAGNOSIS_CHECK) return true;
+  try { await assertDiagnosed(repo, job); }
+  catch (e) { if (e instanceof FactoryError) return true; throw e; }
+  return false;
+}
+
+/**
+ * rework of a bug job that may not build yet, whatever stage it is in: the debugger looks again with the human's note, and an earlier
+ * answer is gone. Back to `review` like another job, it would build what nobody has diagnosed.
+ * @param {Ctx} ctx @param {string} repo @param {Job} held @param {string} file the note as the lead knows it @param {Record<string, unknown>} values
+ * @returns {Promise<import("../cli.js").CommandResult>}
+ */
+async function diagnoseAgain(ctx, repo, held, file, values) {
+  const { id } = held;
+  if (nightReason(values) !== null) throw new FactoryError(`${id} has no answered diagnosis, that is not decided at night: ${parkHint(id)}`, 3);
+  let wasMerging = false;
+  await updateBoard(repo, (b) => {
+    const job = findJob(b, id);
+    assertStillWaiting(job, values);
+    if (job.stage !== held.stage || job.waitingFor !== held.waitingFor) throw new FactoryError(`${id} changed meanwhile (now: ${job.waitingFor ?? job.stage}): look again`, 3);
+    answerAs(b, job, values, ctx);
+    wasMerging = job.stage === "merging";
+    b.mergeQueue = b.mergeQueue.filter((q) => q !== id);
+    job.stage = "spec";
+    job.waitingFor = null;
+    for (const k of /** @type {const} */ (["parked", "fixPick", "fixSeen", "gatePassed", "escalatedCheckChanges", "specCheckChanges"])) delete job[k];
+  });
+  /** @type {string[]} */
+  const warnings = [];
+  await endPause(ctx, repo, id);
+  await clearReport(ctx, repo, id, warnings);
+  const message = `diagnose again – details in ${file}`;
+  const w = await tellLead(ctx, repo, id, message);
+  if (w) warnings.push(w);
+  const merging = wasMerging ? await advanceMergeQueue(ctx, repo, warnings) : null;
+  const out = warned(warnings);
+  return { data: { go: false, file, merging, ...out.data },
+    text: [`${id}: sent ${message}`, ...(merging ? [`${merging}: merging – rebase sent to its lead`] : []), ...out.lines].join("\n") };
 }
 
 /**
@@ -268,7 +314,7 @@ register("approve", {
     // Before the branch is picked from held: a job that moved on would take another branch.
     assertStillWaiting(held, values);
     if (design !== null || held.waitingFor === DESIGN_CHECK) return answerDesignCheck(ctx, repo, held, design, values, null);
-    if (fix !== null || held.waitingFor === DIAGNOSIS_CHECK) return answerDiagnosis(ctx, repo, held, { fix, file: null }, values);
+    if (fix !== null || held.waitingFor === DIAGNOSIS_CHECK) return answerDiagnosis(ctx, repo, held, fix, values);
     if (reason !== null && held.waitingFor && ![SPEC_CHECK, MANUAL_CHECK].includes(held.waitingFor))
       throw new FactoryError(`${id}: ${held.waitingFor} is not approved at night: ${parkHint(id)}`, 3);
     if (reason !== null && held.waitingFor === SPEC_CHECK) await assertReviewed(repo, id);
@@ -414,9 +460,11 @@ register("hold", {
     // The diagnosis check of a bug job: its result for the human. A hold never stops on a file that is not right.
     /** @type {string[]} */
     let found = [];
+    let seen = "";
     if (reason === DIAGNOSIS_CHECK) {
       if (!findJob(await readBoard(repo), id).diagnose) throw new FactoryError(`${id} is no bug job, it has no diagnosis: nothing changed`, 3);
       const d = await readDiagnosis(repo, id);
+      seen = waysSeen(d);
       if (!d) warnings.push("JOB/diagnosis.md is missing or not a plain file");
       else {
         found = [`diagnosis: ${d.verdict ?? "no verdict"}`, ...(d.cause ? [`cause: ${cut(oneLine(d.cause), 600)}`] : []), ...wayLines(d)];
@@ -439,7 +487,11 @@ register("hold", {
       else delete job.escalatedCheckChanges;
       if (specChecks) job.specCheckChanges = specChecks.map((e) => e.key);
       else delete job.specCheckChanges;
-      if (reason === DIAGNOSIS_CHECK) delete job.fixPick;
+      if (reason === DIAGNOSIS_CHECK) {
+        delete job.fixPick;
+        delete job.gatePassed;
+        job.fixSeen = seen;
+      }
       if (reason === DESIGN_CHECK) {
         job.design = true;
         delete job.designPick;
@@ -542,7 +594,7 @@ register("rework", {
     if (sets.length && (!held.review?.length || design !== null || held.waitingFor === DESIGN_CHECK))
       throw new FactoryError("F<n>=<decision> only works for a review job", 2);
     if (design !== null || held.waitingFor === DESIGN_CHECK) return answerDesignCheck(ctx, repo, held, design, values, { note, file });
-    if (held.waitingFor === DIAGNOSIS_CHECK) return answerDiagnosis(ctx, repo, held, { fix: null, file }, values);
+    if (await isUndiagnosed(repo, held)) return diagnoseAgain(ctx, repo, held, file, values);
     if (sets.length && !isActive(held.stage))
       throw new FactoryError(`${id} is ${held.stage}: nothing to rework`, 3);
     const findingsFile = join(repo, "factory/jobs", id, "findings.md");

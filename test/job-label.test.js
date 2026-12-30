@@ -94,6 +94,9 @@ test("factory status shows type and size, also with --for; nothing for an unknow
   patchJob(s, (j) => { delete j.type; delete j.size; j.stage = "needs-human"; j.waitingFor = "spec check"; });
   writeFileSync(join(s.jobDir, "status/lead.json"), JSON.stringify({ type: "refactor", size: "M", updated: "2026-12-10T12:00:00Z" }));
   assert.match(await text("--for", "approve"), /^001-export {2}\[refactor M\] {2}needs-human/m);
+  // The lead writes this file: a word that is none never reaches the terminal.
+  writeFileSync(join(s.jobDir, "status/lead.json"), JSON.stringify({ type: "x\u001b[2J", size: "S]\n002-x  done", updated: "2026-12-10T12:00:00Z" }));
+  assert.match(await text("--for", "approve"), /^001-export {2}needs-human/m);
 });
 
 test("a started review job has its type at once, on the board and in the names, the pane's too", async () => {

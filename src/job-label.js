@@ -39,6 +39,17 @@ export function leadTitle(job) {
   return `${word ? `${word[0].toUpperCase()}${word.slice(1)} ` : ""}Job ${jobNames(job).lead.replace(/^lead-/, "")}`;
 }
 
+/**
+ * Names the space and the lead's tab and pane by what the job is now, those it gets an id for.
+ * @param {Ctx} ctx @param {Job} job @param {{space?: string, tab?: string, pane?: string}} at @returns {Promise<string[]>} warnings
+ */
+export async function nameWindows(ctx, job, { space, tab, pane }) {
+  const name = leadTitle(job);
+  const warnings = [space ? await herdrRename(ctx, "space.rename", { id: space, name: spaceName(job) }) : null, tab ? await herdrRename(ctx, "tab.rename", { id: tab, name }) : null,
+    pane ? await herdrRename(ctx, "pane.rename", { pane, name }) : null];
+  return warnings.filter((w) => w !== null);
+}
+
 /** @param {unknown} v @returns {any[]} */
 const list = (v) => Array.isArray(v) ? v.filter((x) => x && typeof x === "object") : [];
 
@@ -50,14 +61,8 @@ const list = (v) => Array.isArray(v) ? v.filter((x) => x && typeof x === "object
 export async function showType(ctx, job) {
   const space = list(await herdrSpaces(ctx)).find((s) => typeof s.id === "string" && s.id === job.space);
   if (!space) return [];
-  const lead = jobNames(job).lead, name = leadTitle(job);
-  const warnings = [await herdrRename(ctx, "space.rename", { id: space.id, name: spaceName(job) })];
-  for (const tab of list(space.tabs)) {
-    const t = list(tab.terminals).find((x) => x.name === lead);
-    if (!t) continue;
-    if (typeof tab.id === "string") warnings.push(await herdrRename(ctx, "tab.rename", { id: tab.id, name }));
-    if (typeof t.pane === "string") warnings.push(await herdrRename(ctx, "pane.rename", { pane: t.pane, name }));
-    break;
-  }
-  return warnings.filter((w) => w !== null);
+  const lead = jobNames(job).lead;
+  const tab = list(space.tabs).find((x) => list(x.terminals).some((t) => t.name === lead));
+  const pane = list(tab?.terminals).find((t) => t.name === lead)?.pane;
+  return nameWindows(ctx, job, { space: space.id, ...(typeof tab?.id === "string" ? { tab: tab.id } : {}), ...(typeof pane === "string" ? { pane } : {}) });
 }

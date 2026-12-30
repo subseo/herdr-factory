@@ -16,7 +16,7 @@ its `factory-debugger` reproduces the bug and proves the cause before anyone pla
 | something works wrong, the cause is not known | bug job (below) |
 | "only find out why", "only analyse" | bug job with `--diagnose-only`: it always stops after the diagnosis |
 | the whole change (a typo, a wrong text or colour) | a normal job, as `/factory <feature>` |
-| a job that is not merged yet does something wrong | `/factory rework <id> <note>` |
+| a job that is not merged yet does something wrong, or news for a running bug job | `/factory rework <id> <note>`: before its diagnosis is answered the note goes to the debugger |
 | a bug of another project or of herdr-factory | no job: tell them where it belongs, change nothing there |
 
 A `[bug]` line of the triage has its proof: a normal job, never `(diagnose)`.
@@ -42,7 +42,7 @@ printed, `## Damage` of `JOB/diagnosis.md` and its path; say which way you would
 |---|---|
 | a fix | `factory approve <id> --fix <n>` (one way: without `--fix`) |
 | no fix now | `factory approve <id> --fix none`: the job ends without code. Offer a backlog line that names `factory/history/<id>/diagnosis.md` |
-| another look | their words into `JOB/rework-<n>.md`, `factory rework <id> <file>`: the debugger looks again |
+| another look, or `hold` warned that the file is not complete | their words into `JOB/rework-<n>.md` (or what is missing), `factory rework <id> <file>`: the debugger looks again |
 
 ## After the merge
 

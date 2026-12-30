@@ -1,8 +1,8 @@
 // Starts a job's lead in its terminal: a new one, or after a restart the same session once more. Herdr brings a session back without the
 // models of its subagents (its report holds 2 KB, they are about 33 KB), so the reviewers would run on the models of their files.
 import { agentCommand, namesSubagents } from "./harness.js";
-import { endTerminal, hcList, hcRun, herdrRename, herdrSpaces, isBusy, isShell, newId, ownTerminal, whereIs } from "./herdr.js";
-import { leadTitle, spaceName } from "./job-label.js";
+import { endTerminal, hcList, hcRun, herdrSpaces, isBusy, isShell, newId, ownTerminal, whereIs } from "./herdr.js";
+import { nameWindows } from "./job-label.js";
 import { sourceLines } from "./job-meta.js";
 import { jobNames } from "./names.js";
 import { CODEX_BLOCK_ROLES, codexRole, startedPreset } from "./presets.js";
@@ -37,11 +37,8 @@ export async function openLead(ctx, repo, board, job, { lead, preset, resumed, t
   await endTerminal(ctx, lead, await jobDirs(ctx, repo, wtBase, job.id), replace);
   const at = space ?? newId("sp"), tab = newId("tb");
   const { address } = await hcRun(ctx, { name: lead, cwd: p.worktree, space: at, tab, outliveParent: true, keep: true, argv });
-  const name = leadTitle({ ...job, lead });
-  const renamed = [await herdrRename(ctx, "space.rename", { id: at, name: spaceName(job) }), await herdrRename(ctx, "tab.rename", { id: tab, name })];
-  const place = whereIs((await herdrSpaces(ctx)) ?? [], address);
-  if (place) renamed.push(await herdrRename(ctx, "pane.rename", { pane: place.pane, name }));
-  const warnings = renamed.filter((w) => w !== null);
+  const pane = whereIs((await herdrSpaces(ctx)) ?? [], address)?.pane;
+  const warnings = await nameWindows(ctx, { ...job, lead }, { space: at, tab, pane });
   return { address, space: at, warnings };
 }
 

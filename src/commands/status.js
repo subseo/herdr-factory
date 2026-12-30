@@ -18,6 +18,7 @@ import { capProgress } from "../capabilities.js";
 import { autoText, untriaged } from "./next.js";
 import { idleOf } from "../idle.js";
 import { typeOf, typeTag } from "../job-label.js";
+import { SIZE_ORDER } from "../job-meta.js";
 import { jobState } from "../job-state.js";
 import { newJobPreset } from "../presets.js";
 import { undeliveredQuestions, undeliveredText } from "../questions.js";
@@ -59,7 +60,7 @@ async function latestRound(dir) {
 /** A field of an agent's status file that should be an object; anything else is empty. @param {unknown} v */
 const record = (v) => (v && typeof v === "object" && !Array.isArray(v) ? /** @type {Record<string, unknown>} */ (v) : {});
 /** What the job is and how big, null for what nobody has said yet. The board first, as jobMeta. @param {Job} job @param {Record<string, unknown>} lead its lead.json */
-const kindOf = (job, lead) => ({ type: typeOf(job, lead), size: job.size ?? (typeof lead.size === "string" ? lead.size : null) });
+const kindOf = (job, lead) => ({ type: typeOf(job, lead), size: job.size ?? SIZE_ORDER.find((s) => s === lead.size) ?? null });
 /** `[bug S]  `, empty without either. @param {{type: string|null, size: string|null}} j */
 const kindText = (j) => { const tag = typeTag(j.type, j.size); return tag && `${tag}  `; };
 /** A pendingReport the CLI wrote (an object), else null. @param {unknown} v */

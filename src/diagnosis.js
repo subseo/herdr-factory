@@ -1,6 +1,7 @@
 // JOB/diagnosis.md of a bug job (board field `diagnose`): what the factory-debugger found, before anyone plans a fix. The job goes on by
 // itself only with a proven cause and one way to fix it; everything else is the human's to answer in the diagnosis check (factory hold …
 // diagnosis check, then approve --fix). Whether "PROVEN" is true, the code reviewer looks at: this only keeps a step from being forgotten.
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { FactoryError } from "./errors.js";
 import { cut, oneLine, readPlainText } from "./files.js";
@@ -20,6 +21,8 @@ export const DIAGNOSIS_CHECK = "diagnosis check";
 /** The human wants no fix: the job ends without code. */
 export const NO_FIX = "none";
 
+const FENCE = /^\s*```/;
+
 /** The lines of each `## ` section, by its heading in lower case. @param {string[]} lines */
 function sections(lines) {
   /** @type {Map<string, string[]>} */
@@ -29,24 +32,27 @@ function sections(lines) {
   // A log in a code block may hold a line that looks like a heading.
   let code = false;
   for (const line of lines) {
-    if (/^\s*```/.test(line)) code = !code;
-    const heading = code ? undefined : /^##\s+(.*?)\s*$/.exec(line)?.[1].toLowerCase();
+    if (FENCE.test(line)) code = !code;
+    const heading = code ? undefined : /^##\s+(\S.*)$/.exec(line.trimEnd())?.[1].toLowerCase();
     if (heading !== undefined) { if (!out.has(heading)) out.set(heading, open = []); else open = null; }
     else open?.push(line);
   }
   return out;
 }
 
-const isNone = (/** @type {string} */ text) => /^(?:-\s*)?none\b\.?$/i.test(text);
+/** "None.", also with a reason behind it; "None of these is safe" is not. @param {string} text */
+const isNone = (text) => /^(?:-\s*)?none(?:$|[.,:;]|\s+[–—(-])/i.test(text);
 
-/** Numbered items at the start of a line; an indented line, or one right below, belongs to the item. @param {string[]} lines */
+/** Numbered items, as far left as the first one; what is indented more, stands in a code block or right below belongs to the item. @param {string[]} lines */
 function numbered(lines) {
   /** @type {{n: number, text: string}[]} */
   const items = [];
-  let open = false;
+  let open = false, code = false, left = 3;
   for (const line of lines) {
-    const m = /^ {0,3}(\d+)[.)]\s+(.*\S)\s*$/.exec(line);
-    if (m) { items.push({ n: Number(m[1]), text: m[2] }); open = true; }
+    if (FENCE.test(line)) { code = !code; continue; }
+    if (code) continue;
+    const m = /^( {0,3})(\d+)[.)]\s+(\S.*)$/.exec(line.trimEnd());
+    if (m && m[1].length <= left) { left = items.length ? left : m[1].length; items.push({ n: Number(m[2]), text: m[3] }); open = true; }
     else if (!line.trim()) open = false;
     else if (open) items[items.length - 1].text += ` ${line.trim()}`;
   }
@@ -55,10 +61,11 @@ function numbered(lines) {
 
 /** @param {string} text @returns {Diagnosis} */
 export function parseDiagnosis(text) {
-  const lines = text.split(/\r?\n/), at = sections(lines);
+  // Every kind of line break: a progress bar's \r in pasted output would else leave one very long line.
+  const lines = text.split(/\r\n?|[\n\u2028\u2029]/), at = sections(lines);
   // Above the first section only: the report below quotes the human.
   const top = lines.slice(0, lines.findIndex((l) => /^##\s/.test(l)) >>> 0);
-  const said = top.map((l) => /^\s*VERDICT:\s*(.*?)\s*$/i.exec(l.replace(/[*`_]/g, ""))?.[1]).find((v) => v !== undefined);
+  const said = top.map((l) => /^VERDICT:(.*)$/i.exec(l.replace(/[*`_]/g, "").trim())?.[1].trim()).find((v) => v !== undefined);
   // The whole line: the format's own "PROVEN | NOT PROVEN | NO BUG" is no verdict.
   const word = /^(NOT PROVEN|PROVEN|NO BUG)(?:\.|\s*[–—:,(-][^|]*)?$/i.exec(said ?? "")?.[1].toUpperCase();
   const verdict = /** @type {Diagnosis["verdict"]} */ (word ?? null);
@@ -86,6 +93,9 @@ export const stopReason = (job, d) => job.diagnose === "only" ? "the human asked
 /** The ways as the human sees them, one line each. @param {Diagnosis} d */
 export const wayLines = (d) => d.ways.map((w, i) => `fix ${i + 1}: ${cut(oneLine(w), 300)}`);
 
+/** What the human saw of the ways when the diagnosis check began (board field fixSeen): a pick is only a number, so it counts for exactly these. @param {Diagnosis|null} d */
+export const waysSeen = (d) => createHash("sha256").update(JSON.stringify(d?.ways ?? [])).digest("hex");
+
 /** What `approve --fix` got: a way's number, NO_FIX, or null without the flag. @param {unknown} value @returns {string|null} */
 export function fixValue(value) {
   if (value === undefined) return null;
@@ -94,21 +104,21 @@ export function fixValue(value) {
   throw new FactoryError(`--fix takes the number of a way in diagnosis.md, or ${NO_FIX}`, 2);
 }
 
-/** The diagnosis when it can be relied on, else exit 3 with what is wrong. @param {string} repo @param {string} id @param {string} then what to do after it @returns {Promise<Diagnosis>} */
+/** The diagnosis when it can be relied on, else exit 3 with what is wrong. @param {string} repo @param {string} id @param {string} then who completes it, and what comes after @returns {Promise<Diagnosis>} */
 export async function soundDiagnosis(repo, id, then) {
   const d = await readDiagnosis(repo, id);
-  if (!d) throw new FactoryError(`${id} is a bug job without a readable JOB/diagnosis.md: the lead runs the factory-debugger, ${then}`, 3);
-  if (d.problems.length) throw new FactoryError(`JOB/diagnosis.md of ${id}: ${d.problems.join("; ")} – the factory-debugger completes it, ${then}`, 3, { problems: d.problems });
+  if (!d) throw new FactoryError(`${id} is a bug job without a readable JOB/diagnosis.md: ${then}`, 3);
+  if (d.problems.length) throw new FactoryError(`JOB/diagnosis.md of ${id}: ${d.problems.join("; ")} – ${then}`, 3, { problems: d.problems });
   return d;
 }
 
 /** Before a bug job builds. Other jobs are not checked. @param {string} repo @param {Job} job */
 export async function assertDiagnosed(repo, job) {
   if (!job.diagnose) return;
-  if (job.fixPick === NO_FIX) throw new FactoryError(`${job.id}: the human wants no fix, nothing is built – factory gate ${job.id}, then report`, 3);
-  const d = await soundDiagnosis(repo, job.id, "then factory go again");
+  if (job.fixPick === NO_FIX) throw new FactoryError(`${job.id}: the human wants no fix, nothing is built – factory gate ${job.id}, then report. A fix after all is a new diagnosis check`, 3);
+  const d = await soundDiagnosis(repo, job.id, "the lead runs the factory-debugger, then goes on");
   if (job.fixPick) {
-    if (Number(job.fixPick) > d.ways.length) throw new FactoryError(`the human picked fix ${job.fixPick}, JOB/diagnosis.md of ${job.id} has ${d.ways.length} – report "${job.id} diagnosis ready – details in JOB/diagnosis.md" again`, 3);
+    if (job.fixSeen !== waysSeen(d)) throw new FactoryError(`the ways in JOB/diagnosis.md of ${job.id} changed since the human picked fix ${job.fixPick} – report "${job.id} diagnosis ready – details in JOB/diagnosis.md" again`, 3);
     return;
   }
   const why = stopReason(job, d);

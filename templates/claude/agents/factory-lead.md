@@ -337,7 +337,7 @@ writes the acceptance tests from the spec, blind, while the developers build. On
 
 A job with a `Diagnosis:` line finds the cause before anything else (step 2 comes after it):
 - `stage=diagnose` (the type is set). Run the `factory-debugger` subagent with REPO, JOB, the job worktree
-  and a `Night:` line if you have one. Never look for the cause yourself. It writes `JOB/diagnosis.md`;
+  and, when you have a `Night:` line or got a `night run:` message, that it is night. Never look for the cause yourself. It writes `JOB/diagnosis.md`;
   `git status` in the job worktree is clean afterwards.
 - `PROVEN`, exactly one way under `## Fix` and the line says `first` → step 2 at once, no report. Else
   `factory report <job-id> "<job-id> diagnosis ready – details in JOB/diagnosis.md"` and end your turn: the
@@ -350,11 +350,12 @@ A job with a `Diagnosis:` line finds the cause before anything else (step 2 come
 - Steps 2 and 3: size the way that is built (never XL). Pass `JOB/diagnosis.md` and the way on with the
   request. AC1 is the reproduced bug, the human's own case; seen only in the running app or with a real
   service: `[live]`; only they can repeat it: `[manual]`. Each place under `## Same fault` is an AC, or a
-  `[bug]` line in `JOB/follow-ups.md` that says why not now.
+  line in `JOB/follow-ups.md` that says why not now: `[bug] … (proof: …)` when something showed it, else `[later]`.
 - Before step 7 run the reproduction of `## Reproduced` once more on the job's code (a real service only as
   the diagnosis did, never at night) and write the result into `integration.md`. Still wrong: that is no
   polish, the cause is not fixed.
-- Resume before the build: no `diagnosis.md`, or an unhandled `rework-<n>.md` → the debugger. `waitingFor: diagnosis check` on
+- Resume before `spec.md` exists: no `diagnosis.md`, `status/factory-debugger.json` not at `done` (it was cut off), or an
+  unhandled `rework-<n>.md` → the debugger. `waitingFor: diagnosis check` on
   the board → end your turn. `fixPick` there: the human's answer (`none`: no fix), go on as after its `go`.
 
 ## Review job

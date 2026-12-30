@@ -57,7 +57,7 @@ test("AC4 factory go: a proven cause with one way goes on, everything else waits
   const s = await bugJob({ diagnosis: null });
   const again = (/** @type {string} */ text) => writeFiles(s.jobDir, { "diagnosis.md": text });
   await s.refused(/without a readable JOB\/diagnosis\.md: the lead runs the factory-debugger/, 3, "go", s.id, "--self");
-  for (const [text, why] of /** @type {[string, RegExp][]} */ ([["VERDICT: PROVEN\n", /## Reproduced is missing.*the factory-debugger completes it/], [doc("NOT PROVEN"), /the verdict is NOT PROVEN.*report "001-table diagnosis ready/],
+  for (const [text, why] of /** @type {[string, RegExp][]} */ ([["VERDICT: PROVEN\n", /## Reproduced is missing.*the lead runs the factory-debugger/], [doc("NOT PROVEN"), /the verdict is NOT PROVEN.*report "001-table diagnosis ready/],
     [doc("NO BUG", "None."), /NO BUG/], [doc("PROVEN", TWO), /names 2 ways/], [doc("PROVEN", "None."), /no way to fix it/]])) {
     again(text);
     await s.refused(why, 3, "go", s.id, "--self");
@@ -105,7 +105,13 @@ test("AC5 the diagnosis check: hold shows the result, approve takes the only way
   assert.deepEqual([r.json.fix, two.job().fixPick, told(r.c)], ["2", "2", ["go – fix 2 of JOB/diagnosis.md"]]);
   // The picked way is gone: nobody builds a number.
   writeFiles(two.jobDir, { "diagnosis.md": doc() });
-  await two.refused(/picked fix 2.*has 1/, 3, "go", two.id, "--self");
+  await two.refused(/changed since the human picked fix 2/, 3, "go", two.id, "--self");
+  // The same number of ways in another order: the human saw something else.
+  writeFiles(two.jobDir, { "diagnosis.md": doc("PROVEN", "1. A new reader, L\n2. Move the edge, S") });
+  await two.refused(/changed since the human picked fix 2/, 3, "go", two.id, "--self");
+  await run(two, "hold", two.id, "diagnosis", "check");
+  writeFiles(two.jobDir, { "diagnosis.md": doc("PROVEN", TWO) });
+  await two.refused(/changed since the human saw them – factory hold 001-table diagnosis check again/, 3, "approve", two.id, "--fix", "2");
 });
 
 test("AC5 rework: the debugger looks again, and the next check asks anew", async () => {
@@ -115,6 +121,80 @@ test("AC5 rework: the debugger looks again, and the next check asks anew", async
   assert.equal(r.code, 0, r.err);
   assert.deepEqual([s.job().stage, s.job().waitingFor, s.job().fixPick, told(r.c)], ["spec", null, undefined, ["diagnose again – details in JOB/rework-1.md"]]);
   await s.refused(/names 2 ways/, 3, "go", s.id, "--self");
+});
+
+test("AC4/AC5 a rework before the diagnosis is answered goes to the debugger, whatever the job waits for, and lets nothing build", async () => {
+  const again = async (/** @type {Awaited<ReturnType<typeof bugJob>>} */ s) => {
+    writeFiles(s.jobDir, { "rework-1.md": "it also happens on Mondays\n" });
+    const r = await run(s, "rework", s.id, join(s.jobDir, "rework-1.md"));
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual([s.job().stage, s.job().waitingFor, s.job().fixPick, s.job().gatePassed, told(r.c)], ["spec", null, undefined, undefined, ["diagnose again – details in JOB/rework-1.md"]]);
+  };
+  const early = await bugJob({ diagnosis: null });
+  await again(early);
+  await early.refused(/without a readable/, 3, "go", early.id, "--self");
+  const only = await bugJob({ diagnosis: doc("NOT PROVEN"), only: true });
+  await run(only, "hold", only.id, "which", "account?");
+  await again(only);
+  await only.refused(/only for the analysis/, 3, "go", only.id, "--self");
+  // Whatever stage it got to: no gate without the answer.
+  only.setBoard((b) => { b.jobs[0].stage = "review"; });
+  await only.refused(/only for the analysis/, 3, "go", only.id, "--self");
+  await only.refused(/only for the analysis/, 3, "gate", only.id);
+  // The human changes their mind after "no fix", even in the merge queue.
+  const none = await bugJob({ diagnosis: doc("PROVEN", TWO), held: true });
+  for (const args of [["approve", none.id, "--fix", "none"], ["gate", none.id], ["approve", none.id]]) assert.equal((await run(none, ...args)).code, 0, args.join(" "));
+  assert.equal(none.job().stage, "merging");
+  await again(none);
+  assert.deepEqual(none.board().mergeQueue, []);
+  // Diagnosed and built: a rework like any other.
+  const built = await bugJob();
+  assert.equal((await run(built, "go", built.id, "--self")).code, 0);
+  built.setBoard((b) => { b.jobs[0].stage = "review"; });
+  writeFiles(built.jobDir, { "rework-1.md": "x\n" });
+  assert.deepEqual(told((await run(built, "rework", built.id, join(built.jobDir, "rework-1.md"))).c), ["rework – details in JOB/rework-1.md"]);
+  assert.equal((await run(built, "go", built.id, "--self")).code, 0);
+});
+
+test("AC6 a gate that passed for no fix is worth nothing for a fix, and nothing gets into main after it", async () => {
+  const s = await bugJob({ held: true });
+  await run(s, "approve", s.id, "--fix", "none");
+  assert.equal((await run(s, "gate", s.id)).code, 0);
+  await run(s, "hold", s.id, "diagnosis", "check");
+  assert.equal(s.job().gatePassed, undefined);
+  assert.equal((await run(s, "approve", s.id, "--fix", "1")).code, 0);
+  await s.refused(/gate/, 3, "approve", s.id);
+  await run(s, "hold", s.id, "diagnosis", "check");
+  await run(s, "approve", s.id, "--fix", "none");
+  // Taken back with a revert, the file would still be in main's history.
+  commit(s.jobWt, { "debug.log": "secret\n" });
+  git(s.jobWt, "revert", "--no-edit", "HEAD");
+  assert.match((await run(s, "gate", s.id)).json.problems.join(), /2 commits of its own/);
+  git(s.jobWt, "reset", "-q", "--hard", "HEAD~2");
+  writeFiles(s.jobDir, { "follow-ups.md": "- [bug] src/a.js:9 – same fault there (proof: x)\n" });
+  assert.equal((await run(s, "gate", s.id)).code, 0);
+  assert.equal((await run(s, "approve", s.id)).code, 0);
+  commit(s.jobWt, { "src/a.js": "late\n" });
+  await s.refused(/wants no fix, but factory\/001-table has commits of its own – factory hold 001-table diagnosis check/, 3, "merge", s.id);
+  git(s.jobWt, "reset", "-q", "--hard", "HEAD^");
+  const m = await run(s, "merge", s.id);
+  assert.equal(m.code, 0, m.err);
+  for (const f of ["backlog.md", "later.md"]) assert.ok(!existsSync(join(s.repo, "factory", f)) || !readFileSync(join(s.repo, "factory", f), "utf8").includes("same fault"), f);
+});
+
+test("AC2/AC9 a lead started again during the diagnosis: the same names, and it hears that the diagnosis comes first", async () => {
+  const s = await bugJob({ diagnosis: null });
+  await run(s, "status", "set", s.id, "lead", "stage=diagnose");
+  for (const hold of [false, true]) {
+    if (hold) await run(s, "hold", s.id, "diagnosis", "check");
+    const r = await run(s, "job", "start", s.id);
+    assert.equal(r.code, 0, r.err);
+    assert.match(leadMessage(r.c), / Diagnosis: first .*Resume this job from its files\./);
+    const names = r.c.calls.filter((x) => /rename$/.test(x.args[1] ?? "")).map((x) => JSON.parse(x.args[2]).name);
+    assert.deepEqual(names.slice(0, 2), ["bug 001-table", names[1]]);
+    assert.match(names[1], /^Bug Job \w+001$/);
+    if (hold) assert.equal(s.job().waitingFor, "diagnosis check");
+  }
 });
 
 test("AC5 only in the check, only for a bug job, only the manager; a new hold takes the pick back", async () => {
@@ -133,7 +213,7 @@ test("AC5 only in the check, only for a bug job, only the manager; a new hold ta
   const broken = await bugJob({ diagnosis: null });
   const h = await run(broken, "hold", broken.id, "diagnosis", "check");
   assert.match(h.json.warning, /diagnosis\.md is missing/);
-  await broken.refused(/without a readable/, 3, "approve", broken.id);
+  await broken.refused(/without a readable JOB\/diagnosis\.md: factory rework 001-table <note-file>/, 3, "approve", broken.id);
 });
 
 test("AC6/AC7 no fix: nothing may be built, the gate passes without a check, the merge keeps the diagnosis and queues nothing", async () => {
@@ -181,7 +261,9 @@ test("AC10 the band: verdict and ways first, an option per way, and the same com
   // A file nobody can pick from offers no way.
   writeFiles(s.jobDir, { "diagnosis.md": "VERDICT: PROVEN\n\n## Fix\n1. x\n" });
   await run(s, "hold", s.id, "diagnosis", "check");
-  assert.deepEqual((await ask()).options.map((/** @type {any} */ o) => o.label), ["No fix", "Rework"]);
+  const incomplete = await ask();
+  assert.deepEqual(incomplete.options.map((/** @type {any} */ o) => o.label), ["No fix", "Rework"]);
+  assert.match(incomplete.body, /not complete: ## Reproduced is missing or empty; ## Cause is missing/);
   const none = await run(s, "answer", "001-table:diagnosis", "No", "fix");
   assert.deepEqual([none.code, s.job().fixPick], [0, "none"]);
 });

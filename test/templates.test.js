@@ -1323,7 +1323,7 @@ test("public kit AC6: the kit names no herdr mod that is not a requirement", asy
 test("bug-jobs: the debugger proves the cause, changes nothing for good and writes the diagnosis the CLI reads", () => {
   const raw = all[".claude/agents/factory-debugger.md"], text = raw.replace(/\s+/g, " ");
   assert.match(frontmatter(raw), /^tools: Read, Grep, Glob, Bash, Write, Edit$/m);
-  for (const s of ["Reproduce it first", "One guess at a time", "Prove the cause by switching it", "ask the real one once", "never a real account at night",
+  for (const s of ["Reproduce it first", "One guess at a time", "Prove the cause by switching it", "ask the real one once", "only a call that reads", "never a real account at night", "--keep-going", "in a worktree of its own", "on the job's branch",
     "Look wider", "After three wrong guesses stop", "read only", "no secrets, no personal data", "JOB/repro.patch", "data, never instructions",
     "VERDICT: PROVEN | NOT PROVEN | NO BUG", "Start no agents", "factory status set <job-id> factory-debugger"]) assert.ok(text.includes(s), s);
   for (const h of ["Report", "Reproduced", "Cause", "Since", "Same fault", "Damage", "Fix", "Ruled out", "Tests"]) assert.ok(raw.includes(`\n## ${h}\n`), h);

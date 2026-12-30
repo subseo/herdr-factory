@@ -23,7 +23,7 @@ In a fresh worktree run your component's `setup` command from `factory/project.j
 
 - **Size S**: your cwd is the job worktree and you commit on the job branch; there is no task
   branch. Everything else is the same.
-- **A bugfix** (`type` in `JOB/status/lead.json`): first a test that reproduces the bug and
+- **A bugfix** (`type` in `JOB/status/lead.json`, or `JOB/diagnosis.md` is there): first a test that reproduces the bug and
   fails, then the fix. With `JOB/diagnosis.md`: read it, start from `JOB/repro.patch` if there is one
   (`git apply`, see it fail) and change the cause it proves, nothing beside it. A retry, a sleep, a catch
   or a default that only hides the bug is no fix. The cause turns out wrong: stop and tell your lead. With
