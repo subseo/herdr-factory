@@ -5,7 +5,7 @@
 // run; every other git call stays real. `sleep` records the wait in `slept` and returns at once
 // (it does not move `now`). `freeGb` is the machine's free memory (a number or a function; null, not known, without it),
 // `processes` are those with FACTORY_RUN (none without it), `herdrRun` is the herdr process above this one (null, not known, without it),
-// `claudeArgs` the arguments of the Claude in a terminal, by its address (null, not known, without it).
+// `claudeArgs` the arguments of the Claude in a terminal, by its address (null, not known, without it), `ramDir` what /dev/shm is (none without it).
 import { createCtx } from "../../src/ctx.js";
 
 /** @typedef {import("../../src/ctx.js").RunResult} RunResult */
@@ -17,9 +17,10 @@ const FAKED = new Set(["hc", "herdr-app", "pi", "claude", "codex", "notify-send"
  * @param {{cwd: string, home?: string, env?: Record<string, string|undefined>,
  *   responses?: Record<string, Record<string, Response>>, now?: () => Date, answers?: (string|null)[],
  *   gitVersion?: string, freeGb?: number | null | (() => number | null), processes?: Awaited<ReturnType<import("../../src/ctx.js").Ctx["factoryProcesses"]>>,
- *   herdrRun?: import("../../src/herdr-run.js").HerdrRun|null, claudeArgs?: Record<string, string[]>}} opts
+ *   herdrRun?: import("../../src/herdr-run.js").HerdrRun|null, claudeArgs?: Record<string, string[]>,
+ *   ramDir?: () => Awaited<ReturnType<import("../../src/ctx.js").Ctx["ramDir"]>>}} opts
  */
-export function fakeCtx({ cwd, home = cwd, env = {}, responses = {}, now, answers, gitVersion, freeGb = null, processes = [], herdrRun = null, claudeArgs = {} }) {
+export function fakeCtx({ cwd, home = cwd, env = {}, responses = {}, now, answers, gitVersion, freeGb = null, processes = [], herdrRun = null, claudeArgs = {}, ramDir = () => null }) {
   /** @type {{cmd: string, args: string[], cwd?: string, interactive?: true, env?: Record<string, string>}[]} */
   const calls = [];
   /** @type {string[]} */
@@ -38,6 +39,8 @@ export function fakeCtx({ cwd, home = cwd, env = {}, responses = {}, now, answer
     sleep: async (ms) => { slept.push(ms); },
     // Never the real /proc/meminfo: a test must not depend on the machine's memory.
     freeGb: async () => typeof freeGb === "function" ? freeGb() : freeGb,
+    // Never the real /dev/shm: nothing a test makes may stay there.
+    ramDir: async () => ramDir(),
     // Never the real /proc: a check may run on this machine now.
     factoryProcesses: async () => processes,
     // Never the real one: the tests may run in a herdr terminal.

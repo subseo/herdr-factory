@@ -1,7 +1,7 @@
 // Everything a command touches outside its own arguments, so tests can replace it.
 import { execFile, spawn } from "node:child_process";
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { appendFile, readFile } from "node:fs/promises";
+import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { appendFile, readFile, statfs } from "node:fs/promises";
 import { constants as osConstants, homedir } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as wait } from "node:timers/promises";
@@ -38,6 +38,10 @@ import { findHerdrRun } from "./herdr-run.js";
  *   end of input (Ctrl-D) or Ctrl-C, without writing anything.
  * @property {(ms: number) => Promise<void>} sleep  waits; tests replace it so they never wait
  * @property {() => Promise<number|null>} freeGb  the memory programs can still take on this machine, in GB; null when it is not known
+ * @property {() => Promise<{path: string, type: string, options: string[], freeGb: number}|null>} ramDir  /dev/shm: the file system there, how it is
+ *   mounted, and the room it has; null: this machine has none (src/ram-temp.js decides whether it can be used)
+ * @property {(path: string) => () => void} removeAtExit  this folder goes when the process ends before the returned function was called, also by a
+ *   signal, after the commands of `sh` have ended. Not after SIGKILL
  * @property {() => Promise<{pid: number, run: string, command: string}[]>} factoryProcesses  this user's processes with FACTORY_RUN in their
  *   environment, but for this one; `run`: what it says; `command`: the words of its command line, as it wrote them. [] without /proc
  * @property {(address: string) => Promise<string[]|null>} claudeArgs  the arguments of the Claude that runs in this terminal; null: not known
@@ -127,6 +131,18 @@ const groups = new Map();
  * @type {Set<Promise<void>>}
  */
 const results = new Set();
+/** What goes when this process ends. @type {Set<string>} */
+const leaving = new Set();
+/** What cannot go stays: the next sweep finds it. */
+function removeLeaving() {
+  for (const path of leaving) try { rmSync(path, { recursive: true, force: true }); } catch { /* stays */ }
+}
+/** @type {Ctx["removeAtExit"]} */
+function removeAtExit(path) {
+  leaving.add(path);
+  guardGroups();
+  return () => { leaving.delete(path); };
+}
 /** The programs that have this terminal now: SIGINT is theirs. @type {Set<import("node:child_process").ChildProcess>} */
 const interactives = new Set();
 /** A signal arrived: this process ends as soon as its groups have. */
@@ -144,6 +160,7 @@ async function onSignal(signal) {
   await Promise.all([...groups.values()].map((end) => end()));
   // Their last output says why a step hung. Bounded: a process that SIGKILL does not end has no result.
   await Promise.race([Promise.allSettled(results), wait(END_MS)]);
+  removeLeaving();
   process.off(signal, onSignal);
   process.kill(process.pid, signal);
 }
@@ -157,7 +174,10 @@ function guardGroups() {
   guarded = true;
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, onSignal);
   // The last resort (an error nobody caught): no time to wait here.
-  process.on("exit", () => { for (const pid of groups.keys()) signalGroup(pid, "SIGKILL"); });
+  process.on("exit", () => {
+    for (const pid of groups.keys()) signalGroup(pid, "SIGKILL");
+    removeLeaving();
+  });
 }
 
 /** So much of a stream `sh` returns: its callers show the end of it, and a step may print for hours. */
@@ -293,6 +313,24 @@ async function freeGb() {
 }
 
 /**
+ * How a folder is mounted, from the text of /proc/self/mounts; null: nothing is mounted there. A later line hides an earlier one.
+ * @param {string} mounts @param {string} path @returns {{type: string, options: string[]}|null}
+ */
+export function mountOf(mounts, path) {
+  const [, , type, options] = mounts.split("\n").map((l) => l.split(" ")).findLast(([, at]) => at === path) ?? [];
+  return type ? { type, options: options.split(",") } : null;
+}
+
+const RAM_DIR = "/dev/shm";
+/** @type {Ctx["ramDir"]} */
+async function ramDir() {
+  try {
+    const mount = mountOf(await readFile("/proc/self/mounts", "utf8"), RAM_DIR), { bavail, bsize } = await statfs(RAM_DIR);
+    return mount && { path: RAM_DIR, ...mount, freeGb: bavail * bsize / 1024 ** 3 };
+  } catch { return null; }
+}
+
+/**
  * Its environment names the terminal, as that of all it starts does (a `claude -p` too): so the oldest one is meant.
  * @type {Ctx["claudeArgs"]}
  */
@@ -337,6 +375,8 @@ export function createCtx(overrides = {}) {
     ask: process.stdin.isTTY && process.stdout.isTTY ? ask : null,
     sleep: async (ms) => { await wait(ms); },
     freeGb,
+    ramDir,
+    removeAtExit,
     factoryProcesses,
     claudeArgs,
     herdrRun: () => findHerdrRun(),

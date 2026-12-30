@@ -38,7 +38,7 @@ export async function readOwner(folder) {
 }
 
 /** Makes one folder for this user only, and refuses one that is there but is none, or is somebody else's. @param {string} path */
-async function makeOwn(path) {
+export async function makeOwn(path) {
   await mkdir(path, { mode: 0o700 }).catch((e) => { if (e.code !== "EEXIST") throw e; });
   const st = await lstat(path);
   if (!st.isDirectory() || st.uid !== (process.getuid?.() ?? st.uid))

@@ -17,6 +17,7 @@ import { isObject } from "./files.js";
  * @property {number} maxParallel
  * @property {number} [maxChecks] outdated: queues.long.slots when that is missing; there only when the file sets it
  * @property {Record<Queue, {slots: number, minutes: number}>} queues   steps that run at once on this machine, and the time limit of one run
+ * @property {boolean} tempInRam test steps have their temp folder in RAM when the machine has room (src/ram-temp.js)
  * @property {number} minFreeGb a mid or long step waits for this much free memory while another one runs; 0: no such wait
  * @property {number} maxLive app runs (live environments) at once on this machine
  * @property {Record<string, Component>} components
@@ -129,6 +130,8 @@ export function validateConfig(raw) {
   }
   const minFreeGb = r.minFreeGb ?? 8;
   if (!Number.isFinite(minFreeGb) || minFreeGb < 0) bad("minFreeGb", "must be a number ≥ 0");
+  const tempInRam = r.tempInRam ?? true;
+  if (typeof tempInRam !== "boolean") bad("tempInRam", "must be true or false");
 
   /** @type {Record<string, Component>} */
   const components = {};
@@ -222,7 +225,7 @@ export function validateConfig(raw) {
 
   if (problems.length) throw new FactoryError(`factory/project.json has problems:\n  ${problems.join("\n  ")}`);
   // any: seed entries were checked above (dir, lock).
-  return { version: 1, mainBranch, maxParallel, ...(maxChecks !== undefined ? { maxChecks } : {}), queues, minFreeGb, maxLive, components, gate, ignore, reviewers,
+  return { version: 1, mainBranch, maxParallel, ...(maxChecks !== undefined ? { maxChecks } : {}), queues, minFreeGb, tempInRam, maxLive, components, gate, ignore, reviewers,
     seed: seed.map((/** @type {any} */ s) => ({ dir: s.dir, lock: s.lock ?? null })), screenshots, models, effort, hotspots, lanes, design, ...(app ? { app } : {}) };
 }
 

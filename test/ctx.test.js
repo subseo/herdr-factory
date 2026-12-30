@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, s
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import { createCtx } from "../src/ctx.js";
+import { createCtx, mountOf } from "../src/ctx.js";
 
 const { sh } = createCtx();
 /** No test may hang: on time out its `after` still ends what it started. */
@@ -45,7 +45,7 @@ function folder(t) {
  */
 function cli(t, cwd, script) {
   const child = spawn(process.execPath, ["--input-type=module", "-e",
-    `import { createCtx } from ${JSON.stringify(new URL("../src/ctx.js", import.meta.url).href)};\nconst { sh, interactive } = createCtx(), cwd = process.cwd();\n${script}`],
+    `import { createCtx } from ${JSON.stringify(new URL("../src/ctx.js", import.meta.url).href)};\nconst { sh, interactive, removeAtExit } = createCtx(), cwd = process.cwd();\n${script}`],
     { cwd, stdio: ["ignore", "pipe", "pipe"] });
   t.after(() => { child.kill("SIGKILL"); });
   let output = "";
@@ -389,4 +389,31 @@ test("AC13 of a long output only the last MB stays in memory; the log has all of
     assert.equal(r.stderr, "err\n");
     assert.equal(statSync(logFile).size, 5_000_009);
   }
+});
+
+test("a signal: the folders to remove go after the command has ended; one that was taken back stays", LIMIT, async (t) => {
+  const cwd = folder(t);
+  await sh("mkdir gone kept; touch gone/x kept/x", { cwd });
+  const c = cli(t, cwd, `removeAtExit(cwd + "/gone"); removeAtExit(cwd + "/kept")();
+    await sh("trap 'ls gone > seen; exit' TERM; echo x > ready; sleep 60 & wait", { group: true, cwd }); ${WENT_ON}`);
+  await c.wrote("ready");
+  c.child.kill("SIGTERM");
+  assert.deepEqual(await c.ended, { code: null, signal: "SIGTERM", output: "" });
+  assert.equal(readFileSync(join(cwd, "seen"), "utf8"), "x\n");
+  assert.deepEqual([existsSync(join(cwd, "gone")), existsSync(join(cwd, "kept"))], [false, true]);
+});
+
+test("a CLI that ends by itself removes them too, also without a command", LIMIT, async (t) => {
+  const cwd = folder(t);
+  await sh("mkdir gone", { cwd });
+  const c = cli(t, cwd, `removeAtExit(cwd + "/gone"); process.exit(3);`);
+  assert.equal((await c.ended).code, 3);
+  assert.equal(existsSync(join(cwd, "gone")), false);
+});
+
+test("mountOf: the last mount of a folder counts; without one, null", () => {
+  const mounts = "proc /proc proc rw 0 0\ntmpfs /dev/shm tmpfs rw,nosuid,noexec 0 0\ntmpfs /dev/shm/x ext4 rw 0 0\ntmpfs /dev/shm tmpfs rw,nosuid 0 0\n";
+  assert.deepEqual(mountOf(mounts, "/dev/shm"), { type: "tmpfs", options: ["rw", "nosuid"] });
+  assert.equal(mountOf(mounts, "/dev"), null);
+  assert.equal(mountOf("", "/dev/shm"), null);
 });

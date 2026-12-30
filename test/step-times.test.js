@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { stepTimes } from "../src/step-times.js";
+import { stepKey } from "../src/affected.js";
+import { muchTemp, stepTimes, testNeededMuch } from "../src/step-times.js";
 
 const repoDir = () => mkdtempSync(join(tmpdir(), "fx-times-"));
 /** Writes factory/jobs/<job>/<name> with the file time `at` (seconds). */
@@ -88,4 +89,37 @@ test("partial files, broken files, links and files beside the job folders are le
 
 test("no factory/jobs: nothing", async () => {
   assert.deepEqual(await stepTimes(repoDir()), []);
+});
+
+test("AC3 muchTemp: over 1 GB in one of the newest 20 runs of a step; runs on disk and red ones are runs, reused ones are none", async () => {
+  const KEY = stepKey(step(1));
+  /** Its runs, the newest first. @param {object[]} runs */
+  const of = async (runs) => {
+    const repo = repoDir();
+    runs.forEach((r, i) => result(repo, `check-${i + 1}.json`, [step(1, r), step(1, { command: "other", tempGb: 0.2 })], 1000 - i));
+    return [...await muchTemp(repo)];
+  };
+  const onDisk = Array(19).fill({});
+  assert.deepEqual(await of([...onDisk, { tempGb: 1.1 }]), [KEY]);
+  assert.deepEqual(await of([{}, ...onDisk, { tempGb: 1.1 }]), [], "the 21st does not count");
+  assert.deepEqual(await of([{ code: 1 }, ...onDisk, { tempGb: 1.1 }]), []);
+  assert.deepEqual(await of([{ reused: "check-9" }, ...onDisk, { tempGb: 1.1 }]), [KEY]);
+  assert.deepEqual(await of([{ tempGb: 1 }, { tempGb: "9" }, { ramFull: "yes" }]), [], "1 GB is not much, and only a number is one");
+  assert.deepEqual(await of([{ tempGb: 0.1, ramFull: true }]), [KEY]);
+  assert.deepEqual(await of([]), []);
+});
+
+test("testNeededMuch: the same command of factory test in this job, whichever task ran it", async () => {
+  const dir = join(repoDir(), "job");
+  assert.equal(await testNeededMuch(dir, "a"), false);
+  mkdirSync(dir);
+  writeFileSync(join(dir, "test-t1-1.json"), JSON.stringify({ command: "a", tempGb: 3 }));
+  writeFileSync(join(dir, "test-2.json"), "{");
+  writeFileSync(join(dir, "check-1.json"), JSON.stringify({ command: "b", tempGb: 3 }));
+  assert.deepEqual([await testNeededMuch(dir, "a"), await testNeededMuch(dir, "b")], [true, false]);
+  for (let i = 3; i < 23; i++) {
+    writeFileSync(join(dir, `test-${i}.json`), JSON.stringify({ command: "a" }));
+    utimesSync(join(dir, `test-${i}.json`), 9e9, 9e9);
+  }
+  assert.equal(await testNeededMuch(dir, "a"), false);
 });

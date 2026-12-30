@@ -43,6 +43,7 @@ test("queues, step queues and minFreeGb: defaults and what the file sets", () =>
   assert.equal(validateConfig({ version: 1, maxChecks: 3, queues: { long: { slots: 1 } } }).queues.long.slots, 1);
   assert.deepEqual(validateConfig({ version: 1, queues: { mid: { slots: 5 } } }).queues.mid, { slots: 5, minutes: 20 });
   assert.equal(validateConfig({ version: 1, minFreeGb: 0 }).minFreeGb, 0);
+  assert.deepEqual([c.tempInRam, validateConfig({ version: 1, tempInRam: false }).tempInRam], [true, false]);
   // What factory init writes is read back the same.
   assert.deepEqual(validateConfig(JSON.parse(JSON.stringify(c))), c);
 });
@@ -60,6 +61,7 @@ test("queues, step queues and minFreeGb: a wrong value is named", () => {
     [{ queues: { long: { minute: 45 } } }, /queues\.long\.minute: unknown key \(use slots, minutes\)/],
     [{ minFreeGb: -1 }, /minFreeGb: must be a number ≥ 0/],
     [{ minFreeGb: "8" }, /minFreeGb: must be a number ≥ 0/],
+    [{ tempInRam: "no" }, /tempInRam: must be true or false/],
     [a({ test: "huge" }), /components\.a\.queue\.test: must be one of short, mid, long/],
     [a({ setup: "mid" }), /components\.a\.queue\.setup: unknown step \(use gate, test, e2e\)/],
     [a([]), /components\.a\.queue: must be an object/],
