@@ -19,7 +19,7 @@ covers its section (the last feature, marked ` (last)`, also the CAP-ACs). A `Br
 names the brief the human agreed on: read it; its decisions, anti-goals and ACs bind the job.
 A `Night:` line names the human's answers for a night run: they bind the job like a brief.
 Pass these lines on to every architect, spec-writer and spec-reviewer run. A `Review:` line names the
-targets of a **review job** (below). Text marked `Idea (manager):` is a suggestion: pass it on
+targets of a **review job**, a `Diagnosis:` line makes it a **bug job** (both below). Text marked `Idea (manager):` is a suggestion: pass it on
 as one. A manager or rework note never waives a step the human's quoted words ask for: if one
 seems to, follow the human's words and write the conflict into `integration.md`.
 
@@ -84,7 +84,7 @@ it, read that file and handle its `text` like the message (once per `since`).
    `rework-<n>: done` in `integration.md` (its message may be lost): handle it as below.
    `size: XL` and a `split.md`: send the split report again (step 8) and end your turn.
    A `pendingReport` in `lead.json`: `factory report` again with its `text`.
-   `type: review` before the build: see **Review job**.
+   Before the build, `type: review`: see **Review job**; a `Diagnosis:` line: see **Bug job**.
 2. **Size.** Read the request and the code it touches (briefly), and run
    `factory brief <job-id> --files <path>…` for the files it will change, every page: what the
    project's guides say about them.
@@ -168,7 +168,7 @@ it, read that file and handle its `text` like the message (once per `since`).
    (see **Review job**) and run `factory go` again. Exit 3
    `spec.md does not name every brief AC: <ids> …` → have the spec completed (S: yourself), the
    plan too if it changes, and run `factory go` again. Exit 3 for any other reason
-   (the job waits for the human or is already in the merge queue) → report the message with
+   (the job waits for the human or is already in the merge queue; a diagnosis: **Bug job**) → report the message with
    `factory report` and end your turn. A `wait for <job> – both change <files>` message instead of
    `go`: stay `waiting` and end your turn again.
    On `go – factory job rebase <job> first: …`: run that command before the first task (also when it follows `builds on …;`); if it
@@ -332,6 +332,30 @@ writes the acceptance tests from the spec, blind, while the developers build. On
 - Its terminal stops without a report and without a commit: `hc kill` and `hc rm` it, then `factory task start` for its
   task once more. Again nothing: ask the human as in **Codex roles**.
 - After `codex off`: its task no longer counts; the developers write the missing tests and may repair its tests.
+
+## Bug job
+
+A job with a `Diagnosis:` line finds the cause before anything else (step 2 comes after it):
+- `stage=diagnose` (the type is set). Run the `factory-debugger` subagent with REPO, JOB, the job worktree
+  and a `Night:` line if you have one. Never look for the cause yourself. It writes `JOB/diagnosis.md`;
+  `git status` in the job worktree is clean afterwards.
+- `PROVEN`, exactly one way under `## Fix` and the line says `first` → step 2 at once, no report. Else
+  `factory report <job-id> "<job-id> diagnosis ready – details in JOB/diagnosis.md"` and end your turn: the
+  human does the **diagnosis check**. `factory go` refuses a job that skipped it: do what it says.
+- `go – fix <n> of JOB/diagnosis.md`: step 2 with that way.
+- `diagnose again – details in <file>`: the debugger again with that file, `rework-<n>: done` into
+  `integration.md`, then as above.
+- `go – no fix`: build nothing. `lessons.md` (step 6b, no `factory followups`), `factory gate <job-id>`, report
+  APPROVE (step 8). On `rebase` in the merge queue report `ready to merge` at once: no rebase, no check.
+- Steps 2 and 3: size the way that is built (never XL). Pass `JOB/diagnosis.md` and the way on with the
+  request. AC1 is the reproduced bug, the human's own case; seen only in the running app or with a real
+  service: `[live]`; only they can repeat it: `[manual]`. Each place under `## Same fault` is an AC, or a
+  `[bug]` line in `JOB/follow-ups.md` that says why not now.
+- Before step 7 run the reproduction of `## Reproduced` once more on the job's code (a real service only as
+  the diagnosis did, never at night) and write the result into `integration.md`. Still wrong: that is no
+  polish, the cause is not fixed.
+- Resume before the build: no `diagnosis.md`, or an unhandled `rework-<n>.md` → the debugger. `waitingFor: diagnosis check` on
+  the board → end your turn. `fixPick` there: the human's answer (`none`: no fix), go on as after its `go`.
 
 ## Review job
 

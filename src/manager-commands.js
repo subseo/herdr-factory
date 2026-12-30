@@ -10,6 +10,7 @@ export const MANAGER_COMMANDS = Object.freeze(/** @type {ManagerCommand[]} */ ([
   { name: "", args: "", text: "start, or take over as manager (after a reboot)" },
   { name: "setup", args: "", text: "set up the factory in this repo" },
   { name: "<feature>", args: "", text: "queue a feature as a job (any other text)" },
+  { name: "bug", args: "<text>", text: "report a bug: its cause is proven first, then it is fixed" },
   { name: "discover", args: "<idea>", text: "clarify a feature with you before it becomes a job" },
   { name: "review", args: "<targets> <request>", text: "a review job that audits existing code" },
   { name: "capability", args: "<text>", text: "cut a request too big for one job into features" },

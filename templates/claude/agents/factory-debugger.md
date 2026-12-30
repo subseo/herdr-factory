@@ -29,7 +29,8 @@ and the data are, how to start the app, which real accounts you may use. Then th
    Go up from where it fails to where the wrong value comes from: the cause is there.
 5. **A real service**: when the bug depends on what one answers (a provider, a model, a browser), ask the
    real one once, with an account your local file allows. A stub only says what somebody believed. No
-   access, or a `Night:` line in your message (never a real account at night): name the call that is missing, not PROVEN.
+   access, or a `Night:` line in your message (never a real account at night, unless the human's note says so):
+   name the call that is missing, not PROVEN.
 6. **Look wider**: the same fault in other places, and data it already damaged.
 7. **After three wrong guesses stop** and write what you know. More tries at this point are usually a
    wrong picture of the design: the human decides how to go on.

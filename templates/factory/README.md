@@ -16,7 +16,7 @@ manager (/factory, the human's Claude Code session)     .claude/skills/factory/S
  └─ factory-lead, one per job: own herdr space + worktree  .claude/agents/factory-lead.md
      ├─ factory-developer, one per task: own tab + worktree .claude/agents/factory-developer.md
      ├─ factory-test-writer (some presets): as a developer  .claude/agents/factory-test-writer.md
-     └─ subagents: spec-writer, architect, code-, security-, ux-, ui-reviewer, approver
+     └─ subagents: debugger, spec-writer, architect, code-, security-, ux-, ui-reviewer, approver
 ```
 
 Terminal agents (manager, lead, developers) are hc terminals: herdr shows them as a tree
@@ -63,6 +63,7 @@ the human (an agent in its report, the manager directly).
 ## JOB folder
 
 ```
+diagnosis.md       a bug job, factory-debugger: the cause and the ways to fix it; repro.patch: a test that fails with the bug
 spec.md            goal, flows, acceptance criteria (AC1…) with test kind [unit] [integration]
                    [e2e] [review] [live] [manual] and Given · When · Then test cases (S: lead,
                    M: architect, L and M with a spec check: spec-writer, checked by the
@@ -169,9 +170,7 @@ the size from `factory go` on, and a size only grows (S < M < L < XL).
 and stops for the design check instead of the spec check. So does a job whose request has an
 **open look choice** (a new or changed look it does not fix: "schicker", a layout, variants,
 "A or B" about how something looks, show X or not), also without `--design`: the lead's rule;
-the manager's `factory hold <id> design check` then sets the flag. `factory next` sets it for a
-backlog line tagged `design`, and `factory capability add` tags the line of a feature with
-`Design: yes`. In the design check the spec has a `## Design brief`, the
+the manager's `factory hold <id> design check` then sets the flag. In the design check the spec has a `## Design brief`, the
 manager's designer draws and renders artboards, and the human picks one
 (`factory approve <job> --design <v>`). The lead gets `go – design JOB/design/chosen.md` and
 plans against it; `factory go` refuses the job until the human's pick is on the board
@@ -194,6 +193,13 @@ architect join), `perf` (files under `lanes.perf.paths` in `project.json`). The 
 them on as `extra lanes: <lanes> (in addition to your own lane)`; a lane adds to a reviewer's
 own lane and never replaces it. The code reviewer's PASS needs a `## Spot check` section, or
 `factory gate` refuses it.
+
+## Bug jobs
+
+`factory job new --diagnose` (or a backlog line ending in `(diagnose)`): before its size the `factory-debugger`
+reproduces the bug, proves the cause and writes `JOB/diagnosis.md` (`VERDICT: PROVEN | NOT PROVEN | NO BUG`).
+Proven with one way to fix it: the job goes on alone. Else, and always with `--diagnose-only`, the human answers
+the **diagnosis check**: `factory approve <job> --fix <n|none>` (`none` ends it without code) or a rework.
 
 ## Review jobs
 
@@ -228,9 +234,8 @@ Each AC in `spec.md` names the test that proves it:
   worktree. `factory gate` needs a green `live-<n>.json` at HEAD. A developer first tries it
   with `factory live <job> --task <task> -- <script>` in the task worktree
   (`live-<task>-<n>.json/.log`); these runs don't count for the gate. Every `[live]` script,
-  also one you run as a regression check, runs through `factory live`: it holds the machine's
-  app slot, so no second app starts on the same ports; never run one outside it, like with a
-  plain `hc run … -- bash <script>`.
+  also one you run as a regression check, runs through `factory live` (it holds the machine's
+  app slot): never run one outside it, like with a plain `hc run … -- bash <script>`.
 - `[manual]`: only what needs a person's eyes or hands, never a check an agent can do.
 
 `factory check`:
@@ -291,16 +296,16 @@ then a normal job that merges into `{{mainBranch}}` on its own:
 - `- [~]`: waits for the human check (`/factory approve <cap-id>`); `factory next` never takes
   it, and the autopilot starts nothing while one exists.
 - The tag bracket at the end: `cap: <cap-id>`, `after: <Title>[ & <Title>]`, `brief: <slug>`,
-  `design` and `spec check`, one or more, in the order `cap`, `after`, `brief`, `design`,
-  `spec check` (never `cap` and `brief` together), separated by `, `: `(design)`, `(spec check)`,
-  `(cap: <cap-id>, design)`, `(after: <Title>, design)`. `after:` names other lines by their
+  `design`, `spec check` and `diagnose`, one or more, in the order `cap`, `after`, `brief`, `design`,
+  `spec check`, `diagnose` (never `cap` and `brief` together), separated by `, `:
+  `(cap: <cap-id>, design)`. `after:` names other lines by their
   title (before ` – `, case does not count) and is allowed on any line. A line whose `after:`
   names a dropped line is blocked: `factory next` skips it and names it. `design` (no value)
   makes the job a design job (`design: true`); `factory capability add` writes it for a feature
   with a `Design: yes` line. `spec check` (no value) makes the lead stop for the human's spec
-  check (`specCheck: true`). `brief: <slug>` names the line's brief, `factory/briefs/<slug>.md`
+  check (`specCheck: true`), `diagnose` a bug job. `brief: <slug>` names the line's brief, `factory/briefs/<slug>.md`
   (`factory next` stops while it is missing). A trailing `(cap: …)`, `(after: …)`, `(brief: …)`,
-  `(design…)` or `(spec check…)` bracket (the word followed by `:`, `,` or `)`, any case) that is not exactly this form (`(After: A)`,
+  `(design…)`, `(spec check…)` or `(diagnose…)` bracket (the word followed by `:`, `,` or `)`, any case) that is not exactly this form (`(After: A)`,
   `(after:A)`, `(Design)`, `(design: yes)`, no space before the bracket) makes `factory next`
   stop with `tag bracket not understood`; fix the line.
 - `- [-] <text> (split into <cap-id>)`: a job its lead found too big, now a capability. An
@@ -324,7 +329,7 @@ when it starts and after every step (never sed or echo): `state`
 `lead.json` also has `stage`, `round`, `size` and `type`; the CLI keeps its `tasks` map and
 writes and clears `pendingReport` (a report `factory report` could not deliver); a developer's
 file may have `pendingReport` too. `factory status set` changes only the named fields and keeps the
-others; a file that is not valid JSON exits 3 until `--reset`. Stages: `spec`,
+others; a file that is not valid JSON exits 3 until `--reset`. Stages: `diagnose` (a bug job), `spec`,
 `audit` (a review job's audit and findings check), `plan`, `waiting` (for another job's review or merge), `build`, `integrate`, `review`, `polish`, `approve`,
 `merge-queue`, `merging`, `needs-human`, `merged`, `split` (the job was too big: it ended
 without code and became a capability).
@@ -383,5 +388,3 @@ whenever one might apply. In the factory these rules win over that hook:
   `receiving-code-review` (check each item of a fixes or polish file before building it).
 - The lead uses `systematic-debugging` and `verification-before-completion`.
 - Without superpowers, these four are plain rules.
-- For the human: to think a feature through before `/factory`, run `brainstorming` in your own
-  session, stop after the design, and add one line to `backlog.md` that links the design.

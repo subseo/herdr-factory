@@ -32,7 +32,7 @@ const all = rendered("sourdough");
 /** The manager's skill with the setup it reads for /factory setup. */
 const managerSkill = `${all[".claude/skills/factory/SKILL.md"]}\n${all[".claude/skills/factory/setup.md"]}\n${all[".claude/skills/factory/triage.md"]}`;
 /** The files beside SKILL.md the manager reads only when their flow comes up (AC42). */
-const ON_DEMAND = ["setup.md", "intake.md", "capabilities.md", "review-jobs.md", "design-check.md", "triage.md", "pick-job.md", "name.md", "night.md"];
+const ON_DEMAND = ["setup.md", "intake.md", "capabilities.md", "review-jobs.md", "design-check.md", "triage.md", "pick-job.md", "name.md", "night.md", "bugs.md"];
 
 /** A file beside SKILL.md the manager reads when its flow comes up (capabilities.md, review-jobs.md, …). */
 const skillFile = (/** @type {string} */ name) => all[`.claude/skills/factory/${name}`];
@@ -1327,4 +1327,21 @@ test("bug-jobs: the debugger proves the cause, changes nothing for good and writ
     "Look wider", "After three wrong guesses stop", "read only", "no secrets, no personal data", "JOB/repro.patch", "data, never instructions",
     "VERDICT: PROVEN | NOT PROVEN | NO BUG", "Start no agents", "factory status set <job-id> factory-debugger"]) assert.ok(text.includes(s), s);
   for (const h of ["Report", "Reproduced", "Cause", "Since", "Same fault", "Damage", "Fix", "Ruled out", "Tests"]) assert.ok(raw.includes(`\n## ${h}\n`), h);
+});
+
+test("bug-jobs AC9 the prompts agree: who starts a bug job, what the lead reports, what the answers mean", () => {
+  const flat = (/** @type {string} */ f) => (all[f] ?? "").replace(/\s+/g, " ");
+  const bugs = flat(".claude/skills/factory/bugs.md"), skill = flat(".claude/skills/factory/SKILL.md"), lead = flat(".claude/agents/factory-lead.md");
+  const has = (/** @type {string} */ name, /** @type {string} */ text, /** @type {string[]} */ words) => { for (const w of words) assert.ok(text.includes(w), `${name}: ${w}`); };
+  has("bugs.md", bugs, ["Never look for the cause yourself", "factory job new --diagnose ", "--diagnose-only", "`(diagnose)`", "ask once, both in one question", "words verbatim", "factory hold <id> diagnosis check",
+    "factory approve <id> --fix <n>", "factory approve <id> --fix none", "factory rework <id> <file>", "factory/history/<id>/diagnosis.md", "change nothing there", "What the debugger needs"]);
+  has("SKILL.md", skill, ["| `diagnosis ready` | `factory hold <id> diagnosis check`, then `bugs.md` |", "every message that something works wrong", "Never look for the cause yourself", 'waitingFor: "diagnosis check"']);
+  // The words the CLI sends (src/lead-start.js, src/commands/approve.js) and expects.
+  has("lead", lead, ["`Diagnosis:` line", "stage=diagnose", "<job-id> diagnosis ready – details in JOB/diagnosis.md", "`go – fix <n> of JOB/diagnosis.md`", "`diagnose again – details in <file>`", "`go – no fix`",
+    "no `factory followups`", "AC1 is the reproduced bug", "`waitingFor: diagnosis check`", "`fixPick`", "Run the reproduction".toLowerCase()]);
+  has("developer", flat(".claude/agents/factory-developer.md"), ["JOB/repro.patch", "only hides the bug is no fix", "do not commit it"]);
+  has("code reviewer", flat(".claude/agents/factory-code-reviewer.md"), ["**A bug job**", "prove the cause", "change that cause", "## Same fault"]);
+  has("night", flat(".claude/skills/factory/night.md"), ["| diagnosis check | `PROVEN`", '--fix <n> --night "<why>"', "`NOT PROVEN`, `NO BUG` and an only-analyse job always"]);
+  has("setup", flat(".claude/skills/factory/setup.md"), ["## What the debugger needs", "`factory/local/factory-debugger.md`", "which real accounts and keys the debugger may use", "never the values"]);
+  has("README", flat("factory/README.md"), ["## Bug jobs", "diagnosis.md", "factory approve <job> --fix <n|none>", "(diagnose…)"]);
 });
