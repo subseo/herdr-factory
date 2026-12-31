@@ -76,6 +76,8 @@ test("vm: cores, memory, age and network are options of the start, below the pri
     assert.deepEqual([after("-c"), after("-m"), after("--max-duration"), after("--net"), after("--root-disk")], ["2", "4G", "30m", option, "flat:20G"]);
     await removeVm(ctx, name);
   }
+  const all = msb.calls(), next = all[all.findLastIndex((c) => c[0] === "create") + 1];
+  assert.ok(next.includes("root") && /echo 32768 > \$f/.test(String(next.at(-1))), "before anything runs there: msb gives a VM 4096 process numbers");
   const start = ctx.calls.findLast((c) => c.cmd === "systemd-run");
   assert.ok(start?.args.includes("--slice=factoryvms.slice"));
 });

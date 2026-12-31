@@ -10,6 +10,8 @@ import { createVm, listLayers, newVmName, removeLayer, removeVm, runInVm, saveLa
 test("vm, for real: an image, a command, a layer, a VM from it, and nothing left", { skip: process.env.FACTORY_REAL_MSB !== "1" }, async () => {
   const home = mkdtempSync(join(tmpdir(), "fx-home-")), src = join(home, "src"), objects = join(home, "objects");
   for (const d of [src, objects]) mkdirSync(d);
+  // Lets the fake ctx run the `msb` on PATH.
+  process.env.FAKE_MSB = "the real one";
   const ctx = fakeCtx({ cwd: home, home });
   const opts = { cores: 2, memoryGb: 2, minutes: 5, network: /** @type {const} */ ("off"), src, objects };
   const one = newVmName("realtest"), two = newVmName("realtest"), layer = `${one}-layer`;
@@ -22,6 +24,7 @@ test("vm, for real: an image, a command, a layer, a VM from it, and nothing left
     assert.deepEqual([r.code, r.stdout], [3, "1000 /fx/home a 'b' $c\n"]);
     await saveLayer(ctx, one, layer);
     await createVm(ctx, { name: two, from: { layer }, ...opts });
+    assert.equal((await runInVm(ctx, two, "cat /proc/sys/kernel/pid_max")).stdout, "32768\n");
     assert.equal((await runInVm(ctx, two, "cat a")).stdout, "1000 /fx/home a 'b' $c\n");
     const start = Date.now();
     assert.equal((await runInVm(ctx, two, "sleep 60", { timeoutMs: 1500 })).timedOut, true);

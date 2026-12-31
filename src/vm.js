@@ -64,6 +64,10 @@ const reason = (r) => oneLine((r.stderr || r.stdout).trim().split("\n").at(-1) ?
 /** Is there a systemd of this user that gives the VMs their priority? @param {Ctx} ctx */
 const setPriority = async (ctx) => (await ctx.run("systemctl", ["--user", "set-property", "--runtime", SLICE, `CPUWeight=${WEIGHT}`])).code === 0;
 
+/** msb's kernel hands out 4096 process numbers and starts again: a test that asks whether a process still lives then finds a stranger with its number.
+ *  32768 is the most it takes. */
+const MORE_PIDS = "f=/proc/sys/kernel/pid_max; [ \"$(cat $f)\" -ge 32768 ] || echo 32768 > $f || :";
+
 /** Starts a VM. @param {Ctx} ctx @param {NewVm} vm */
 export async function createVm(ctx, { name, from, cores, memoryGb, minutes, network, src, objects }) {
   const start = ["create", "-q", ..."layer" in from ? ["--from-snapshot", from.layer, "--checkpoint", MEMBER] : [from.image, "--root-disk", `flat:${from.diskGb}G`],
@@ -71,9 +75,11 @@ export async function createVm(ctx, { name, from, cores, memoryGb, minutes, netw
     "--mount-dir", `${src}:${GUEST.src}:ro`, "--mount-dir", `${objects}:${GUEST.objects}:ro`];
   await writeOwner(ctx, name);
   const r = await setPriority(ctx) ? await ctx.run("systemd-run", ["--user", "--scope", "-q", `--unit=${name}`, `--slice=${SLICE}`, "msb", ...start]) : await ctx.run("msb", start);
-  if (r.code === 0) return;
-  await removeVm(ctx, name);
-  throw new FactoryError(`the VM did not start: ${reason(r)} – run factory doctor`, 3);
+  if (r.code !== 0) {
+    await removeVm(ctx, name);
+    throw new FactoryError(`the VM did not start: ${reason(r)} – run factory doctor`, 3);
+  }
+  await runInVm(ctx, name, MORE_PIDS, { root: true, cwd: "/", timeoutMs: 60_000 });
 }
 
 /** @param {Ctx} ctx @param {string} name */

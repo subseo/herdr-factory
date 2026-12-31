@@ -1378,6 +1378,7 @@ newer base replaces them. `factory vm` lists them, `factory vm build` makes a ne
 - When a `setup` or `build` step is red, the tests of that component did not run. They are named, and the check is red.
 - A step that writes tracked files is red: the worktree does not have what it wrote. Make the change there and commit it. A new file that a step writes and git does not ignore goes with its VM: the check names it. Of a `setup` or `build` step put it into `.gitignore`, else the tests do not have it and the setup runs again in every check.
 - A red check names the ignored files that only your worktree has, such as `.env`: the VM did not have them.
+- The VM hands out 32768 process numbers, your machine usually 4 million: a test that asks much later whether a process number still lives may meet another process there.
 - In the VM run no login, nothing of your home folder and none of your environment, only `CI`, the `FACTORY_…` variables and what `vm.env` names. (While a step runs, the values of `vm.env` stand in the arguments of a process, where other users of the machine can see them.) A VM can read all commits of the repo.
 
 **Sizes.** A step has a VM of 2 cores and 4 GB (`small`), 4 and 8 (`medium`, where every step starts) or 8 and 12 (`large`). After three green runs `factory update`, and the manager with `factory config --size auto`, writes the size
