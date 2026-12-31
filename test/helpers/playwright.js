@@ -10,7 +10,9 @@ export const PLAY_FILES = {
   "playwright.config.ts": "export default { retries: 0 };\n",
   ".gitignore": "node_modules\nplayed.txt\ngreen\nnolist\ncrash\nmove\nran.txt\n",
 };
-export const PLAY_ONLY = "pnpm e2e --last-failed";
+export const PLAY_ONLY = "pnpm e2e --last-failed --trace retain-on-failure";
+/** What the stand-in gets in a second run: of only the red tests, and of the whole step. */
+export const ONLY_ARGS = "test --last-failed --trace retain-on-failure", AGAIN_ARGS = "test --trace retain-on-failure";
 
 /** With a file `green` every run is green. With `nolist` the first run leaves no list, and the second whole run is green. With `crash` the
  *  first run fails outside its tests, as Playwright 1.66 does when its web server does not start: the list is empty, and it finds no test then. */

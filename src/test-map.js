@@ -33,9 +33,10 @@ export const mapFile = (repo, component) => isWord(component) ? join(repo, "fact
 /**
  * The recording of one run (with its second one) from the recorder's lines; null when there are none.
  * @param {string} text @param {UiStep & {head: string, cut: boolean, leftOut: string[], red: string[]|null}} run `leftOut`: the specs some tests of which were left out
+ * @param {Map<string, TestName>} [names] those known from before: a test that never started has no line
  * @returns {Recording|null}
  */
-export function makeRecording(text, { leftOut, ...run }) {
+export function makeRecording(text, { leftOut, ...run }, names = new Map()) {
   /** @type {Map<string, Set<string>>} */
   const used = new Map();
   /** @type {Map<string, TestName>} */
@@ -62,8 +63,11 @@ export function makeRecording(text, { leftOut, ...run }) {
   }
   if (!root) return null;
   for (const id of run.red ?? []) {
-    const name = tests.get(id);
-    if (name) part.add(name.spec);
+    const name = tests.get(id) ?? names.get(id);
+    if (name) {
+      part.add(name.spec);
+      tests.set(id, name);
+    }
     else unknown = true;
   }
   const files = [...new Set([...used.values()].flatMap((f) => [...f]))].sort(), place = new Map(files.map((f, i) => [f, i]));

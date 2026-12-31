@@ -13,7 +13,7 @@ import { slowLines, SLOW_STEP_SECONDS } from "../src/commands/check.js";
 import { createCtx } from "../src/ctx.js";
 import { commit, git, writeFiles } from "./helpers/git-repo.js";
 import { startedJob, lastJson, setPicks } from "./helpers/job-setup.js";
-import { installPlaywright, PLAY_FILES, PLAY_ONLY, played } from "./helpers/playwright.js";
+import { AGAIN_ARGS, installPlaywright, ONLY_ARGS, PLAY_FILES, PLAY_ONLY, played } from "./helpers/playwright.js";
 
 const SHOTS = "mkdir -p test-results/a && touch test-results/a/shot.png test-results/a/test-failed-1.png";
 /** @param {Record<string, any>} [ui] */
@@ -1856,7 +1856,7 @@ const lastStep = (r) => (({ code, rerun, whole, reused }) => [code, rerun, whole
 test("auto-rerun AC1 a red Playwright step during a job repeats only its red tests, with nothing in project.json", async () => {
   const s = await playJob();
   const { code, r } = await check(s);
-  assert.deepEqual([code, played(s.jobWt)], [0, ["test", "test --last-failed"]]);
+  assert.deepEqual([code, played(s.jobWt)], [0, ["test", ONLY_ARGS]]);
   assert.deepEqual([lastStep(r), r.steps[0].flaky, r.flaky], [[0, PLAY_ONLY, false, undefined], { code: 1 }, ["pnpm e2e"]]);
   assert.deepEqual(rerunLines(s), [`# rerun after exit 1, only what failed: ${PLAY_ONLY}`]);
   assert.deepEqual(rerunFolders(s), []);
@@ -1865,7 +1865,7 @@ test("auto-rerun AC1 a red Playwright step during a job repeats only its red tes
 test("auto-rerun AC2 a --full check repeats the whole step, also with a rerun in project.json", async () => {
   const s = await playJob();
   const { code, r } = await check(s, "--full");
-  assert.deepEqual([code, played(s.jobWt), lastStep(r)], [1, ["test", "test"], [1, undefined, undefined, undefined]]);
+  assert.deepEqual([code, played(s.jobWt), lastStep(r)], [1, ["test", AGAIN_ARGS], [1, undefined, undefined, undefined]]);
   assert.deepEqual(rerunLines(s), [FULL_AGAIN]);
   // Its commands write their list into the folder, so they need it here too, empty for each run.
   const all = (/** @type {string} */ name) => `n=$(find "\${FACTORY_RERUN_DIR:?}/" -mindepth 1 | wc -l); echo "${name}, $n there" >> ran.txt; echo x > "$FACTORY_RERUN_DIR/failed"; exit 1`;
@@ -1881,9 +1881,9 @@ test("auto-rerun AC3 a --full check runs a step again that only single tests mad
   assert.equal((await check(s)).code, 0);
   played(s.jobWt);
   const full = await check(s, "--full");
-  assert.deepEqual([full.code, played(s.jobWt), lastStep(full.r)], [1, ["test", "test"], [1, undefined, undefined, undefined]]);
+  assert.deepEqual([full.code, played(s.jobWt), lastStep(full.r)], [1, ["test", AGAIN_ARGS], [1, undefined, undefined, undefined]]);
   // green: the first run. nolist: the second one, of the whole step, because the first left no list.
-  for (const [flag, ranFirst] of /** @type {[string, string[]][]} */ ([["green", ["test"]], ["nolist", ["test", "test"]]])) {
+  for (const [flag, ranFirst] of /** @type {[string, string[]][]} */ ([["green", ["test"]], ["nolist", ["test", AGAIN_ARGS]]])) {
     const t = await playJob({}, [flag]);
     const first = await check(t);
     assert.deepEqual([first.code, played(t.jobWt), lastStep(first.r)], [0, ranFirst, [0, PLAY_ONLY, true, undefined]], flag);
@@ -1899,11 +1899,11 @@ test("auto-rerun AC4 the next check during the job reuses it and says so, and a 
   rmSync(join(s.jobDir, "check-1.json"));
   assert.deepEqual(lastStep((await check(s)).r), [0, PLAY_ONLY, false, "check-1"]);
   played(s.jobWt);
-  assert.deepEqual([(await check(s, "--full")).code, played(s.jobWt)], [1, ["test", "test"]]);
+  assert.deepEqual([(await check(s, "--full")).code, played(s.jobWt)], [1, ["test", AGAIN_ARGS]]);
 });
 
 test("auto-rerun a check that ended early after such a step: the next one reuses it, a --full check does not", async () => {
-  for (const [args, again, last] of /** @type {[string[], string[], any[]][]} */ ([[[], [], [0, PLAY_ONLY, false, "partial-check-1"]], [["--full"], ["test", "test"], [1, undefined, undefined, undefined]]])) {
+  for (const [args, again, last] of /** @type {[string[], string[], any[]][]} */ ([[[], [], [0, PLAY_ONLY, false, "partial-check-1"]], [["--full"], ["test", AGAIN_ARGS], [1, undefined, undefined, undefined]]])) {
     const s = await playJob({}, ["move"], { web: { paths: ["web/**"], test: "[ ! -e move ] || git commit -q --allow-empty -m moved" } });
     commit(s.jobWt, { "web/a.css": "x" });
     assert.equal((await runs(s)).code, 3);
@@ -1929,7 +1929,7 @@ test("auto-rerun a result of 0.35.0 that does not say which run made a step with
 test("auto-rerun a first run that failed outside its tests: Playwright's list is empty, so the whole step runs again and counts as whole", async () => {
   const s = await playJob({}, ["crash"]);
   const { code, r } = await check(s);
-  assert.deepEqual([code, played(s.jobWt), lastStep(r)], [0, ["test", "test"], [0, PLAY_ONLY, true, undefined]]);
+  assert.deepEqual([code, played(s.jobWt), lastStep(r)], [0, ["test", AGAIN_ARGS], [0, PLAY_ONLY, true, undefined]]);
   assert.deepEqual(rerunLines(s), ["# rerun after exit 1, the whole step: the first run failed outside its tests"]);
 });
 

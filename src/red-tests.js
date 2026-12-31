@@ -8,7 +8,7 @@ import { matchesAny } from "./glob.js";
 import { withLock } from "./lock.js";
 
 /** @typedef {import("./test-map.js").TestName} TestName */
-/** `id`: Playwright's own; `since`: the task that left it red, or the check that found it. @typedef {TestName & {id: string, since: string}} RedTest */
+/** `id`: Playwright's own; `since`: the task that left it red, or the job's check that found it (`check-3`). @typedef {TestName & {id: string, since: string}} RedTest */
 
 export const RED_TESTS = "red-tests.json";
 
@@ -27,8 +27,8 @@ export async function readRed(jobDir) {
 export async function updateRed(jobDir, component, fn) {
   const file = join(jobDir, RED_TESTS);
   await withLock(`${file}.lock`, async () => {
-    const all = await readRed(jobDir);
-    await writeJsonAtomic(file, { ...all, [component]: fn(all[component] ?? []) });
+    const all = await readRed(jobDir), old = all[component] ?? [], now = fn(old);
+    if (JSON.stringify(now) !== JSON.stringify(old)) await writeJsonAtomic(file, { ...all, [component]: now });
   }, `another factory command is changing ${RED_TESTS}: run this again`);
 }
 
@@ -47,7 +47,8 @@ export function nextRed(old, { whole, ran, red, names }, since) {
   return [...stay, ...more].sort((a, b) => a.id < b.id ? -1 : 1);
 }
 
-/** What a task's check leaves out: red since another task, in a spec the task neither names nor changed.
+/** What a task's check leaves out: red since another task, in a spec the task neither names nor changed. What the job's check found is nobody's
+ *  yet: left out, the developer who has to repair it would get a green check without it.
  *  @param {RedTest[]} red @param {{task: string, planFiles: string[], changed: string[]}} task @returns {RedTest[]} */
 export const leftOut = (red, { task, planFiles, changed }) =>
-  red.filter((t) => t.since !== task && !matchesAny(t.spec, planFiles) && !changed.includes(t.spec));
+  red.filter((t) => t.since !== task && !/^check-\d+$/.test(t.since) && !matchesAny(t.spec, planFiles) && !changed.includes(t.spec));

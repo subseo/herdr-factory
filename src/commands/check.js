@@ -7,19 +7,21 @@ import { appendFile, copyFile, mkdir, readdir, realpath, rm } from "node:fs/prom
 import { basename, dirname, join, relative } from "node:path";
 import { register } from "../cli.js";
 import { componentsFor, inComponent, stepKey, stepsFor } from "../affected.js";
+import { chooseTests, uiRuns } from "../ui-run.js";
+import { parsePlanTasks } from "../plan.js";
 import { withReruns } from "../last-failed.js";
 import { outdatedSteps, stepKeysAt } from "../check-changes.js";
 import { checkOutputs, lastFullCheck, reserveLog, writePartial, writeResult } from "../check-partial.js";
 import { reusableSteps } from "../check-reuse.js";
 import { CLEAN_TREE, NO_CHANGES, codeStamp, differing, fingerprint, otherLooks, trackedChanges, treeId, untrackedStamps, written } from "../code-state.js";
 import { componentKeys, sameKeys } from "../component-keys.js";
-import { inHead, ownChanges } from "../based-on.js";
+import { inHead, ownChanges, ownStart } from "../based-on.js";
 import { findJob, readBoard } from "../board.js";
 import { slotRank } from "../night.js";
 import { loadJobConfig, validateConfig } from "../config.js";
 import { FactoryError } from "../errors.js";
 import { NOT_A_FOLDER } from "../design.js";
-import { blockedAt, filesBelow, isRegularFile, someOf } from "../files.js";
+import { blockedAt, filesBelow, isRegularFile, readText, someOf } from "../files.js";
 import { globToRegExp } from "../glob.js";
 import { tooMuchText } from "../ctx.js";
 import { assertWorktree, loggedRun } from "../job-command.js";
@@ -28,7 +30,7 @@ import { jobMeta } from "../job-meta.js";
 import { placeOf, readRepoConfig } from "../queues.js";
 import { inSlot } from "../step-slot.js";
 import { isTestTaskId } from "../test-tasks.js";
-import { dirtyFiles, mainSha, workingChanges, jobPaths, repoRoot, taskPaths, untrackedFiles, worktreeBase } from "../repo.js";
+import { dirtyFiles, git, mainSha, workingChanges, jobPaths, repoRoot, taskPaths, untrackedFiles, worktreeBase } from "../repo.js";
 import { runEnv, STEP_ENV } from "../prepare.js";
 import { JOB_PART, taskPart, tempEnv, useTemp } from "../temp-folder.js";
 import { warmBuild } from "../seed.js";
@@ -48,6 +50,7 @@ import { muchTemp } from "../step-times.js";
  *  @typedef {Step & StepRun & {queue?: import("../config.js").Queue|null, waitedMs?: number, reused?: string, byKey?: true}} StepResult */
 /** @typedef {import("../check-partial.js").Code} Code */
 /** @typedef {import("../rerun.js").SecondRun} SecondRun */
+/** @typedef {NonNullable<ReturnType<ReturnType<typeof uiRuns>["of"]>>} UiRun */
 /** @typedef {import("../ram-temp.js").StepTemp} StepTemp */
 /** @typedef {import("../rerun.js").NotCopied} NotCopied */
 
@@ -154,20 +157,30 @@ async function assertCurrent(ctx, steps, { dir, jobDir, job, taskId, small, main
  * whole new check. With `rerun` (`second`) that is only what failed, when the first run's list can be used. A run over its limit is
  * not repeated: it would most likely hang again. Before every second run comes a `look` at the code: it may be green only for an edit
  * that is taken back before the step ends. When it needed too much RAM or left much there, the whole step runs again on disk; green after too much RAM, it is not called flaky.
+ * A UI step (`ui`) may run only the tests of a list. Green without any of them says nothing: then it runs again without the list.
  * @param {Ctx} ctx @param {Step} step
  * @param {{cwd: string, logFile: string, timeoutMs: number, env: Record<string, string>, temp: Pick<StepTemp, "next"|"toDisk">,
- *   look: import("../rerun.js").Look, second?: SecondRun, whyWhole?: string, nextRun: () => Promise<void>}} opts `whyWhole`: why a step without `rerun` runs again as a whole, for the log;
- *   `nextRun`: right before the second run @returns {Promise<StepRun>}
+ *   look: import("../rerun.js").Look, second?: SecondRun, ui?: UiRun, whyWhole?: string, nextRun: () => Promise<void>}} opts `whyWhole`: why a step without `rerun` runs again as a whole, for the log;
+ *   `nextRun`: right before the second run @returns {Promise<StepRun & {noList?: true}>} `noList`: the last run was without its list
  */
-async function runStep(ctx, step, { cwd, logFile, timeoutMs, env, temp, look, second, whyWhole, nextRun }) {
-  const run = (command = step.command) => {
+async function runStep(ctx, step, { cwd, logFile, timeoutMs, env, temp, look, second, ui, whyWhole, nextRun }) {
+  const run = (command = ui?.command ?? step.command) => {
     const { env: folder, endWhen } = temp.next();
-    return loggedRun(ctx, command, { cwd, logFile, env: { ...env, ...folder, ...second?.env }, timeoutMs, endWhen });
+    return loggedRun(ctx, command, { cwd, logFile, env: { ...env, ...folder, ...ui?.env, ...second?.env }, timeoutMs, endWhen });
   };
-  await appendFile(logFile, `\n$ ${step.command}  [${step.component ?? "repo"} ${step.kind}]\n`);
+  await appendFile(logFile, `\n$ ${ui?.command ?? step.command}  [${step.component ?? "repo"} ${step.kind}]\n`);
+  await ui?.open();
   await second?.open(look);
   const whole = (/** @type {boolean} */ is) => step.rerun === undefined ? {} : { whole: is };
   const first = await run();
+  if (first.code === 0 && ui && await ui.foundNothing()) {
+    await look();
+    await appendFile(logFile, "\n# rerun: Playwright found no test of its list: without the list\n");
+    await ui.nextRun();
+    await nextRun();
+    const again = await run(ui.again());
+    return { ...again, ...whole(true), runs: [first.seconds, again.seconds], seconds: Math.round((first.seconds + again.seconds) * 10) / 10, noList: true };
+  }
   if (first.code === 0 || first.timedOut || first.tooMuch || (step.kind !== "test" && step.kind !== "e2e")) return { ...first, ...whole(true) };
   const moved = await temp.toDisk();
   const why = moved?.why ?? await second?.unusable(first.code) ?? null;
@@ -177,8 +190,9 @@ async function runStep(ctx, step, { cwd, logFile, timeoutMs, env, temp, look, se
   const because = next ? next.why : moved?.why ?? whyWhole;
   const what = next?.command ? `, only what failed: ${next.command}` : because ? `, the whole step: ${because}` : "";
   await appendFile(logFile, `\n# rerun after exit ${first.code}${what}\n`);
+  await ui?.nextRun();
   await nextRun();
-  const again = await run(next?.command);
+  const again = await run(next?.command ?? ui?.again());
   return { ...again, ...whole(next?.command === undefined), runs: [first.seconds, again.seconds], seconds: Math.round((first.seconds + again.seconds) * 10) / 10,
     ...(again.code === 0 ? moved?.full ? {} : { flaky: { code: first.code } } : { retried: true, ...(again.timedOut ? { firstCode: first.code } : {}) }) };
 }
@@ -227,7 +241,11 @@ register("check", {
     const changed = taskId && !small ? await workingChanges(ctx, dir, job.branch) : await ownChanges(ctx, dir, job, config.mainBranch);
     const picked = componentsFor(config, changed);
     const components = full || (!picked.length && !changed.length) ? Object.keys(config.components) : picked;
-    const { steps, why: whyWhole } = await withReruns(dir, config, stepsFor(config, components, { full }), full);
+    const { steps: whole, why: whyWhole, plays } = await withReruns(dir, config, stepsFor(config, components, { full }), full);
+    // Only a task's check runs a part of the UI tests: the job's own and a --full check look at everything.
+    const { steps, choices } = !taskId || full ? { steps: whole, choices: new Map() } : await chooseTests(ctx, { repo, dir, jobDir: jp.dir, config, steps: whole, plays, changed,
+      base: async () => small ? ownStart(ctx, dir, job, config.mainBranch) : (await git(ctx, ["merge-base", job.branch, "HEAD"], dir)).trim(),
+      task: { id: taskId, files: parsePlanTasks(await readText(join(jp.dir, "plan.md")) ?? "").find((t) => t.id === taskId)?.files ?? [] } });
     if (!steps.length && !Object.keys(config.components).length) throw new FactoryError("nothing to run: factory/project.json has no components or gate – add them (the walking skeleton job does)", 3);
     const before = await treeId(ctx, dir);
     // An older CLI also called files in a component's paths output.
@@ -235,7 +253,7 @@ register("check", {
     const cleanBefore = (await fingerprint(ctx, dir, outputs)) === CLEAN_TREE;
     const dirtyBefore = cleanBefore ? [] : (await dirtyFiles(ctx, dir)).filter((f) => !(outputs.has(f) && untrackedBefore.has(f)));
     const keys = full ? {} : await componentKeys(ctx, config, dir);
-    const reusable = await reusableSteps(jp.dir, { steps, full, dir, treeId: before, keys });
+    const reusable = await reusableSteps(jp.dir, { steps, full, dir, treeId: before, keys, task: taskId });
     const readable = await readRepoConfig(ctx, repo, "this check");
     // Without REPO's config factory job rebase fails too: a stop would send the agent into a dead end.
     if (readable) await assertCurrent(ctx, steps.filter((st) => !reusable(st)),
@@ -298,9 +316,9 @@ register("check", {
     let much;
     /**
      * Runs a step in a slot of its queue, held only while it runs: a check never holds two, so checks cannot block each other for good.
-     * @param {Step} step @param {SecondRun} [second]
+     * @param {Step} step @param {SecondRun} [second] @param {UiRun} [ui]
      */
-    const runInQueue = async (step, second) => {
+    const runInQueue = async (step, second, ui) => {
       const place = placeOf(repoConfig, step), { queue, minutes } = place;
       const work = { run, step: { component: step.component, kind: step.kind, command: step.command }, minutes };
       const opts = { place, minFreeGb: repoConfig.minFreeGb, owner: { ...owner, waited: waitedMs, work }, log };
@@ -314,7 +332,7 @@ register("check", {
           much: async () => (much ??= await muchTemp(repo)).has(stepKey(step)) });
         steady = true;
         const result = await runStep(ctx, step, { cwd: dir, logFile: log, timeoutMs: minutes * 60_000, env: { ...STEP_ENV, ...runEnv(run) }, temp: inRam ?? onDisk,
-          look: lookInStep, second, whyWhole: whyWhole.get(stepKey(step)), nextRun });
+          look: lookInStep, second, ui, whyWhole: whyWhole.get(stepKey(step)), nextRun });
         // The step may write tracked files itself (a formatter), but a commit is somebody else's.
         const { changes } = stamp;
         stamp = await codeStamp(ctx, dir);
@@ -381,13 +399,18 @@ register("check", {
     const ranOn = [];
     /** The steps that ran, for the partial file. @type {(StepResult & Partial<Code> & {shots: string|null})[]} */
     const finished = [];
+    const ui = uiRuns({ repo, jobDir: jp.dir, check: `${prefix}${n}`, head, plays, choices, ofJob: !taskId });
+    /** What is kept of a UI step is for later checks: no reason to lose this one. @param {Promise<void>|undefined} work */
+    const keep1 = async (work) => { await work?.catch((e) => ctx.err(`what the UI tests used could not be kept (${/** @type {Error} */ (e).message.split("\n")[0]})`)); };
     const seconds = secondRuns(ctx, join(jp.dir, `rerun-${prefix}${n}`));
     try {
       for (const step of steps) {
         const source = reusable(step);
         if (source) {
           await appendFile(log, `\n$ ${step.command}  [${step.component ?? "repo"} ${step.kind}]\n→ reused from ${source.name}${source.byKey ? " (same component files)" : ""}\n`);
-          results.push({ ...step, code: 0, seconds: 0, reused: source.name, ...(source.byKey ? { byKey: true } : {}), ...(step.rerun === undefined ? {} : { whole: source.whole }), ...(source.flaky ? { flaky: source.flaky } : {}) });
+          if (!source.cut) await keep1(ui.reused(step));
+          const { picked: _, leftOut, cut, ...all } = step;
+          results.push({ ...source.cut ? step : all, code: 0, seconds: 0, reused: source.name, ...(source.byKey ? { byKey: true } : {}), ...(step.rerun === undefined ? {} : { whole: source.whole }), ...(source.flaky ? { flaky: source.flaky } : {}) });
           ranOn.push(source.code);
           continue;
         }
@@ -398,7 +421,10 @@ register("check", {
           const [why] = [...failed.folder, ...failed.files];
           if (why) throw why;
         } : null });
-        const result = { ...step, ...await runInQueue(step, second) };
+        const part = ui.of(step, second?.env.PLAYWRIGHT_LAST_RUN_OUTPUT_FILE), { noList, ...ended } = await runInQueue(step, second, part);
+        const { picked: _, cut, ...more } = step;
+        const result = { ...noList ? { ...more, ...(step.leftOut ? { cut } : {}) } : step, ...ended };
+        await keep1(part?.done(result));
         results.push(result);
         if (glob) await fillShots(await foundShots(dir, glob));
         // On disk before the next step: a signal, a changed file or an error may end the check there.
@@ -419,6 +445,7 @@ register("check", {
       }
     } finally {
       await seconds.remove();
+      await ui.remove();
     }
     const ok = results.every((r) => r.code === 0);
     if (shots === null) {
@@ -480,6 +507,7 @@ register("check", {
     const reused = results.filter((r) => r.reused).length;
     const text = [`${prefix}${n}: ${ok ? "green" : "red"} (${results.length ? `${results.length} steps` : "only ignored files changed: nothing to run"}${reused ? `, ${reused} reused` : ""}${screenshots ? `, ${screenshots} screenshots` : ""})`,
       ...results.filter((r) => r.flaky).map((r) => `  flaky: ${r.command} [${r.component ?? "repo"} ${r.kind}] failed with exit ${r.flaky?.code}, passed on rerun`),
+      ...results.flatMap((r) => (!r.reused || r.cut) && choices.get(stepKey(r))?.line || []).map((line) => `  ${line}`),
       ...slowLines(results),
       ...results.filter((r) => r.timedOut).map((r) => `  time limit: ${r.command} [${r.component ?? "repo"} ${r.kind}] stopped after ${placeOf(repoConfig, r).minutes} min: find out what hangs, do not just run it again${r.firstCode === undefined ? "" : ` (the first run failed with exit ${r.firstCode})`}`),
       ...results.filter((r) => r.tooMuch).map((r) => `  too much output: ${r.command} [${r.component ?? "repo"} ${r.kind}] stopped after ${tooMuchText()}: find out what prints so much`),

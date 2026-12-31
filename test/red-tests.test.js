@@ -22,7 +22,7 @@ test("pick AC10 the next list: a whole run replaces it, a part changes only what
 });
 
 test("pick AC10 a task leaves out what is red since another one, unless its own line or change names the spec", () => {
-  const list = [red("a1"), red("b1", "t2-ui"), red("c1", "check-3")];
+  const list = [red("a1"), red("b1", "t2-ui"), red("c1", "t4-z"), red("d1", "check-3")];
   const out = (/** @type {object} */ more) => leftOut(list, { task: "t3-x", planFiles: [], changed: [], ...more }).map((t) => t.id);
   assert.deepEqual(out({}), ["a1", "b1", "c1"]);
   assert.deepEqual(out({ task: "t2-ui" }), ["a1", "c1"]);

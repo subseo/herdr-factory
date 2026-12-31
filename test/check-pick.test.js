@@ -1,0 +1,239 @@
+// A task's check runs only the UI tests its changes can concern and leaves out what is red since another task; the job's own check and
+// --full run everything (src/ui-run.js), all the way through the commands.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { main } from "../src/cli.js";
+import { commit, git, writeFiles } from "./helpers/git-repo.js";
+import { lastJson, startedJob } from "./helpers/job-setup.js";
+import { E2E, installUi, setUi, specFile, UI_FILES, uiRan } from "./helpers/ui-specs.js";
+
+const PLAN = `## Tasks\n${["t1-a | ui | after: - | ui/src/a.ts, ui/src/new.ts", "t2-b | ui | after: - | ui/src/b.ts, ui/src/app.ts, ui/src/unused.ts", "t3-c | ui | after: - | ui/src/c.ts, ui/e2e/a.spec.ts"].map((l) => `- ${l}\n`).join("")}`;
+const ALL = ["a1", "a2", "b1", "c1", "c2"], TRACE = ["--trace", "retain-on-failure"], LIST = "--test-list", SKIP = "--test-list-invert";
+
+/** A job of three UI tasks; its own check has run once, so there is a map. @param {{ui?: object, files?: Record<string, string>, map?: boolean, more?: object}} [opts] */
+async function uiJob({ ui = {}, files = {}, map = true, more = {} } = {}) {
+  const s = await startedJob({ plan: PLAN, files: { ...UI_FILES, ...files },
+    config: { version: 1, components: { ui: { paths: ["ui/**"], e2e: E2E, ...ui }, core: { paths: ["src/**"] } }, ...more } });
+  const j = { ...s,
+    /** @param {...string} args */
+    async run(...args) {
+      const c = s.ctx(), code = await main([...args, "--json"], c);
+      return { code, json: lastJson(c), errors: c.errors };
+    },
+    /** The check and what ran in it. @param {string|null} task @param {...string} args */
+    async check(task, ...args) {
+      const dir = task ? s.taskWt(task) : s.jobWt;
+      installUi(dir);
+      const r = await j.run("check", "001-export", ...(task ? ["--task", task] : []), ...args);
+      return { ...r, ran: uiRan(dir), step: (r.json.steps ?? []).find((/** @type {any} */ st) => st.kind === "e2e") };
+    },
+    /** The text of a check. @param {string} task */
+    async text(task) {
+      const c = s.ctx();
+      installUi(s.taskWt(task));
+      const code = await main(["check", "001-export", "--task", task], c);
+      return { code, text: c.output.join("\n"), ran: uiRan(s.taskWt(task)) };
+    },
+    /** Starts a task and commits these files in it. @param {string} task @param {Record<string, string>} changes */
+    async start(task, changes) {
+      const r = await j.run("task", "start", "001-export", task);
+      assert.equal(r.code, 0, r.json.error);
+      commit(s.taskWt(task), changes);
+    },
+    /** The red tests in JOB: title and since when. @returns {string[][]} */
+    red: () => existsSync(join(s.jobDir, "red-tests.json"))
+      ? JSON.parse(readFileSync(join(s.jobDir, "red-tests.json"), "utf8")).ui.map((/** @type {any} */ t) => [t.title.join(" "), t.since]) : [],
+    /** The recordings in JOB. */
+    kept: () => readdirSync(s.jobDir).filter((f) => f.startsWith("ui-tests-")).sort(),
+  };
+  if (map) {
+    const first = await j.check(null);
+    assert.equal(first.code, 0, JSON.stringify(first.json));
+    assert.deepEqual(first.ran, [{ args: ["test"], tests: ALL }]);
+  }
+  return j;
+}
+/** A red test put on JOB's list as a task merge leaves it. @param {any} s @param {string} title @param {string} since */
+const putRed = (s, title, since) => {
+  const file = join(s.jobDir, "red-tests.json"), old = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).ui : [], spec = `${title[0]}.spec.ts`;
+  writeFileSync(file, JSON.stringify({ ui: [...old, { id: `${spec}:${title}`, spec: `ui/e2e/${spec}`, project: "", title: [title], since }] }));
+};
+
+test("pick AC8 a task's check runs only the specs its changes concern, and says so; --full and the job's check run them all", async () => {
+  const s = await uiJob();
+  assert.deepEqual(s.kept(), ["ui-tests-check-1-ui.json"]);
+  await s.start("t1-a", { "ui/src/a.ts": "a2\n", "ui/src/new.ts": "n\n" });
+  const r = await s.check("t1-a");
+  assert.equal(r.code, 0, JSON.stringify(r.json));
+  assert.deepEqual(r.ran, [{ args: ["test", LIST], tests: ["a1", "a2"] }]);
+  assert.deepEqual(r.step.picked, { specs: 1, of: 3, why: "2 changed files" });
+  assert.equal(r.step.command, E2E);
+  assert.deepEqual((await s.check("t1-a", "--full")).ran, [{ args: ["test"], tests: ALL }]);
+  commit(s.taskWt("t1-a"), { "ui/src/a.ts": "a3\n" });
+  const { text } = await s.text("t1-a");
+  assert.match(text, /^ {2}ui e2e: 1 of 3 specs \(2 changed files\)$/m);
+  assert.deepEqual(readdirSync(s.jobDir).filter((f) => f.startsWith("ui-check-")), [], "nothing of a run stays");
+  assert.equal((await s.run("task", "merge", "001-export", "t1-a")).code, 0);
+  assert.deepEqual((await s.check(null)).ran, [{ args: ["test"], tests: ALL }]);
+});
+
+test("pick AC8 a file nobody knows means the whole suite, with the reason", async () => {
+  const s = await uiJob();
+  await s.start("t2-b", { "ui/src/unused.ts": "u2\n" });
+  const r = await s.text("t2-b");
+  assert.deepEqual([r.code, r.ran], [0, [{ args: ["test"], tests: ALL }]]);
+  assert.match(r.text, /^ {2}ui e2e: all 3 specs \(ui\/src\/unused\.ts is not in the map\)$/m);
+  assert.equal(JSON.parse(readFileSync(join(s.jobDir, "check-t2-b-1.json"), "utf8")).steps[0].picked, undefined);
+});
+
+test("pick AC9 a picked green step is reused only for the same choice of the same task; a whole one also for a picked check", async () => {
+  const s = await uiJob();
+  await s.start("t1-a", { "ui/src/a.ts": "a2\n" });
+  assert.equal((await s.check("t1-a")).ran.length, 1);
+  const again = await s.check("t1-a");
+  assert.deepEqual([again.ran, again.step.reused, again.step.picked.specs], [[], "check-t1-a-1", 1]);
+  // Now b1 is red since another task, and a1 is one of its own: another choice.
+  putRed(s, "a1", "t2-b");
+  assert.deepEqual((await s.check("t1-a")).ran.map((r) => r.tests), [["a2"]]);
+  writeFileSync(join(s.jobDir, "red-tests.json"), "{}");
+  assert.equal((await s.run("task", "merge", "001-export", "t1-a")).code, 0);
+  const whole = await s.check(null);
+  assert.deepEqual([whole.ran.map((r) => r.tests), whole.step.reused], [[ALL], undefined], "the job's check never goes by it");
+  // The same code as the job branch: what the job's check ran whole counts for a task that would pick.
+  await s.start("t3-c", { "ui/src/c.ts": "c2\n" });
+  assert.equal((await s.check("t3-c", "--full")).ran.length, 1);
+  const from = await s.check("t3-c");
+  assert.deepEqual([from.ran, from.step.reused, from.step.picked, from.step.cut], [[], "check-t3-c-1", undefined, undefined]);
+});
+
+test("pick AC10 AC11 what is red since another task is left out, with a line; a new red one makes the check red; the job's check runs all and renews the list", async () => {
+  const s = await uiJob();
+  putRed(s, "b1", "t1-a");
+  putRed(s, "c1", "t3-c");
+  await s.start("t2-b", { "ui/src/app.ts": "app2\n" });
+  installUi(s.taskWt("t2-b"));
+  setUi(s.taskWt("t2-b"), "red", "b1", "c1");
+  const r = await s.text("t2-b");
+  assert.deepEqual([r.code, r.ran], [0, [{ args: ["test", SKIP], tests: ["a1", "a2", "c2"] }]]);
+  assert.match(r.text, /^ {2}ui e2e: all 3 specs \(the changes concern 5 of 5 tests\), 2 tests left out\n {2}left out: 2 tests red since t1-a, t3-c \(factory\/jobs\/001-export\/red-tests\.json\)$/m);
+  assert.deepEqual(JSON.parse(readFileSync(join(s.jobDir, "check-t2-b-1.json"), "utf8")).steps[0].leftOut,
+    [{ test: "[] › b.spec.ts › b1", since: "t1-a" }, { test: "[] › c.spec.ts › c1", since: "t3-c" }]);
+  commit(s.taskWt("t2-b"), { "ui/src/app.ts": "app3\n" });
+  setUi(s.taskWt("t2-b"), "red", "b1", "c1", "a1");
+  const own = await s.check("t2-b");
+  assert.equal(own.code, 1);
+  assert.deepEqual(own.ran, [{ args: ["test", SKIP], tests: ["a1", "a2", "c2"] }, { args: ["test", SKIP, "--last-failed", ...TRACE], tests: ["a1"] }]);
+  assert.deepEqual(s.red(), [["b1", "t1-a"], ["c1", "t3-c"]], "a task's check never changes the list");
+  // The job's own check: everything, and its result is the list.
+  commit(s.jobWt, { "ui/src/app.ts": "job\n" });
+  setUi(s.jobWt, "red", "c1", "c2");
+  const job = await s.check(null);
+  assert.deepEqual([job.code, job.ran[0]], [1, { args: ["test"], tests: ALL }]);
+  assert.deepEqual(s.red(), [["c1", "t3-c"], ["c2", "check-2"]]);
+  // What only the job's check found is left out for nobody.
+  commit(s.taskWt("t2-b"), { "ui/src/app.ts": "app4\n" });
+  assert.deepEqual((await s.check("t2-b")).step.leftOut.map((/** @type {any} */ t) => t.since), ["t3-c"]);
+  setUi(s.jobWt, "red");
+  commit(s.jobWt, { "ui/src/app.ts": "job2\n" });
+  assert.equal((await s.check(null)).code, 0);
+  assert.deepEqual(s.red(), []);
+});
+
+test("pick a second run stays inside the choice, and a flaky test is not on the list", async () => {
+  const s = await uiJob();
+  await s.start("t1-a", { "ui/src/a.ts": "a2\n" });
+  installUi(s.taskWt("t1-a"));
+  setUi(s.taskWt("t1-a"), "flaky", "a2");
+  const r = await s.check("t1-a");
+  assert.deepEqual([r.code, r.step.flaky], [0, { code: 1 }]);
+  assert.deepEqual(r.ran, [{ args: ["test", LIST], tests: ["a1", "a2"] }, { args: ["test", LIST, "--last-failed", ...TRACE], tests: ["a2"] }]);
+  // Without the first run's list the whole choice runs again, not the whole suite.
+  commit(s.taskWt("t1-a"), { "ui/src/a.ts": "a3\n" });
+  setUi(s.taskWt("t1-a"), "mode", "crash");
+  assert.deepEqual((await s.check("t1-a")).ran.map((x) => x.args), [["test", LIST], ["test", LIST, ...TRACE]]);
+  commit(s.jobWt, { "ui/src/app.ts": "job\n" });
+  setUi(s.jobWt, "flaky", "b1");
+  assert.equal((await s.check(null)).code, 0);
+  assert.deepEqual(s.red(), []);
+});
+
+test("pick a list that finds none of the tests it should is no green step: it runs again without the list (Review Focus 1)", async () => {
+  const s = await uiJob();
+  await s.start("t1-a", { "ui/src/a.ts": "a2\n" });
+  installUi(s.taskWt("t1-a"));
+  setUi(s.taskWt("t1-a"), "mode", "nothing");
+  const r = await s.check("t1-a");
+  assert.deepEqual([r.code, r.ran], [0, [{ args: ["test", LIST], tests: [] }, { args: ["test", ...TRACE], tests: ALL }]]);
+  assert.deepEqual([r.step.picked, r.step.cut, r.step.flaky], [undefined, undefined, undefined]);
+  assert.match(readFileSync(join(s.jobDir, "check-t1-a-1.log"), "utf8"), /^# rerun: Playwright found no test of its list: without the list$/m);
+});
+
+test("pick npm and a folder change in the command, in a repo and a JOB with a space (Review Focus 2)", async () => {
+  const s = await uiJob({ ui: { e2e: "cd ui && npm run e2e" } });
+  assert.match(s.jobDir, / /);
+  putRed(s, "a1", "t2-b");
+  await s.start("t1-a", { "ui/src/a.ts": "a2\n" });
+  assert.deepEqual((await s.check("t1-a")).ran, [{ args: ["test", LIST, SKIP], tests: ["a2"] }]);
+});
+
+test("pick a red run that does not name its red tests changes nothing in the list (Review Focus 4)", async () => {
+  for (const mode of ["crash", "nolist", "kill"]) {
+    const s = await uiJob();
+    putRed(s, "b1", "t1-a");
+    commit(s.jobWt, { "ui/src/app.ts": "job\n" });
+    setUi(s.jobWt, "red", "a1");
+    setUi(s.jobWt, "mode", mode);
+    assert.equal((await s.check(null)).code, 1, mode);
+    assert.deepEqual(s.red(), [["b1", "t1-a"]], mode);
+    const kept = JSON.parse(readFileSync(join(s.jobDir, "ui-tests-check-2-ui.json"), "utf8"));
+    assert.equal(kept.red, null, mode);
+    assert.ok(Object.values(kept.specs).every((/** @type {any} */ x) => !x.whole), mode);
+  }
+});
+
+test("pick a second run of the project's own that writes no list: the first one's does not count for it", async () => {
+  const s = await uiJob({ ui: { rerun: { e2e: "exit 1" } } });
+  commit(s.jobWt, { "ui/src/app.ts": "job\n" });
+  setUi(s.jobWt, "red", "a1");
+  const r = await s.check(null);
+  assert.deepEqual([r.code, r.ran.length, s.red()], [1, 1, []]);
+});
+
+test("pick without the recorder, or with pick off, a task's check runs the whole step as before (Review Focus 5)", async () => {
+  const s = await uiJob({ map: false });
+  await s.start("t1-a", { "ui/src/a.ts": "a2\n" });
+  installUi(s.taskWt("t1-a"));
+  setUi(s.taskWt("t1-a"), "mode", "norecorder");
+  const r = await s.text("t1-a");
+  assert.deepEqual([r.code, r.ran, s.kept()], [0, [{ args: ["test"], tests: ALL }], []]);
+  assert.doesNotMatch(r.text, /specs|left out/);
+  const off = await uiJob({ ui: { pick: { e2e: false } } });
+  putRed(off, "a1", "t2-b");
+  await off.start("t1-a", { "ui/src/a.ts": "a2\n" });
+  assert.deepEqual((await off.check("t1-a")).ran, [{ args: ["test"], tests: ALL }]);
+});
+
+test("pick a small job goes by what changed since the job started; a new spec always runs", async () => {
+  const s = await uiJob();
+  writeFiles(s.jobDir, { "status/lead.json": JSON.stringify({ size: "S" }) });
+  commit(s.jobWt, { "ui/src/b.ts": "b2\n", "ui/src/extra.ts": "x\n", "ui/e2e/d.spec.ts": specFile({ d1: ["extra.ts"] }) });
+  installUi(s.jobWt);
+  const c = s.ctx();
+  assert.equal(await main(["check", "001-export", "--task", "t2-b", "--json"], c), 0, c.output.join("\n"));
+  assert.deepEqual(uiRan(s.jobWt), [{ args: ["test", LIST], tests: ["b1", "d1"] }]);
+  assert.deepEqual(lastJson(c).steps[0].picked, { specs: 2, of: 4, why: "3 changed files" });
+});
+
+test("pick what an earlier task added is in the map by that task's own check, once it is merged", async () => {
+  const s = await uiJob();
+  await s.start("t1-a", { "ui/src/new.ts": "n\n", "ui/src/a.ts": "a2\n", "ui/e2e/a.spec.ts": specFile({ a1: ["a.ts", "new.ts"], a2: ["a.ts"] }) });
+  writeFiles(s.jobDir, { "plan.md": PLAN.replace("ui/src/a.ts, ui/src/new.ts", "ui/src/a.ts, ui/src/new.ts, ui/e2e/a.spec.ts").replace("ui/src/c.ts,", "ui/src/c.ts, ui/src/new.ts,") });
+  assert.equal((await s.check("t1-a")).code, 0);
+  assert.equal((await s.run("task", "merge", "001-export", "t1-a")).code, 0);
+  await s.start("t3-c", { "ui/src/new.ts": "n2\n" });
+  const r = await s.check("t3-c");
+  assert.deepEqual(r.ran, [{ args: ["test", LIST], tests: ["a1", "a2"] }]);
+  assert.equal(git(s.taskWt("t3-c"), "status", "--porcelain"), "", "nothing of it lies in the worktree");
+});

@@ -27,6 +27,12 @@ function sharedFolder(files) {
   return dir;
 }
 
+/** Is this file one of the specs? By its entry, or by its place and a name like theirs. @param {UiMap} map @returns {(file: string) => boolean} */
+export function specsOf({ root, uses }) {
+  const endings = new Set([...uses.keys()].map(ending).filter(Boolean));
+  return (f) => uses.has(f) || (below(root, f) && endings.has(ending(f)));
+}
+
 /**
  * @param {{map: UiMap, changed: string[], added: Set<string>, planFiles: string[], onDisk: string[], users: Map<string, Set<string>>, unsure: Set<string>, ignore: string[]}} task
  *   `changed`: the files of this component the task changed, `added`: those of them the job branch does not have; `planFiles`: paths and globs of its
@@ -36,8 +42,7 @@ function sharedFolder(files) {
 export function pickSpecs({ map, changed, added, planFiles, onDisk, users, unsure, ignore }) {
   const { root, uses, tests } = map, there = new Set(onDisk);
   const entries = [...uses.keys()].filter((s) => there.has(s));
-  const endings = new Set([...uses.keys()].map(ending).filter(Boolean));
-  const isSpec = (/** @type {string} */ f) => uses.has(f) || (below(root, f) && endings.has(ending(f)));
+  const isSpec = specsOf(map);
   // Without an entry: new, never green in a whole run, without the recorder, or no spec at all.
   const unknown = onDisk.filter((f) => !uses.has(f) && below(root, f) && CODE.test(f) && (!users.has(f) || isSpec(f)));
   const of = entries.length + unknown.filter(isSpec).length;

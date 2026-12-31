@@ -43,6 +43,9 @@ test("pick AC12 only a run that shows all of a spec gives it an entry", () => {
   assert.deepEqual(whole(recording([...two, line("4", "b", ["z"], { lost: true })])), [A]);
   // Red without a name: it can be a test of any spec. Not known which are red: the same.
   assert.deepEqual([whole(recording(two, { red: ["9"] })), whole(recording(two, { red: null }))], [[], []]);
+  // Known from an earlier run: only that spec is not whole.
+  const known = makeRecording(two.join("\n"), { ...STEP, head: "abc", cut: false, leftOut: [], red: ["9"] }, new Map([["9", { spec: B, project: "", title: ["never started"] }]]));
+  assert.deepEqual([whole(known), known?.tests["9"].title], [[A], ["never started"]]);
   // A line that is cut off is a test nobody knows.
   assert.deepEqual(whole(recording([...two, '{"id":"5","pro'])), []);
   // No browser but Chromium says what ran: the spec's other project does.
