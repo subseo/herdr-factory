@@ -30,7 +30,7 @@ async function setup(project = PROJECT, opts = {}) {
     const from = await use({ job, task }), name = newVmName("abcd1234");
     await createVm(ctx, { name, from: { layer: from.layer.name }, cores: 1, memoryGb: 1, minutes: 5, network: "off", src: home, objects: home });
     await runInVm(ctx, name, `echo ${text} >> built.log`);
-    const next = await keepLayer(ctx, { repo, from: from.layer, vmName: name, job, task, setups: from.layer.setups, tree: "t" });
+    const next = await keepLayer(ctx, { repo, vm: /** @type {any} */ (validateConfig(project).vm), from: from.layer, vmName: name, job, task, setups: from.layer.setups, tree: "t" });
     await removeVm(ctx, name);
     await from.release();
     return next;
@@ -144,4 +144,13 @@ test("AC16 layers: a full disk first takes the layers nobody uses, then stops wi
   free = 100;
   await s.use();
   assert.equal(git(s.repo, "status", "--porcelain"), "");
+});
+
+test("layers: a full disk stops the build of the base with what to do, and nothing is kept", async () => {
+  const s = await setup({ ...PROJECT, components: { core: { paths: ["**"], test: "true", setup: "echo no space >&2; exit 1" } } });
+  msb.free(10);
+  try { await assert.rejects(s.use(), (/** @type {any} */ e) => e.code === 3 && /disk of the VM is full \(20 GB\): raise `vm\.diskGb`/.test(e.message)); }
+  finally { msb.free(9_000_000); }
+  assert.deepEqual([s.layers(), msb.vms()], [[], []]);
+  await (await s.use()).release();
 });

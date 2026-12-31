@@ -43,7 +43,7 @@ export async function commandInVms(ctx, { repo, config, main, vm, code, changed,
           if (ended.code !== 0) ctx.err(`${oneLine(String(step.component))} ${step.kind} is red before the command runs (exit ${ended.code}): log ${log}`);
         });
         // What a red build compiled, or code somebody only tries, serves this command only.
-        return keepLayer(ctx, { repo, from: held.layer, vmName: name, job, task, setups, tree: code.tree, passing: !whole || elsewhere });
+        return keepLayer(ctx, { repo, vm, from: held.layer, vmName: name, job, task, setups, tree: code.tree, passing: !whole || elsewhere });
       });
       /** @type {string|null} */
       let brought = null;

@@ -49,6 +49,7 @@ export function stepLines({ results, choices, later, config, tasksOf, notRun = [
     ...results.flatMap((r) => r.changed ? [`  changed ${someOf(r.changed.map(oneLine), 5)}: ${r.command} [${r.component ?? "repo"} ${r.kind}] wrote tracked files, and the worktree does not have that – make the change there and commit it`] : []),
     ...notRun.map((r) => `  not run: ${oneLine(r.component ?? "repo")} ${r.kind}, because ${r.why}`),
     ...results.filter((r) => r.code !== 0 && r.outOfMemory).map((r) => `  out of memory: ${r.command} [${r.component ?? "repo"} ${r.kind}] had ${r.memoryGb} GB in its VM: it needs a larger size`),
+    ...results.filter((r) => r.code !== 0 && r.diskFull).map((r) => `  disk full: ${oneLine(r.command)} [${oneLine(r.component ?? "repo")} ${r.kind}]: raise \`vm.diskGb\` in factory/project.json`),
     ...failed.map((r) => `  failed: ${r.command} [${r.component ?? "repo"} ${r.kind}] exit ${r.code}`),
     ...results.flatMap((r) => { const tasks = tasksOf(r); return tasks ? [`  ${oneLine(String(r.component))} ${r.kind} is red; its files were changed by ${tasks.join(", ")}`] : []; }),
     ...results.some((r) => r.code !== 0 && r.ramFull && !r.movedToDisk) ? [`  ${RAM_FULL}`] : [],

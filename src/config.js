@@ -111,7 +111,7 @@ export const DEFAULT_LANES = { docs: { paths: ["**/*.md", "**/*.mdx", "docs/**"]
 function vmSettings(raw, bad) {
   if (raw == null) return null;
   if (!isObject(raw)) { bad("vm", "must be an object"); return null; }
-  const { image, setup = [], start = [], network = "public", user = "factory", env = [], diskGb = 40, buildSize = "large", on = true, ...rest } = /** @type {Record<string, any>} */ (raw);
+  const { image, setup = [], start = [], network = "public", user = "factory", env = [], diskGb = 100, buildSize = "large", on = true, ...rest } = /** @type {Record<string, any>} */ (raw);
   for (const key of Object.keys(rest)) bad(`vm.${key}`, "unknown key (use on, image, setup, start, network, user, env, diskGb, buildSize)");
   // It becomes a word of a command line: never an option.
   if (typeof image !== "string" || !/^\w[\w./:@-]*$/.test(image)) bad("vm.image", "must be the name of an image, such as fedora:43");

@@ -27,6 +27,8 @@ export function installMsb() {
     usage: (usage) => writeFileSync(join(state, "usage.json"), JSON.stringify(usage)),
     /** How full the disk of every VM is, kB. @param {number} kb */
     used: (kb) => writeFileSync(join(state, "df"), String(kb)),
+    /** How much of the disk of a VM is free. @param {number} kb */
+    free: (kb) => writeFileSync(join(state, "df-free"), String(kb)),
     /** Calls that match fail from now on; "" ends that. @param {string} pattern */
     fail: (pattern) => writeFileSync(join(state, "fail"), pattern || "^$never"),
   };

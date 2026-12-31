@@ -14,7 +14,7 @@ import { isGone, ownId } from "./process-id.js";
 import { mainSha } from "./repo.js";
 import { VM_PREFIX, createVm, listLayers, newVmName, removeLayer, removeVm, runInVm, saveLayer, sweepVms, vmHome } from "./vm.js";
 import { changedInVm, bringIn, snapshotCode, sweepCode } from "./vm-code.js";
-import { installTools, setupKeys, vmRun } from "./vm-guest.js";
+import { diskOf, fullText, installTools, setupKeys, vmRun } from "./vm-guest.js";
 import { GaveWay, takeRoom } from "./vm-pool.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
@@ -112,11 +112,13 @@ function hold(ctx, repo, item) {
 
 /**
  * Saves a VM as a layer and holds it. It is in the list before the snapshot is made, so one that is killed meanwhile leaves nothing unknown.
- * @param {Ctx} ctx @param {string} repo @param {string} vmName @param {Omit<Layer, "name"|"usedKb"|"base"> & {base?: string}} about @param {boolean} [passing] @returns {Promise<Held>}
+ * @param {Ctx} ctx @param {string} repo @param {string} vmName @param {VmSettings} vm @param {Omit<Layer, "name"|"usedKb"|"base"> & {base?: string}} about @param {boolean} [passing] @returns {Promise<Held>}
  */
-async function save(ctx, repo, vmName, about, passing = false) {
+async function save(ctx, repo, vmName, vm, about, passing = false) {
   const name = `${VM_PREFIX}${layersOf(ctx, repo).id}-l${randomBytes(5).toString("hex")}`;
-  const df = await runInVm(ctx, vmName, "sync; df -Pk /", { root: true, cwd: "/" }), usedKb = Number(df.stdout.trim().split("\n").at(-1)?.split(/\s+/)[2]) || 0;
+  const { usedKb, isFull } = await diskOf(ctx, vmName);
+  // No VM would start from it.
+  if (isFull) throw new FactoryError(fullText(vm), 3);
   const held = await inState(ctx, repo, (state) => {
     /** @type {Item} */
     const item = { ...about, name, base: about.base ?? name, usedKb, made: Date.now(), ready: false, usedAt: Date.now(), users: [] };
@@ -138,10 +140,10 @@ async function save(ctx, repo, vmName, about, passing = false) {
 }
 
 /** The layer of a job or task after its build. @param {Ctx} ctx
- *  @param {{repo: string, from: Layer, vmName: string, job: string, task: string|null, setups: Record<string, string>, tree: string, passing?: boolean}} built
+ *  @param {{repo: string, vm: VmSettings, from: Layer, vmName: string, job: string, task: string|null, setups: Record<string, string>, tree: string, passing?: boolean}} built
  *   `passing`: only for the tests of this check, nobody else starts from it @returns {Promise<Held>} */
-export async function keepLayer(ctx, { repo, from, vmName, job, task, setups, tree, passing = false }) {
-  const held = await save(ctx, repo, vmName, { kind: task === null ? "job" : "task", base: from.base, system: from.system, job, task, setups, tree }, passing);
+export async function keepLayer(ctx, { repo, vm, from, vmName, job, task, setups, tree, passing = false }) {
+  const held = await save(ctx, repo, vmName, vm, { kind: task === null ? "job" : "task", base: from.base, system: from.system, job, task, setups, tree }, passing);
   await collect(ctx, repo);
   return held;
 }
@@ -242,9 +244,14 @@ async function buildBase(ctx, wish, { system, locks, main, room: given }) {
     const keys = setupKeys(config, await code.files());
     /** @type {Record<string, string>} */
     const setups = {};
+    const warm = async (/** @type {string} */ command, /** @type {string} */ label) => {
+      const { code, diskFull } = await vmRun(ctx, name, command, { log, label, vm, timeoutMs: BUILD_MS, endWhen });
+      if (diskFull) throw new FactoryError(`${fullText(vm)} – log: ${log}`, 3);
+      return code === 0;
+    };
     for (const [component, { setup, ...c }] of Object.entries(config.components)) {
       goOn();
-      const red = setup !== null && (await vmRun(ctx, name, setup, { log, label: `${component} setup`, vm, timeoutMs: BUILD_MS, endWhen })).code !== 0;
+      const red = setup !== null && !await warm(setup, `${component} setup`);
       goOn();
       if (red) {
         // A check runs it itself then, and says so.
@@ -255,11 +262,11 @@ async function buildBase(ctx, wish, { system, locks, main, room: given }) {
       const { stray } = setup === null ? { stray: [] } : await changedInVm(ctx, name);
       if (setup !== null && !stray.length) setups[component] = keys[component];
       for (const build of buildsOf(c)) {
-        await vmRun(ctx, name, build, { log, label: `${component} build`, vm, timeoutMs: BUILD_MS, endWhen });
+        await warm(build, `${component} build`);
         goOn();
       }
     }
-    return await save(ctx, repo, name, { kind: "base", system, locks, main, setups });
+    return await save(ctx, repo, name, vm, { kind: "base", system, locks, main, setups });
   } finally {
     await removeVm(ctx, name);
     await room.release();

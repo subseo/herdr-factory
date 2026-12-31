@@ -13,7 +13,7 @@ test("vm: without it a project is as before; the rest of it has defaults", () =>
   const none = validateConfig({ version: 1 });
   assert.deepEqual([none.vm, none.live], [null, { vm: false }]);
   assert.deepEqual(validateConfig(withVm({ image: "debian:trixie" })).vm,
-    { image: "debian:trixie", setup: [], start: [], network: "public", user: "factory", env: [], diskGb: 40, buildSize: "large" });
+    { image: "debian:trixie", setup: [], start: [], network: "public", user: "factory", env: [], diskGb: 100, buildSize: "large" });
   const all = validateConfig({ ...withVm(VM, { build: "make tests", size: { test: "large" } }), live: { vm: true } });
   assert.deepEqual([all.vm, all.live], [VM, { vm: true }]);
   assert.deepEqual([all.components.core.build, all.components.core.size], ["make tests", { test: "large" }]);
@@ -46,10 +46,10 @@ test("vm: what compiles a component's tests: its build, or for a plain cargo com
 
 test("vm: a job brings its image, setup, start and disk; network, user and variables are main's", () => {
   const main = validateConfig(withVm(VM)), job = validateConfig(withVm({ image: "debian:trixie", network: "all", user: "factory", env: ["SECRET"], buildSize: "small" }));
-  assert.deepEqual(jobVm(main, job), { ...VM, image: "debian:trixie", setup: [], start: [], diskGb: 40, buildSize: "small" });
+  assert.deepEqual(jobVm(main, job), { ...VM, image: "debian:trixie", setup: [], start: [], diskGb: 100, buildSize: "small" });
   const none = validateConfig({ version: 1 });
   assert.equal(jobVm(main, none), null);
-  assert.deepEqual(jobVm(none, job), { image: "debian:trixie", setup: [], start: [], network: "public", user: "factory", env: [], diskGb: 40, buildSize: "small" }, "main has none: the defaults");
+  assert.deepEqual(jobVm(none, job), { image: "debian:trixie", setup: [], start: [], network: "public", user: "factory", env: [], diskGb: 100, buildSize: "small" }, "main has none: the defaults");
   assert.deepEqual(jobVm(null, job)?.env, []);
 });
 
@@ -57,7 +57,7 @@ test("vm: a changed one is the human's to approve, and so is another build comma
   const main = validateConfig(withVm(VM, { build: "make tests" }));
   const keys = (/** @type {object} */ job) => weakenedChecks(main, validateConfig(job));
   assert.deepEqual(keys(withVm(VM, { build: "make tests" })), []);
-  assert.deepEqual(keys(withVm({ image: "a", setup: ["x"], start: [], network: "all", user: "factory", env: [], diskGb: 41, buildSize: "small" }, { build: "make tests" })),
+  assert.deepEqual(keys(withVm({ image: "a", setup: ["x"], start: [], network: "all", user: "factory", env: [], diskGb: 101, buildSize: "small" }, { build: "make tests" })),
     ["vm.image", "vm.setup", "vm.start", "vm.network", "vm.user", "vm.env", "vm.diskGb"], "the merge makes them main's");
   assert.deepEqual(keys({ ...withVm(VM, { build: "make tests" }), live: { vm: true } }), ["live.vm"]);
   const off = (/** @type {object} */ vm) => validateConfig(withVm({ on: false, ...vm }));

@@ -109,7 +109,7 @@ export async function runInVms(ctx, plan) {
         broken = ran.broken;
         stray.push(...ran.stray);
         return ran.whole || steps.some((st) => isTest(st) && !broken.has(String(st.component)))
-          ? await keepLayer(ctx, { repo, from: held.layer, vmName: name, job: owner.job, task: owner.task, setups: ran.setups, tree: code.tree, passing: !ran.whole }) : held;
+          ? await keepLayer(ctx, { repo, vm, from: held.layer, vmName: name, job: owner.job, task: owner.task, setups: ran.setups, tree: code.tree, passing: !ran.whole }) : held;
       });
     } finally { await room.release(); }
   };

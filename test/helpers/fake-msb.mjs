@@ -17,7 +17,7 @@ if (program === "systemd-run") {
   const r = spawnSync(args[at], args.slice(at + 1), { stdio: "inherit" });
   process.exit(r.status ?? 1);
 }
-if (program === "df") end(0, `Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda 9999999 ${read(join(state, "df"), 1_000_000)} 1 1% /`);
+if (program === "df") end(0, `Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda 9999999 ${read(join(state, "df"), 1_000_000)} ${read(join(state, "df-free"), 9_000_000)} 1% /`);
 if (program !== "msb") process.exit(0); // systemctl, useradd, chown, setcap …
 appendFileSync(join(state, "calls.jsonl"), `${JSON.stringify(args)}\n`);
 if (existsSync(join(state, "fail")) && new RegExp(readFileSync(join(state, "fail"), "utf8").trim()).test(args.join(" "))) end(1, "error: made to fail");

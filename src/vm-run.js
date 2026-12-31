@@ -96,7 +96,7 @@ export async function runBefore(ctx, { name, cores, vm, main, code, log, keys, s
       await bringIn(ctx, name, code, { logFile: log });
     }
     const red = ended.code !== 0 || changed.length > 0;
-    if (changed.length || ended.timedOut || ended.tooMuch || (red && step.kind !== "gate")) whole = false;
+    if (changed.length || ended.timedOut || ended.tooMuch || ended.diskFull || (red && step.kind !== "gate")) whole = false;
     if (step.kind === "setup" && !red && !files.length) has[component] = keys[component];
     if (red && step.kind !== "gate") broken.set(component, `its ${step.kind} is red`);
     await done(step, { ...ended, code: ended.code || (changed.length ? 1 : 0), ...(changed.length ? { changed } : {}) }, last);

@@ -8,7 +8,7 @@ import { GaveWay } from "./vm-pool.js";
 /** What a VM has used since its start: `cpu`, `steal`: seconds of all cores, `steal`: waiting for a core of this machine; `kills`: for want of memory.
  *  @typedef {{at: number, cpu: number, steal: number, usedGb: number, kills: number}} Sample */
 /** `waitedForCpu`: the share of the time it wanted a core and got none; `disturbed`: that was much, so its time says little; `limit`: what ended it.
- *  @typedef {{cpuSeconds?: number, peakGb?: number, waitedForCpu?: number, disturbed?: true, outOfMemory?: true, limit?: Limit}} Use */
+ *  @typedef {{cpuSeconds?: number, peakGb?: number, waitedForCpu?: number, disturbed?: true, outOfMemory?: true, diskFull?: true, limit?: Limit}} Use */
 /** It used all its CPU time, did nothing for a long time, or was still there after the longest time. @typedef {"cpu"|"idle"|"clock"} Limit */
 
 /** A run may take so many times its minutes on the clock: on a busy machine it gets its CPU time later. */

@@ -136,3 +136,8 @@ test("a setup whose files git does not ignore says so and runs again, until .git
   commit(s.jobWt, { ".gitignore": "*.log\nbuilt/\ngen/\n" });
   assert.equal(step((await s.check()).r, "test").code, 0);
 });
+
+test("a red step on a full disk says which setting to raise", async () => {
+  const s = await vmJob(core({ test: `echo 10 > ${msb.state}/df-free; exit 1` }));
+  try { assert.match(await s.text([], 1), /disk full: .* \[core test\]: raise `vm\.diskGb`/); } finally { msb.free(9_000_000); }
+});

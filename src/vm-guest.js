@@ -30,6 +30,16 @@ chown -R ${VM_USER.uid} ${GUEST.work} ${GUEST.out} ${GUEST.home}`;
 export const guestEnv = (ctx, vm) => ({ HOME: GUEST.home, ...STEP_ENV, FACTORY_RUN: `${GUEST.out}/run`,
   ...Object.fromEntries(vm.env.flatMap((name) => { const value = ctx.env[name]; return value === undefined ? [] : [[name, value]]; })) });
 
+/** Less than this is a full disk. */
+const FULL_KB = 100 * 1024;
+/** How full the disk of a VM is; `isFull`: false too when nobody can say. @param {Ctx} ctx @param {string} name @returns {Promise<{usedKb: number, isFull: boolean}>} */
+export async function diskOf(ctx, name) {
+  const df = await runInVm(ctx, name, "sync; df -Pk /", { root: true, cwd: "/", timeoutMs: 5 * 60_000 }), [, , used, free] = (df.stdout.trim().split("\n").at(-1) ?? "").split(/\s+/);
+  return { usedKb: Number(used) || 0, isFull: Number(free) < FULL_KB };
+}
+/** @param {VmSettings} vm */
+export const fullText = (vm) => `the disk of the VM is full (${vm.diskGb} GB): raise \`vm.diskGb\` in factory/project.json`;
+
 /**
  * Runs a command in a VM with its output and its end in the log. @param {Ctx} ctx @param {string} name @param {string} command
  * @param {{log: string, label: string|null, vm: VmSettings, root?: boolean, limit?: Parameters<typeof withLimits>[2] & {together?: number}} & Omit<NonNullable<Parameters<typeof runInVm>[3]>, "root"|"logFile">} opts `limit.together`: the minutes were for several runs, so many; `label`: "core setup"; null: the log names the command already; `limit`: its room and time (src/vm-limits.js), and the result says what it used
@@ -45,6 +55,10 @@ export async function vmRun(ctx, name, command, { log, label, vm, root = vm.user
   /** @type {Awaited<ReturnType<typeof run>> & import("./vm-limits.js").Use} */
   const ended = limit ? await withLimits(ctx, name, limit, run) : await run();
   if (ended.limit) await appendFile(log, `# time limit: ended ${limitText({ limit: ended.limit, cores: limit?.cores }, limit?.together ?? limit?.minutes ?? 0, limit?.together !== undefined)}\n`);
+  if (ended.code !== 0 && (await diskOf(ctx, name)).isFull) {
+    ended.diskFull = true;
+    await appendFile(log, `# ${fullText(vm)}\n`);
+  }
   return { ...ended, last };
 }
 
@@ -68,6 +82,7 @@ export async function installTools(ctx, name, vm, log) {
   if (made.code !== 0) throw new FactoryError(`the image ${vm.image} could not be prepared: ${oneLine(made.stderr.trim()).slice(-300)}`, 3);
   for (const command of vm.setup) {
     const r = await vmRun(ctx, name, command, { log, label: "vm setup", vm, root: true, cwd, timeoutMs: SETUP_MS });
+    if (r.diskFull) throw new FactoryError(`${fullText(vm)} – log: ${log}`, 3);
     if (r.code !== 0) throw new FactoryError(`vm.setup failed (${r.timedOut ? "over 60 min" : `exit ${r.code}`}): ${r.last} – log: ${log}`, 3);
   }
   // They run as root, but with the home of the steps' user: what they left there is theirs.

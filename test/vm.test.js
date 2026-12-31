@@ -110,3 +110,9 @@ test("vm: the sweep and the list know only names the factory gives", async () =>
   await removeVm(ctx, "fx-demo");
   await removeLayer(ctx, "fx-mine");
 });
+
+test("vm: why a VM did not start is msb's reason, not its hint", async () => {
+  const { ctx, opts } = setup(), { run } = ctx;
+  ctx.run = async (cmd, args, o) => cmd === "systemd-run" ? { code: 1, stdout: "", stderr: "error: failed to start \"x\"\n  → other: init failed: No space left on device (os error 28)\n  → run `msb logs --source system x` for full diagnostics\n" } : run(cmd, args, o);
+  await assert.rejects(createVm(ctx, { name: newVmName("abcd1234"), from: image, ...opts }), /^FactoryError: the VM did not start: other: init failed: No space left on device \(os error 28\) – run factory doctor$/);
+});

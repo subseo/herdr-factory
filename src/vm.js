@@ -59,7 +59,7 @@ export async function vmReady(ctx) {
 }
 
 /** What went wrong, without the marks of a terminal. @param {import("./ctx.js").RunResult} r */
-const reason = (r) => oneLine((r.stderr || r.stdout).trim().split("\n").at(-1) ?? "").replace(/^error: /, "") || `exit ${r.code}`;
+const reason = (r) => oneLine((r.stderr || r.stdout).trim().split("\n").filter((line) => !/^\s*→ run /.test(line)).at(-1) ?? "").replace(/^(error: |\s*→ )/, "") || `exit ${r.code}`;
 
 /** Is there a systemd of this user that gives the VMs their priority? @param {Ctx} ctx */
 const setPriority = async (ctx) => (await ctx.run("systemctl", ["--user", "set-property", "--runtime", SLICE, `CPUWeight=${WEIGHT}`])).code === 0;
