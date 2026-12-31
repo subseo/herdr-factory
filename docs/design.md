@@ -2299,6 +2299,8 @@ Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Verglei
 - **Kein VM-Manager als Dienst.** Der Pool sind Dateien mit einem Lock, wie vorher die Slots. Stirbt ein Prozess, ist sein Platz frei.
 - **Niemand hält eine VM, während er auf eine andere wartet.** Sonst könnten zwei Checks einander für immer blockieren.
 - **Limit und Budget rechnen in CPU-Zeit und Kernen.** Beides bedeutet damit auf einem schnellen und einem langsamen Rechner dasselbe. Wie viel ein Lauf brauchte, liest die CLI in der VM: Nur dort steht, wie lange er auf einen Kern gewartet hat.
+- **Schreiben in der VM wartet nicht auf die Platte des Rechners.** Sonst sind die Kerne fest zugeteilt, die Platte aber nicht: Ein Datenbank-Test, der allein 16 s braucht, lief neben anderen Checks über sein eigenes Limit von 75 s. Die VM wird
+  weggeworfen, ein Stromausfall schadet ihr nicht. Nur ein Stand wird vor dem Speichern wirklich geschrieben. Gemessen, je drei Paare gleichzeitig: 42 bis 44 s mit Warten, 19 bis 22 s ohne.
 - **Der Runner ist ein Programm, kein Agent.** Teure Tests zu starten braucht kein Urteil. Er läuft zuletzt und macht jedem Check Platz. Das Gate zählt ihn nicht: Es liest nur den Check des Jobs, der seine grünen Ergebnisse übernimmt.
 - **Das Archiv aus der VM liest die CLI selbst.** Projektcode hat es geschrieben, und `tar` folgt Links je nach Version anders.
 - **Der alte Weg bleibt für Projekte ohne `vm`,** bekommt aber nichts Neues.
