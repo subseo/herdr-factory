@@ -25,6 +25,8 @@ test("vm, for real: an image, a command, a layer, a VM from it, and nothing left
     await saveLayer(ctx, one, layer);
     await createVm(ctx, { name: two, from: { layer }, ...opts });
     assert.equal((await runInVm(ctx, two, "cat /proc/sys/kernel/pid_max")).stdout, "32768\n");
+    // Also the one that goes on after its layer was saved.
+    for (const vm of [one, two]) assert.match((await runInVm(ctx, vm, "grep ' / ' /proc/mounts")).stdout, /ext4 .*nobarrier/);
     assert.equal((await runInVm(ctx, two, "cat a")).stdout, "1000 /fx/home a 'b' $c\n");
     const start = Date.now();
     assert.equal((await runInVm(ctx, two, "sleep 60", { timeoutMs: 1500 })).timedOut, true);

@@ -68,6 +68,12 @@ const setPriority = async (ctx) => (await ctx.run("systemctl", ["--user", "set-p
  *  32768 is the most it takes. */
 const MORE_PIDS = "f=/proc/sys/kernel/pid_max; [ \"$(cat $f)\" -ge 32768 ] || echo 32768 > $f || :";
 
+/** Every fsync in a VM waits until this machine's disk has written it: 7 ms on an idle machine, 30 ms on a busy one, and a test with a database does it
+ *  a thousand times. The VM is thrown away, so nothing in it has to survive a power cut. Only ext4 knows the word: elsewhere it stays as it was. */
+const NO_DISK_WAIT = "mount -o remount,nobarrier / 2>/dev/null || :";
+/** A layer has to survive one: this writes what is in the VM to the disk of this machine. */
+const ON_DISK = "mount -o remount,barrier / 2>/dev/null; sync";
+
 /** Starts a VM. @param {Ctx} ctx @param {NewVm} vm */
 export async function createVm(ctx, { name, from, cores, memoryGb, minutes, network, src, objects }) {
   const start = ["create", "-q", ..."layer" in from ? ["--from-snapshot", from.layer, "--checkpoint", MEMBER] : [from.image, "--root-disk", `flat:${from.diskGb}G`],
@@ -79,7 +85,7 @@ export async function createVm(ctx, { name, from, cores, memoryGb, minutes, netw
     await removeVm(ctx, name);
     throw new FactoryError(`the VM did not start: ${reason(r)} – run factory doctor`, 3);
   }
-  await runInVm(ctx, name, MORE_PIDS, { root: true, cwd: "/", timeoutMs: 60_000 });
+  await runInVm(ctx, name, `${MORE_PIDS}; ${NO_DISK_WAIT}`, { root: true, cwd: "/", timeoutMs: 60_000 });
 }
 
 /** @param {Ctx} ctx @param {string} name */
@@ -107,7 +113,10 @@ export const fileFromVm = (ctx, name, command, file, maxBytes) =>
 
 /** Keeps the disk of a VM as a layer; the VM goes on. @param {Ctx} ctx @param {string} name @param {string} layer a name no layer has */
 export async function saveLayer(ctx, name, layer) {
+  const asRoot = { root: true, cwd: "/", timeoutMs: 10 * 60_000 };
+  await runInVm(ctx, name, ON_DISK, asRoot);
   const r = await ctx.run("msb", ["snapshot", "create", layer, "--sandbox", name, "--name", MEMBER, "-q"]);
+  await runInVm(ctx, name, NO_DISK_WAIT, asRoot);
   if (r.code !== 0) throw new FactoryError(`the VM could not be saved: ${reason(r)} – run factory doctor`, 3);
 }
 

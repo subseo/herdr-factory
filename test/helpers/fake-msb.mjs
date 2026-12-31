@@ -92,7 +92,8 @@ if (first === "exec") {
   const env = { PATH: process.env.PATH, HOME: join(root, "root"), FAKE_MSB: state, FAKE_MSB_USER: (opts["-u"] ?? ["root"])[0] };
   mkdirSync(env.HOME, { recursive: true });
   for (const pair of opts["-e"] ?? []) env[pair.slice(0, pair.indexOf("="))] = here(pair.slice(pair.indexOf("=") + 1));
-  const words = command.map(here);
+  // Never mounts anything on this machine, whoever runs the tests.
+  const words = command.map(here).map((w) => w.replace(/\bmount -o \S+ \S+/g, ":"));
   // Its commands run on this machine: nothing here may load or install something.
   if (/\b(curl|wget|apt-get|dnf|npx|npm install)\b/.test(command.join(" "))) end(1, "error: the fake installs nothing");
   // A login shell would read this machine's profile.

@@ -67,6 +67,16 @@ test("vm: a layer holds the disk, a VM starts from it, and it goes", async () =>
   await removeVm(ctx, two);
 });
 
+test("vm: writes do not wait for this machine's disk, only a layer is on it before it is saved", async () => {
+  const { ctx, opts } = setup(), name = newVmName("abcd1234"), from = msb.calls().length;
+  await createVm(ctx, { name, from: image, ...opts });
+  await saveLayer(ctx, name, "fx-abcd1234-lsync");
+  const said = msb.calls().slice(from).map((c) => c[0] === "snapshot" ? "save" : /remount,(\w+)(.*; sync)?/.exec(String(c.at(-1)))).flatMap((m) => m === null ? [] : m === "save" ? m : `${m[1]}${m[2] ? " sync" : ""}`);
+  assert.deepEqual(said, ["nobarrier", "barrier sync", "save", "nobarrier"]);
+  await removeVm(ctx, name);
+  await removeLayer(ctx, "fx-abcd1234-lsync");
+});
+
 test("vm: cores, memory, age and network are options of the start, below the priority of all VMs", async () => {
   const { ctx, opts } = setup();
   for (const [network, option] of /** @type {const} */ ([["public", "public"], ["all", "all"], ["off", "none"]])) {
