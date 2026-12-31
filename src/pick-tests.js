@@ -83,3 +83,17 @@ export function skipLine(root, { spec, project, title }) {
   const file = listLine(root, spec), parts = [`[${project}]`, file ?? "", ...title];
   return file === null || !title.length || parts.some((p) => p === "" || p !== p.trim() || /[›\r\n]/.test(p)) ? null : parts.join(" › ");
 }
+
+/**
+ * The tests of `red` that can be left out, with their lines. A line also fits every test whose path goes on after it (a group may be called
+ * like a test): such a test runs.
+ * @template {TestName & {id: string}} T @param {string} root @param {T[]} red @param {Map<string, TestName>} tests all that are known @returns {{test: T, line: string}[]}
+ */
+export function skipLines(root, red, tests) {
+  const all = [...tests.values()];
+  return red.flatMap((test) => {
+    const line = skipLine(root, test);
+    const more = (/** @type {TestName} */ t) => t.spec === test.spec && t.project === test.project && t.title.length > test.title.length && test.title.every((part, i) => t.title[i] === part);
+    return line === null || all.some(more) ? [] : [{ test, line }];
+  });
+}

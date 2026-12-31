@@ -1,7 +1,7 @@
 // Which UI tests a task's changes can concern (src/pick-tests.js): the table of the spec, one case for each row.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { listLine, pickSpecs, skipLine } from "../src/pick-tests.js";
+import { listLine, pickSpecs, skipLine, skipLines } from "../src/pick-tests.js";
 
 const spec = (/** @type {string} */ name) => `ui/e2e/${name}.spec.ts`;
 const [A, B, C, D] = ["a", "b", "c", "d"].map(spec);
@@ -79,4 +79,10 @@ test("pick the lines of Playwright's lists", () => {
   assert.equal(skipLine("ui/e2e", { ...name, project: "" }), "[] › a.spec.ts › list > 1 › shows # it");
   for (const title of [["a › b"], ["a\nb"], [" a"], ["a "], [""], []]) assert.equal(skipLine("ui/e2e", { ...name, title }), null, JSON.stringify(title));
   for (const project of ["a › b", "a]\n"]) assert.equal(skipLine("ui/e2e", { ...name, project }), null);
+});
+
+test("pick a test that is called like the start of another one's path is not left out: its line would take both", () => {
+  const t = (/** @type {string} */ id, /** @type {string[]} */ ...title) => ({ id, spec: A, project: "", title });
+  const red = [t("1", "list"), t("2", "list", "sorts"), t("3", "a › b")], all = new Map([...red, t("4", "list", "sorts")].map((x) => [x.id, x]));
+  assert.deepEqual(skipLines("ui/e2e", red, all).map((l) => [l.test.id, l.line]), [["2", "[] › a.spec.ts › list › sorts"]]);
 });

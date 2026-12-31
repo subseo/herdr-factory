@@ -17,9 +17,9 @@ import { isObject, readPlainText } from "./files.js";
 /** Names a UI step. @typedef {{component: string, command: string}} UiStep */
 
 /** @param {unknown} p @returns {p is string} a path inside the repo, as git writes it */
-const isPath = (p) => typeof p === "string" && p !== "" && !isAbsolute(p) && normalize(p) === p && p !== ".." && !p.startsWith("../") && !/[\0\n]/.test(p);
+export const isPath = (p) => typeof p === "string" && p !== "" && !isAbsolute(p) && normalize(p) === p && p !== ".." && !p.startsWith("../") && !/[\0\n]/.test(p);
 /** @param {unknown} v @returns {v is string[]} */
-const isStrings = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
+export const isStrings = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
 /** Is it a TestName? @param {unknown} v @returns {boolean} */
 const isName = (v) => isObject(v) && isPath(v.spec) && typeof v.project === "string" && isStrings(v.title);
 
