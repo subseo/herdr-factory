@@ -1,0 +1,43 @@
+// What a check says about its steps. The same for a check on this machine and one in VMs.
+import { stepKey } from "./affected.js";
+import { tooMuchText } from "./ctx.js";
+import { oneLine } from "./files.js";
+import { exitText } from "./job-command.js";
+import { placeOf } from "./queues.js";
+import { RAM_FULL } from "./ram-temp.js";
+import { laterLines } from "./task-budget.js";
+
+/** @typedef {import("./commands/check.js").StepResult} StepResult */
+
+/** A step that ran longer than this is named in the check's text (see "Fast checks" in the kit README). */
+export const SLOW_STEP_SECONDS = 300;
+
+/** Lines for the steps that ran slowly, plus one pointer line. Reused steps cost nothing; one over its time limit has a line of its own.
+ *  @param {{component?: string|null, kind: string, command: string, seconds: number, code?: number, reused?: string, timedOut?: true}[]} results */
+export function slowLines(results) {
+  const slow = results.filter((r) => !r.reused && !r.timedOut && r.seconds > SLOW_STEP_SECONDS);
+  if (!slow.length) return [];
+  return [...slow.map((r) => `  slow: ${r.component ?? "repo"} ${r.kind} took ${Math.round(r.seconds)}s: ${r.command}`),
+    "  slow steps cost every check: see \"Fast checks\" in factory/README.md"];
+}
+
+
+/**
+ * @param {{results: StepResult[], choices: Map<string, {lines: string[]}>, later: import("./task-budget.js").Later[], config: import("./config.js").ProjectConfig,
+ *   tasksOf: (step: StepResult) => string[]|null}} check `config`: REPO's; `tasksOf`: the tasks that changed the files of a red step
+ * @returns {string[]}
+ */
+export function stepLines({ results, choices, later, config, tasksOf }) {
+  const failed = results.filter((r) => r.code !== 0 && !r.timedOut && !r.tooMuch);
+  return [
+    ...results.filter((r) => r.flaky).map((r) => `  flaky: ${r.command} [${r.component ?? "repo"} ${r.kind}] failed with exit ${r.flaky?.code}, passed on rerun`),
+    ...results.flatMap((r) => (!r.reused || r.cut) && choices.get(stepKey(r))?.lines || []).map((line) => `  ${line}`),
+    ...laterLines(later, config),
+    ...slowLines(results),
+    ...results.filter((r) => r.timedOut).map((r) => `  time limit: ${r.command} [${r.component ?? "repo"} ${r.kind}] stopped after ${placeOf(config, r).minutes} min: find out what hangs, do not just run it again${r.firstCode === undefined ? "" : ` (the first run failed with exit ${r.firstCode})`}`),
+    ...results.filter((r) => r.tooMuch).map((r) => `  too much output: ${r.command} [${r.component ?? "repo"} ${r.kind}] stopped after ${tooMuchText()}: find out what prints so much`),
+    ...failed.map((r) => `  failed: ${r.command} [${r.component ?? "repo"} ${r.kind}] exit ${r.code}`),
+    ...results.flatMap((r) => { const tasks = tasksOf(r); return tasks ? [`  ${oneLine(String(r.component))} ${r.kind} is red; its files were changed by ${tasks.join(", ")}`] : []; }),
+    ...results.some((r) => r.code !== 0 && r.ramFull && !r.movedToDisk) ? [`  ${RAM_FULL}`] : [],
+  ];
+}

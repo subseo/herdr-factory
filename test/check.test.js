@@ -9,7 +9,7 @@ import { chmodSync, utimesSync, writeFileSync } from "node:fs";
 import { main } from "../src/cli.js";
 import { slotHolders, takeSlot } from "../src/slots.js";
 import { CLEAN_TREE, fingerprint, treeId } from "../src/code-state.js";
-import { slowLines, SLOW_STEP_SECONDS } from "../src/commands/check.js";
+import { slowLines, SLOW_STEP_SECONDS } from "../src/check-text.js";
 import { createCtx } from "../src/ctx.js";
 import { commit, git, writeFiles } from "./helpers/git-repo.js";
 import { startedJob, lastJson, setPicks } from "./helpers/job-setup.js";
