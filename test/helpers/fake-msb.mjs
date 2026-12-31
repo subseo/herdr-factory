@@ -17,6 +17,7 @@ if (program === "systemd-run") {
   const r = spawnSync(args[at], args.slice(at + 1), { stdio: "inherit" });
   process.exit(r.status ?? 1);
 }
+if (program === "df") end(0, `Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda 9999999 ${read(join(state, "df"), 1_000_000)} 1 1% /`);
 if (program !== "msb") process.exit(0); // systemctl, useradd, chown, setcap …
 appendFileSync(join(state, "calls.jsonl"), `${JSON.stringify(args)}\n`);
 if (existsSync(join(state, "fail")) && new RegExp(readFileSync(join(state, "fail"), "utf8").trim()).test(args.join(" "))) end(1, "error: made to fail");
@@ -63,7 +64,11 @@ if (first === "create") {
   for (const m of opts["--mount-dir"] ?? []) {
     const [host, guest] = m.split(":"), to = join(root, guest);
     rmSync(to, { recursive: true, force: true });
-    if (guest === "/fx/src") cpSync(host, to, { recursive: true });
+    if (guest === "/fx/src") {
+      cpSync(host, to, { recursive: true });
+      const alternates = join(to, "objects/info/alternates");
+      if (existsSync(alternates)) writeFileSync(alternates, readFileSync(alternates, "utf8").replaceAll("/fx/", `${root}/fx/`));
+    }
     else symlinkSync(host, to);
   }
   writeFileSync(join(vm(name), "meta.json"), JSON.stringify({ at: new Date().toISOString(), args }));

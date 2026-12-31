@@ -1,0 +1,146 @@
+// src/vm-layers.js: the snapshots checks start from.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { validateConfig } from "../src/config.js";
+import { FactoryError } from "../src/errors.js";
+import { fakeCtx } from "./helpers/fake-ctx.js";
+import { commit, git, makeRepo } from "./helpers/git-repo.js";
+import { installMsb } from "./helpers/vm-setup.js";
+import { layersOf, dropLayers, keepLayer, sweepLayers, useLayer } from "../src/vm-layers.js";
+import { createVm, newVmName, removeVm, runInVm } from "../src/vm.js";
+
+const msb = installMsb();
+const PROJECT = { version: 1, vm: { image: "debian:trixie", setup: ["echo tools >> /fx/tools"], diskGb: 20 },
+  components: { core: { paths: ["src/**", "package-lock.json"], setup: "echo setup >> /fx/work/setup.log", build: "cat src/a.js >> /fx/work/build.log", test: "true" } } };
+/** @param {object} [project] @param {{diskGb?: () => number|null}} [opts] */
+async function setup(project = PROJECT, opts = {}) {
+  const home = mkdtempSync(join(tmpdir(), "fx-home-"));
+  const repo = await makeRepo("my repo", { "factory/project.json": JSON.stringify(project), "src/a.js": "a\n", "package-lock.json": "1\n", ".gitignore": "*.log\n" });
+  const ctx = fakeCtx({ cwd: repo, home, ...opts }), log = join(home, "x.log");
+  ctx.sleep = () => new Promise((r) => { setTimeout(r, 2).unref(); });
+  const use = (/** @type {object} */ more = {}, /** @type {object} */ p = project) => {
+    const config = validateConfig(p);
+    return useLayer(ctx, { repo, config, vm: /** @type {any} */ (config.vm), job: "1", task: null, full: false, log, rank: 2, ...more });
+  };
+  /** A check of a job or task: a VM from its layer, something built in it, a new layer. @param {string} job @param {string|null} task @param {string} text */
+  const check = async (job, task, text) => {
+    const from = await use({ job, task }), name = newVmName("abcd1234");
+    await createVm(ctx, { name, from: { layer: from.layer.name }, cores: 1, memoryGb: 1, minutes: 5, network: "off", src: home, objects: home });
+    await runInVm(ctx, name, `echo ${text} >> built.log`);
+    const next = await keepLayer(ctx, { repo, from: from.layer, vmName: name, job, task, setups: from.layer.setups });
+    await removeVm(ctx, name);
+    await from.release();
+    return next;
+  };
+  const inLayer = (/** @type {string} */ layer, /** @type {string} */ path) => readFileSync(msb.file("layers", layer, `fx/${path}`), "utf8");
+  return { home, repo, ctx, use, check, inLayer, log, layers: () => msb.layers().filter((l) => l.startsWith(`fx-${layersOf(ctx, repo).id}-`)) };
+}
+
+test("layers: the base has the tools, main's code, the setups and the builds, and is made once for two at the same time", async () => {
+  const s = await setup();
+  const [one, two] = await Promise.all([s.use({ job: "1" }), s.use({ job: "2" })]);
+  assert.equal(one.layer.name, two.layer.name);
+  assert.deepEqual([one.layer.kind, one.layer.base], ["base", one.layer.name]);
+  assert.equal(s.inLayer(one.layer.name, "tools"), "tools\n", "once");
+  assert.equal(s.inLayer(one.layer.name, "work/setup.log"), "setup\n");
+  assert.equal(s.inLayer(one.layer.name, "work/build.log"), "a\n");
+  assert.deepEqual([s.layers().length, msb.vms().length], [1, 0]);
+  assert.equal(existsSync(msb.file("layers", one.layer.name, "fx/src")), false, "no mount in it");
+  assert.match(readFileSync(s.log, "utf8"), /tools/);
+});
+
+test("AC3 layers: a task starts from its own, else from its job's, else from the base; --full always from the base", async () => {
+  const s = await setup();
+  const task = await s.check("1", "t1", "task"), job = await s.check("1", null, "job");
+  const names = async (/** @type {object} */ more) => (await s.use(more)).layer;
+  assert.equal((await names({ task: "t1" })).name, task.layer.name);
+  assert.equal((await names({ task: "t2" })).name, job.layer.name);
+  assert.equal((await names({})).name, job.layer.name);
+  assert.deepEqual([(await names({ full: true })).kind, (await names({ job: "2" })).kind, (await names({ full: true, task: "t1" })).kind], ["base", "base", "base"]);
+  assert.deepEqual([task.layer.kind, job.layer.kind, task.layer.base], ["task", "job", (await names({ full: true })).name]);
+  assert.equal(s.inLayer(task.layer.name, "work/built.log"), "task\n");
+});
+
+test("AC4 layers: another image, setup or lockfile makes a new base, another start or network does not", async () => {
+  const s = await setup(), first = (await s.use()).layer.name;
+  assert.equal((await s.use({}, { ...PROJECT, vm: { ...PROJECT.vm, start: ["true"], network: "all" } })).layer.name, first);
+  assert.notEqual((await s.use({}, { ...PROJECT, vm: { ...PROJECT.vm, setup: ["true"] } })).layer.name, first);
+  assert.equal((await s.use()).layer.name, first, "both stay: two jobs may use them");
+  commit(s.repo, { "src/a.js": "b\n" });
+  assert.equal((await s.use({ full: true })).layer.name, first, "newer code on main is brought in by the check");
+  commit(s.repo, { "package-lock.json": "2\n" });
+  assert.notEqual((await s.use({ full: true })).layer.name, first);
+  const own = await s.check("1", "t1", "x");
+  assert.equal((await s.use({ task: "t1" })).layer.name, own.layer.name);
+  assert.equal((await s.use({ task: "t1" }, { ...PROJECT, vm: { ...PROJECT.vm, image: "fedora:43" } })).layer.kind, "base", "its own layer has another system in it");
+});
+
+test("AC16 layers: a layer goes when a newer one of the same task is there and nobody uses it any more", async () => {
+  const s = await setup(), one = await s.check("1", "t1", "one");
+  const two = await s.check("1", "t1", "two");
+  assert.ok(s.layers().includes(one.layer.name), "somebody still starts VMs from it");
+  await one.release();
+  assert.ok(!s.layers().includes(one.layer.name));
+  await two.release();
+  assert.ok(s.layers().includes(two.layer.name), "the newest stays");
+  assert.equal(s.inLayer(two.layer.name, "work/built.log"), "one\ntwo\n");
+  await dropLayers(s.ctx, s.repo, { job: "1", task: "t1" });
+  assert.deepEqual(s.layers(), [two.layer.base]);
+  for (const task of ["t1", "t2", null]) await (await s.check("1", task, "x")).release();
+  await (await s.check("2", null, "x")).release();
+  await dropLayers(s.ctx, s.repo, { job: "1" });
+  assert.equal(s.layers().length, 2, "the base and the other job's");
+});
+
+test("AC1 layers: what a killed command left goes at the next look: its hold, half a layer, one in no list", async () => {
+  const s = await setup(), base = await s.use(), { file } = layersOf(s.ctx, s.repo), dead = { pid: 1, boot: "another boot", ns: null, start: null };
+  const state = JSON.parse(readFileSync(file, "utf8")), id = layersOf(s.ctx, s.repo).id;
+  for (const name of [`fx-${id}-l1`, `fx-${id}-l2`, "fx-ffffffff-l3"]) await s.ctx.run("msb", ["create", "-q", "--name", name, "x"]).then(() => s.ctx.run("msb", ["snapshot", "create", name, "--sandbox", name, "--name", "one"])).then(() => s.ctx.run("msb", ["rm", "-f", name]));
+  state.items.push({ ...state.items[0], name: `fx-${id}-l1`, kind: "task", job: "1", task: "t1", ready: false, users: [{ token: "x", id: dead }] });
+  state.building = { key: "whatever", id: dead };
+  writeFileSync(file, JSON.stringify(state));
+  await sweepLayers(s.ctx, s.repo);
+  assert.deepEqual(s.layers(), [base.layer.name]);
+  assert.ok(msb.layers().includes("fx-ffffffff-l3"), "another project's stays");
+  await s.ctx.run("msb", ["snapshot", "remove", "--all", "fx-ffffffff-l3"]);
+});
+
+test("layers: a base whose setup is red says so and leaves nothing; a red build only leaves it colder", async () => {
+  const bad = await setup({ ...PROJECT, vm: { ...PROJECT.vm, setup: ["echo no such package >&2; exit 4"] } });
+  await assert.rejects(bad.use(), (e) => e instanceof FactoryError && e.code === 3 && /vm\.setup failed \(exit 4\).*no such package/.test(e.message));
+  assert.deepEqual([bad.layers(), msb.vms()], [[], []]);
+  await assert.rejects(bad.use(), /vm\.setup failed/, "the next one tries again");
+  const own = await setup({ ...PROJECT, components: { core: { ...PROJECT.components.core, setup: "exit 5" } } }), held = await own.use();
+  assert.deepEqual(held.layer.setups, {}, "the check runs it itself, and is red then");
+  const build = await setup({ ...PROJECT, components: { core: { ...PROJECT.components.core, build: "exit 1" } } });
+  assert.equal((await build.use()).layer.kind, "base");
+});
+
+test("AC16 layers: a layer that has grown by more than the base starts anew", async () => {
+  const s = await setup();
+  msb.used(1000);
+  await (await s.use()).release();
+  msb.used(1900);
+  const one = await s.check("1", "t1", "x");
+  assert.equal((await s.use({ task: "t1" })).layer.name, one.layer.name);
+  msb.used(2100);
+  await s.check("1", "t1", "x");
+  assert.equal((await s.use({ task: "t1" })).layer.kind, "base");
+  msb.used(1000);
+});
+
+test("AC16 layers: a full disk first takes the layers nobody uses, then stops with exit 3", async () => {
+  let free = 100;
+  const s = await setup(PROJECT, { diskGb: () => free });
+  const used = await s.check("1", "t1", "x"), idle = await s.check("1", "t2", "x");
+  await idle.release();
+  free = 10;
+  await assert.rejects(s.use(), (e) => e instanceof FactoryError && e.code === 3 && /10 GB/.test(e.message));
+  assert.ok(!s.layers().includes(idle.layer.name) && s.layers().includes(used.layer.name));
+  free = 100;
+  await s.use();
+  assert.equal(git(s.repo, "status", "--porcelain"), "");
+});

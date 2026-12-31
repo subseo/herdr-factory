@@ -1,0 +1,81 @@
+// What a VM gets before the steps run in it: the user, the tools (`vm.setup`), the services (`vm.start`) and each component's setup.
+import { createHash } from "node:crypto";
+import { appendFile } from "node:fs/promises";
+import { componentsFor } from "./affected.js";
+import { isManifest } from "./config.js";
+import { FactoryError } from "./errors.js";
+import { oneLine } from "./files.js";
+import { loggedRun } from "./job-command.js";
+import { STEP_ENV } from "./prepare.js";
+import { GUEST, VM_USER, createVm, runInVm } from "./vm.js";
+
+/** @typedef {import("./ctx.js").Ctx} Ctx */
+/** @typedef {import("./config.js").VmSettings} VmSettings */
+/** @typedef {import("./config.js").ProjectConfig} ProjectConfig */
+
+/** A setup may load a whole browser. */
+const SETUP_MS = 60 * 60_000;
+/** Files beside the manifests that say what a setup installs. */
+const TOOL_FILES = /(^|\/)(requirements[\w.-]*\.txt|rust-toolchain(\.toml)?|\.nvmrc|\.node-version|\.python-version|\.tool-versions|mise\.toml|pnpm-workspace\.yaml|\.npmrc|gradle\.lockfile)$/;
+
+/** The user, the folders and git's settings. The image has perhaps a user with this id: then that one it is. */
+const PREPARE = `set -e
+mkdir -p ${GUEST.work} ${GUEST.out} ${GUEST.home}
+getent passwd ${VM_USER.uid} >/dev/null 2>&1 || useradd -u ${VM_USER.uid} -d ${GUEST.home} -M ${VM_USER.name} || adduser -D -H -u ${VM_USER.uid} -h ${GUEST.home} ${VM_USER.name}
+printf '[safe]\\n\\tdirectory = *\\n[user]\\n\\tname = factory\\n\\temail = factory@localhost\\n[init]\\n\\tdefaultBranch = main\\n' > ${GUEST.home}/.gitconfig
+chown -R ${VM_USER.uid} ${GUEST.work} ${GUEST.out} ${GUEST.home}`;
+
+/** What a step has in its environment, and nothing else of this machine's. @param {Pick<Ctx, "env">} ctx @param {VmSettings} vm @returns {Record<string, string>} */
+export const guestEnv = (ctx, vm) => ({ HOME: GUEST.home, ...STEP_ENV, FACTORY_RUN: `${GUEST.out}/run`,
+  ...Object.fromEntries(vm.env.flatMap((name) => { const value = ctx.env[name]; return value === undefined ? [] : [[name, value]]; })) });
+
+/**
+ * Runs a command in a VM with its output and its end in the log. @param {Ctx} ctx @param {string} name @param {string} command
+ * @param {{log: string, label: string, vm: VmSettings, root?: boolean} & Omit<NonNullable<Parameters<typeof runInVm>[3]>, "root"|"logFile">} opts `label`: "core setup"
+ */
+export async function vmRun(ctx, name, command, { log, label, vm, root = vm.user === "root", env, ...opts }) {
+  await appendFile(log, `\n$ ${command}  [${label}]\n`);
+  let last = "";
+  const ended = await loggedRun(ctx, command, { cwd: GUEST.work, logFile: log, env: { ...guestEnv(ctx, vm), ...env }, ...opts }, async (c, o) => {
+    const r = await runInVm(ctx, name, c, { ...o, root });
+    last = oneLine((r.stderr.trim() || r.stdout.trim()).split("\n").at(-1) ?? "").slice(0, 300);
+    return r;
+  });
+  return { ...ended, last };
+}
+
+/** Starts a VM with its services. @param {Ctx} ctx @param {import("./vm.js").NewVm} start @param {VmSettings} vm @param {string} log */
+export async function openVm(ctx, start, vm, log) {
+  await createVm(ctx, start);
+  if (!("image" in start.from)) await startServices(ctx, start.name, vm, log);
+}
+
+/** Each command must end: a service goes to the background. @param {Ctx} ctx @param {string} name @param {VmSettings} vm @param {string} log */
+async function startServices(ctx, name, vm, log) {
+  for (const command of vm.start) {
+    const r = await vmRun(ctx, name, command, { log, label: "vm start", vm, root: true, cwd: GUEST.root + "/", timeoutMs: 5 * 60_000 });
+    if (r.code !== 0) throw new FactoryError(`vm.start failed (${r.timedOut ? "still running after 5 min: put a service in the background with &" : `exit ${r.code}`}): ${r.last} – log: ${log}`, 3);
+  }
+}
+
+/** Makes a fresh image ready: user, `vm.setup`, services. @param {Ctx} ctx @param {string} name @param {VmSettings} vm @param {string} log */
+export async function installTools(ctx, name, vm, log) {
+  const cwd = GUEST.root + "/", made = await runInVm(ctx, name, PREPARE, { root: true, cwd: "/", logFile: log });
+  if (made.code !== 0) throw new FactoryError(`the image ${vm.image} could not be prepared: ${oneLine(made.stderr.trim()).slice(-300)}`, 3);
+  for (const command of vm.setup) {
+    const r = await vmRun(ctx, name, command, { log, label: "vm setup", vm, root: true, cwd, timeoutMs: SETUP_MS });
+    if (r.code !== 0) throw new FactoryError(`vm.setup failed (${r.timedOut ? "over 60 min" : `exit ${r.code}`}): ${r.last} – log: ${log}`, 3);
+  }
+  if ((await runInVm(ctx, name, "git --version", { root: true, cwd })).code !== 0) throw new FactoryError("there is no git in the VM: add its installation to vm.setup in factory/project.json", 3);
+  await startServices(ctx, name, vm, log);
+}
+
+/**
+ * A key per component with a setup: its command and the files that say what it installs. Equal: what it installed is still right.
+ * @param {ProjectConfig} config @param {Map<string, string>} files of the code @returns {Record<string, string>}
+ */
+export function setupKeys(config, files) {
+  const told = [...files].filter(([path]) => isManifest(path) || TOOL_FILES.test(path)).sort(([a], [b]) => a < b ? -1 : 1);
+  return Object.fromEntries(Object.entries(config.components).flatMap(([name, { setup }]) => setup === null ? []
+    : [[name, createHash("sha256").update(JSON.stringify([setup, told.filter(([path]) => componentsFor(config, [path]).includes(name))])).digest("hex")]]));
+}
