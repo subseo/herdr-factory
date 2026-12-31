@@ -127,6 +127,8 @@ test("pick AC10 AC11 what is red since another task is left out, with a line; a 
   assert.equal(own.code, 1);
   assert.deepEqual(own.ran, [{ args: ["test", SKIP], tests: ["a1", "a2", "c2"] }, { args: ["test", SKIP, "--last-failed", ...TRACE], tests: ["a1"] }]);
   assert.deepEqual(s.red(), [["b1", "t1-a"], ["c1", "t3-c"]], "a task's check never changes the list");
+  assert.equal((await s.check("t2-b", "--full")).code, 1);
+  assert.deepEqual(s.red(), [["b1", "t1-a"], ["c1", "t3-c"]], "also not when it ran everything");
   // The job's own check: everything, and its result is the list.
   commit(s.jobWt, { "ui/src/app.ts": "job\n" });
   setUi(s.jobWt, "red", "c1", "c2");
@@ -323,6 +325,19 @@ test("pick AC12 factory merge keeps the map of the last full check, also of the 
     assert.deepEqual((await mergeJob(s)).warnings, []);
     assert.deepEqual(repoMap(s), { a: ["a.ts", "app.ts"], b: ["b.ts"], c: ["app.ts", "c.ts"] });
     assert.equal(git(s.repo, "status", "--porcelain"), "");
+  }
+});
+
+test("pick AC12 a recording of only some tests, or of a red run, never becomes the map", async () => {
+  for (const part of [{ cut: true }, { red: ["a.spec.ts:a1"] }, { red: null }]) {
+    const s = await uiJob({ files: HIDDEN });
+    writeFiles(s.repo, { [MAP]: "old" });
+    commit(s.jobWt, { "ui/src/a.ts": "a2\n" });
+    assert.equal((await s.check(null, "--full")).code, 0);
+    const file = join(s.jobDir, "ui-tests-check-2-ui.json");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), ...part }));
+    assert.deepEqual((await mergeJob(s)).warnings, [OLD_MAP], JSON.stringify(part));
+    assert.equal(readFileSync(join(s.repo, MAP), "utf8"), "old");
   }
 });
 
