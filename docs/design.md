@@ -2222,4 +2222,10 @@ git-Repos an. Ohne Last ist der Unterschied klein, deshalb fiel er bei 0.40.0 ni
 - **Ein Prozess, der weiterlebt, behält den Ordner,** z. B. der Daemon von Gradle. Ohne den Ordner scheiterten die nächsten Builds. Der Sweep holt ihn später.
   Ausnahme: Nach zu viel RAM geht der Ordner trotzdem, sonst hielte ein Prozess den Speicher ohne Grenze fest.
 - **Den Ordner löscht der Check selbst, auch nach einem Signal.** Nach `kill -9` nimmt ihn der nächste Test-Schritt irgendeines Projekts weg. Das geht nach dem Prozess in
-  `owner.json`, nicht nach dem Alter. Gelöscht wird mit `rm --one-file-system`, denn `rmSync` löscht auch, was ein Test im Ordner gemountet hat.
+  `owner.json`, nicht nach dem Alter. `rmSync` wird nirgends benutzt, denn es löscht auch, was ein Test im Ordner gemountet hat: Im Normalfall löscht das asynchrone `rm` von Node (es
+  bricht an einem Mount ab), beim Ende durch ein Signal `rm --one-file-system`.
+- **Ein roter Lauf, der mehr als 1 GB hinterlässt, bekommt für den zweiten Lauf die Platte.** Sonst könnten beide zusammen über 4 GB kommen, und einen dritten Lauf gibt es nicht. Ist er dann
+  grün, gilt er als flaky, denn am RAM lag es nicht.
+- **Der Ordner ist für jeden Schritt neu.** So hält nichts RAM, während ein Check auf den nächsten Slot wartet. Der Preis: Caches in `TMPDIR` (Jest, tsx) sind jedes Mal kalt. Verworfen:
+  ein Ordner pro Check.
+- **`tempInRam` zählt aus dem Haupt-Checkout,** wie `minFreeGb`: Es geht um die Maschine, nicht um den Code eines Jobs.

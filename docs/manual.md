@@ -51,7 +51,7 @@ Decisions and their reasons: [design.md](design.md) (German).
 |---|---|
 | **[herdr](https://herdr.dev)** with `hc` and `herdr-app` | The factory is built on it. Agents run in hc terminals that keep running after the session that started them, talk with `hc send` and wait with `hc wait`. herdr shows whether an agent works, waits or is blocked by a dialog, and the manager reacts to that. Each job gets its own space, each developer its own tab, and `--keep` lets herdr restore them after a reboot. The panel is a herdr mod. Jobs and tasks get their worktrees in herdr's worktree folder. |
 | **[Claude Code](https://claude.com/claude-code)** | The manager is always a Claude Code skill, and the other agents are Claude Code agent files. Subagents run with its Agent tool, and permissions live in `.claude/settings.json` and `.claude/settings.local.json`, so it needs version 2.1.211 or newer (Claude only: pi has no permission system, see [Presets](#presets)). By default every agent runs in Claude Code. Optional: **[pi](https://pi.dev)** with the pi-code package, which lets pi load the repo's `.claude/agents`, skills and hooks. pi-code is a third-party npm package ([source](https://github.com/ilovepixelart/pi-code)): with Pi on it runs each repo's `.claude` hooks under pi with your rights. You choose it once per machine with `factory settings`; with Pi on, `factory settings` installs the pinned version 1.10.3 into pi. A pi [preset](#presets) then runs a job's lead, developers and subagents in pi, on the models you name. |
-| **Linux** | Tested on Linux (Fedora). Other systems are untested. |
+| **Linux** | Used on Fedora and Ubuntu; the test suite runs on Ubuntu 24.04 for every change. Other systems are untested. |
 | **Node ≥ 22** and **pnpm** | The CLI is plain JavaScript with no build step and no runtime dependencies. It uses only Node's built-ins, including `parseArgs` and `node:test`. pnpm installs it from GitHub. |
 | **git ≥ 2.46** | Every job and every task works in its own worktree and branch. Merges, the merge queue and the history all run on git. The push guard resets push URLs with an empty value and uses `git config get/set/unset`, both new in git 2.46: on an older git no agent starts in a repo with a remote. Ubuntu 24.04 ships 2.43: use ppa:git-core/ppa. `factory doctor` checks the version. |
 | **`flock`** (util-linux) | Serializes the copy of build caches into new worktrees, so two worktrees don't copy a cache while a build writes it. `factory doctor` checks for it. |
@@ -561,16 +561,29 @@ data of a job are in one place, not in `/tmp`, which often is RAM.
 long on a busy disk. So the `test` and `e2e` steps of a check, and `factory test`, get a `TMPDIR` of their
 own in `/dev/shm/factory-<user id>/`, only while they run. The log says `# temp: RAM`, or
 `# temp: disk (<why>)` when the step works in the job's folder on disk instead:
-- `/dev/shm` is no RAM, runs no programs, or has less than 4 GB free,
+- `/dev/shm` is no RAM, runs no programs, or has less than 4 GB free for you. Newer systemd versions give one user
+  only 80 % of it (mount option `usrquota`), so the CLI takes a fifth of its size off: the log can say
+  `only 1.8 GB free` while `df` shows 8. A machine with 8 GB of memory always uses the disk,
 - less than 6 GB of memory is free,
 - one of the last 20 runs of the step left more than 1 GB there, or needed too much of it,
-- `"tempInRam": false` in `project.json`.
+- `"tempInRam": false` in the main checkout's `project.json` (a job's branch cannot change it).
+
+**The folder is new and empty for each step, and gone after it.** So:
+- A cache in `TMPDIR` starts cold in every step. Jest and tsx keep theirs there, Playwright and Node a small one.
+  Give a big one a fixed place that git ignores, e.g. Jest's `cacheDirectory`.
+- What `setup` or `gate` puts into `$TMPDIR` is not there for `test`. Use a folder in the worktree that git ignores.
+- It is another file system than the worktree: a test cannot `rename` or hard-link a file from one to the other.
+- What a red test leaves in `$TMPDIR` is gone. Write what you want to look at into the log or the test report.
+
+If your tests cannot live with that, set `tempInRam` to `false`.
 
 While the step runs, its folder may grow to 4 GB (1 GB when less than 2 GB of memory is free); beyond that the
 run is ended. After that, and after a red run with `/dev/shm` full, the step runs its second time on disk, as a
-whole, and green then does not count as `flaky`. `factory test` has no second run: it says to run it again.
+whole, and green then does not count as `flaky`. A red run that left more than 1 GB also gets the disk for its
+second run; green then is `flaky` as always. `factory test` has no second run: it says to run it again.
 A process that outlives the step and still has the folder as `TMPDIR`, such as the daemon of a build tool, keeps
-the folder until it ends (not after a run that needed too much RAM). Agents, `setup`, `gate` and `factory live` always have the disk. Without
+the folder until it ends (not after a run that needed too much RAM). In the step's result `tempGb` is what it left
+in RAM (missing: it had the disk from the start), `ramFull` says that it needed too much, `movedToDisk` that its next run had the disk. Agents, `setup`, `gate` and `factory live` always have the disk. Without
 `/dev/shm` (macOS) nothing changes.
 
 Nobody has to clean up:
@@ -584,14 +597,14 @@ Nobody has to clean up:
 | the next test step, `factory merge` or `/factory` start, in any repo | folders in RAM of checks that were killed |
 | every `factory merge` and `/factory` start | temp folders of merged and split jobs that were left over (a crash, `merge --keep`), and the screenshots that are due |
 
-`factory cleanup --old` does the last line by hand and lists each folder; with `--dry-run` it only shows
+`factory cleanup --old` does the last two lines by hand and lists each folder; with `--dry-run` it only shows
 what would go. The sizes are what `du` counts: blocks a copy-on-write file system shares with other
 folders do not come free, so the output says "up to".
 
 It never deletes anything of a job that is not merged or split (a paused one too), except with
 `task merge` and `cleanup --all`, and folders in RAM: these go with the process of their check. A folder also stays, with a `kept …` line, while a run or the task's
-developer uses it, when it is a link, when its `owner.json` names another repo or job, and, for a
-build folder, when git does not ignore it or tracks files in it. Specs, reviews, check results, logs
+developer uses it, when it is a link, when its `owner.json` names another repo or job, when nobody can tell
+whether its check still runs (one in RAM from a container), and, for a build folder, when git does not ignore it or tracks files in it. Specs, reviews, check results, logs
 and designs always stay.
 
 Files a container wrote belong to a sub-uid of yours, and `rm` may not delete them. Then the CLI runs
@@ -907,6 +920,20 @@ with `chosen.png` is the ui-reviewer's job.
 2. the `gate` steps (format, lint, type check): the top-level ones and the component's,
 3. `test` and `e2e`.
 
+All kinds of tests and checks at a glance (the [test kinds](#spec-writer-l-and-m-with-a-spec-check) of a spec in brackets):
+
+| What | Proves | Runs | Temp files |
+|---|---|---|---|
+| `gate` | format, lint, types | in every check, first | disk |
+| `test` (`[unit]`, `[integration]`) | the code of one component | in a check, when the diff touches the component; `--full`: always | RAM |
+| `e2e` (`[e2e]`) | the UI in a browser, the backend mocked | like `test` | RAM |
+| [`factory test`](#tests-outside-a-check) | what you give it, also many times to find a flaky test | by hand; no gate counts it | RAM |
+| [`factory live`](#approval) (`[live]`) | the real running app, one at a time on the machine | by the lead before the gate | disk |
+| `[review]`, `[manual]` | what no command can see | a reviewer or you | – |
+
+A red `test` or `e2e` step runs a second time by itself (see "Flaky steps" below). Why test steps work in RAM and what that means for your tests:
+[Temp folders](#temp-folders-and-old-data).
+
 Every step (the rerun of a failed one too) runs with `CI=true` on top of the check's own
 environment: a check in a background terminal has no TTY, and tools that would ask a question
 there run non-interactively instead of aborting (pnpm: `ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY`).
@@ -1115,7 +1142,7 @@ holder. If a slot cannot be given back, it says
 The slots are machine-wide, across all jobs and repos (`check-short`, `check-mid` and `check` for
 `long` in `~/.cache/factory/slots/`; a check of an older CLI holds a slot of `long`). **What** runs
 comes from the `project.json` of the worktree that is checked. **Where** it waits, how long it may
-run and `minFreeGb` come from the main checkout's `factory/project.json`, as the file is on disk. So
+run, `minFreeGb` and `tempInRam` come from the main checkout's `factory/project.json`, as the file is on disk. So
 a change there counts for every open job from its next check on, and a job cannot change its own
 limits. When that file cannot be read, the check says so and uses the default queues. Give every
 repo the same `queues` slots, the same `maxLive` and the same `minFreeGb`: the largest size is the
@@ -2249,7 +2276,7 @@ projects one code). A `codes.json` with one code for two repos is refused (exit 
 | `maxParallel` | 3 | jobs that hold a slot (not `waiting` or `needs-human`) at once |
 | `queues.<name>` | `short` 4 slots, 10 min; `mid` 2, 20; `long` 2, 30 | per queue `slots` (check steps and `factory test` runs at once on this machine) and `minutes` (the time limit of one run, for `factory test` of all its runs together), see [Checks](#checks) |
 | `minFreeGb` | 8 | a `mid` or `long` step waits for this much free memory (GB) while another one runs; `0`: no such wait |
-| `tempInRam` | `true` | test steps have their temp folder in RAM when the machine has room, see [Temp folders](#temp-folders-and-old-data) |
+| `tempInRam` | `true` | test steps have their temp folder in RAM when the machine has room; the main checkout's value counts, see [Temp folders](#temp-folders-and-old-data) |
 | `maxChecks` | none | outdated: counts as `queues.long.slots` only when that is missing. `factory update` moves it there |
 | `maxLive` | 1 | `factory live` app runs at once on this machine |
 | `components.<name>` | detected | `paths` (globs), `setup`, `gate` (list), `test`, `e2e` |
