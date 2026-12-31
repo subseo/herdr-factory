@@ -24,7 +24,7 @@ const SAFE = new Set(["--project", "--workers", "-j", "--grep", "-g", "--grep-in
 const UNSAFE = /\b(?:maxFailures|globalTimeout|shard|readFile(?:Sync)?)\b/;
 const EXTENSIONS = ["ts", "js", "mts", "mjs", "cts", "cjs"];
 /** Packages a config may import: none of them holds settings of its own. */
-const PACKAGES = ["@playwright/test", "@playwright/test/reporter", "playwright", "playwright/test", "dotenv"];
+export const PACKAGES = ["@playwright/test", "@playwright/test/reporter", "playwright", "playwright/test", "dotenv"];
 /** What may stand before `playwright test` in a script: it runs in the same folder and gets all options. */
 const STARTER = /^(?:(?:[A-Za-z_]\w*=[\w@%+:,./-]*|cross-env|npx|pnpm\s+exec|xvfb-run|-a)\s+)*$/;
 
@@ -159,7 +159,7 @@ async function checkScript(repo, folder, scripts, name) {
 }
 
 /** The files `import … from "<name>"` can mean: a .js there is often a .ts on disk. @param {string} path */
-const filesOf = (path) => [path, ...EXTENSIONS.flatMap((e) => [`${path}.${e}`, join(path, `index.${e}`)]), path.replace(/\.([mc]?)js$/, ".$1ts")];
+export const filesOf = (path) => [path, ...EXTENSIONS.flatMap((e) => [`${path}.${e}`, join(path, `index.${e}`)]), path.replace(/\.([mc]?)js$/, ".$1ts")];
 
 /** The config in this folder and what it imports have none of UNSAFE. @param {string} repo @param {string} folder */
 async function checkConfig(repo, folder) {
