@@ -1,7 +1,7 @@
 // @ts-check
 // For this project's Playwright tests: writes down which source files the browser ran in each test, so that the check of a task runs only
 // the UI tests its changes can concern ("Which UI tests a task check runs" in the manual of herdr-factory). It needs Chromium and a build
-// with source maps, and two lines in a fixture every test has:
+// with source maps (for Vite `build: { sourcemap: "hidden" }`), and two lines in a fixture every test has:
 //   const done = await testMap(page, testInfo);
 //   await use(…);
 //   await done();
@@ -54,12 +54,29 @@ function filesOf(name, base, from, repo) {
   return found.map((f) => relative(repo, f).split(sep).join("/")).filter((f) => !f.startsWith("../") && !f.includes("node_modules"));
 }
 
-/** Throws when a script names a source map that cannot be read. @param {string} url @param {string} source @param {string} from @param {string} repo @returns {Promise<FilesAt|null>} */
-async function readScript(url, source, from, repo) {
+/**
+ * A script that names no source map: its own path is the file, or the map lies beside it (`sourcemap: "hidden"`). Null for one that is none
+ * of this app: of a tool, of another site, or part of the page itself. Throws for one of the app that nobody can place.
+ * @param {string} url @param {string} page its URL @param {string} from @param {string} repo @returns {Promise<{files: string[]}|{payload: any}|null>}
+ */
+async function unnamed(url, page, from, repo) {
+  const { protocol, hostname, origin, pathname } = new URL(url);
+  if (!protocol.startsWith("http") || pathname.startsWith("/@") || pathname.includes("/node_modules/") || !/\.\w+$/.test(pathname) || pathname.endsWith(".html")) return null;
+  const files = [...filesOf(pathname, url, from, repo), ...filesOf(`/public${pathname}`, url, from, repo)];
+  if (files.length) return { files };
+  if (!["localhost", "127.0.0.1", "[::1]"].includes(hostname) && (!page.startsWith("http") || new URL(page).origin !== origin)) return null;
+  // A preview server answers with its page when there is none: no JSON.
+  return { payload: await (await fetch(`${origin}${pathname}.map`)).json() };
+}
+
+/** Throws when the source map of a script cannot be read. @param {string} url @param {string} source @param {string} page @param {string} from @param {string} repo @returns {Promise<FilesAt|null>} */
+async function readScript(url, source, page, from, repo) {
   const link = /\/\/[#@]\s*sourceMappingURL=(\S+)\s*$/.exec(source)?.[1];
-  if (link === undefined) return null;
-  const at = new URL(link, url);
-  const payload = await (await fetch(at)).json();
+  const other = link === undefined ? await unnamed(url, page, from, repo) : null;
+  if (link === undefined && !other) return null;
+  if (other && "files" in other) return () => other.files;
+  const at = new URL(link ?? `${new URL(url).pathname}.map`, url);
+  const payload = other?.payload ?? await (await fetch(at)).json();
   const map = new SourceMap(payload), base = at.protocol === "data:" ? url : at.href;
   const lines = [0];
   for (let i = source.indexOf("\n"); i >= 0; i = source.indexOf("\n", i + 1)) lines.push(i + 1);
@@ -118,7 +135,7 @@ export async function testMap(page, testInfo, { wait = WAIT_MS } = {}) {
       if (!source) continue;
       const key = `${source.length} ${url}`;
       let script = scripts.get(key);
-      if (!script) scripts.set(key, script = readScript(url, source, from, repo));
+      if (!script) scripts.set(key, script = readScript(url, source, p.url(), from, repo));
       const filesAt = await script.catch((e) => {
         scripts.delete(key);
         throw e;

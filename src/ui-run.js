@@ -61,7 +61,7 @@ export async function chooseTests(ctx, { repo, dir, jobDir, config, steps, plays
     const choice = { list: pick.specs?.map((s) => relative(map.root, s)) ?? null, skip: left.map((l) => l.line), skipSpecs: left.map((l) => l.test.spec),
       expects: [...map.tests].some(([id, t]) => sure.has(t.spec) && map.uses.has(t.spec) && !skipped.has(id)) };
     const why = pick.specs ? count(own.length, "changed file") : pick.whole;
-    const line = `${component} ${step.kind}: ${pick.specs ? `${pick.picked} of ${pick.of} specs` : `all ${count(pick.of, "spec")}`} (${why})${left.length ? `, ${count(left.length, "test")} left out` : ""}`;
+    const line = `${component} ${step.kind}: ${pick.specs ? `${pick.picked} of ${pick.of} specs` : pick.of ? `all ${count(pick.of, "spec")}` : "all specs"} (${why})${left.length ? `, ${count(left.length, "test")} left out` : ""}`;
     choices.set(stepKey(step), { ...choice, line: [line, ...left.length ? [`left out: ${count(left.length, "test")} red since ${oneLine([...new Set(left.map((l) => l.test.since))].sort().join(", "))} `
       + `(${relative(repo, join(jobDir, RED_TESTS))})`] : []].join("\n  ") });
     if (!choice.list && !left.length) {

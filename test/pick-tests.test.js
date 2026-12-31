@@ -58,7 +58,7 @@ test("pick a file that specs import and the app uses too goes by both; types onl
 });
 
 test("pick AC7 the whole suite: nothing known, more than 70 % of the tests, a name that is no line of a list", () => {
-  assert.equal(specs(pick(["ui/src/d.ts"], { map: { root: "ui/e2e", uses: new Map(), tests: new Map() } })), "whole: the map has no spec");
+  assert.equal(specs(pick(["ui/src/d.ts"], { map: { root: "ui/e2e", uses: new Map(), tests: new Map() } })), "whole: of no spec all files are known: has the tested build source maps?");
   assert.deepEqual(specs(pick([A, B])), [A, B]);
   assert.equal(specs(pick([A, B, D])), "whole: the changes concern 8 of 10 tests");
   assert.equal(specs(pick([])), "whole: no file of the component has changed");

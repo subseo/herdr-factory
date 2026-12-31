@@ -120,15 +120,34 @@ test("pick the files whose functions ran, through the bundle's source map: over 
   assert.deepEqual(lines(out)[2].files, ["ui/src/App.tsx"]);
 });
 
-test("pick a source map that cannot be read is lost, a script without one says nothing, another browser sees nothing", async () => {
+test("pick a script that names no source map: its own file, the map beside it (sourcemap: hidden), or lost; not one of a tool or another site", async () => {
+  const { repo, out, info } = setup();
+  writeFiles(repo, { "ui/public/vendor/old.js": "" });
+  const { code, map } = bundle(["../../../src/List.tsx", "../../../src/App.tsx"]);
+  // A preview server answers every path it does not know with its page.
+  const server = createServer((req, res) => res.end(req.url === "/assets/index.js.map" ? map : "<!doctype html>"));
+  await new Promise((r) => server.listen(0, "127.0.0.1", () => r(null)));
+  try {
+    const here = `http://127.0.0.1:${/** @type {any} */ (server.address()).port}`;
+    for (const [url, files, lost] of /** @type {[string, string[], true?][]} */ ([
+      [`${here}/assets/index.js`, ["ui/src/List.tsx"]], [`${here}/src/App.tsx?t=1`, ["ui/src/App.tsx"]], [`${here}/vendor/old.js`, ["ui/public/vendor/old.js"]],
+      [`${here}/assets/other.js`, [], true], [`${here}/@vite/client`, []], [`${here}/node_modules/x/index.js`, []], ["https://cdn.example/x.js", []], [`${here}/`, []]])) {
+      await withMap(out, async () => { await (await testMap(fakePage({ url: `${here}/#a`, scripts: [{ url, source: code, functions: functions(code, [0]) }] }), info))(); });
+      const line = lines(out).at(-1);
+      assert.deepEqual([line.files, line.lost], [files, lost], url);
+    }
+  } finally { server.close(); }
+});
+
+test("pick a source map that cannot be read is lost, another browser sees nothing", async () => {
   const { out, info } = setup();
-  const bad = "function f0(){}\n//# sourceMappingURL=data:application/json,<html>", none = "function f0(){}";
+  const bad = "function f0(){}\n//# sourceMappingURL=data:application/json,<html>";
   await withMap(out, async () => {
     for (const page of [fakePage({ scripts: [{ url: "http://localhost/a.js", source: bad, functions: functions(bad, [0]) }] }),
-      fakePage({ scripts: [{ url: "http://localhost/b.js", source: none, functions: functions(none, [0]) }] }), fakePage({ browser: "firefox" })])
+      fakePage({ browser: "firefox" })])
       await (await testMap(page, info))();
   });
-  assert.deepEqual(lines(out).map((l) => [l.files, l.lost]), [[[], true], [[], undefined], [null, undefined]]);
+  assert.deepEqual(lines(out).map((l) => [l.files, l.lost]), [[[], true], [null, undefined]]);
 });
 
 test("pick the recorder has none of the words that make the factory distrust a Playwright config", () => {

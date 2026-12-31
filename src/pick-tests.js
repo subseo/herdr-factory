@@ -46,7 +46,7 @@ export function pickSpecs({ map, changed, added, planFiles, onDisk, users, unsur
   // Without an entry: new, never green in a whole run, without the recorder, or no spec at all.
   const unknown = onDisk.filter((f) => !uses.has(f) && below(root, f) && CODE.test(f) && (!users.has(f) || isSpec(f)));
   const of = entries.length + unknown.filter(isSpec).length;
-  if (!entries.length) return { whole: "the map has no spec", of };
+  if (!entries.length) return { whole: "of no spec all files are known: has the tested build source maps?", of };
   if (!changed.length) return { whole: "no file of the component has changed", of };
 
   const home = sharedFolder([...uses.keys()]);
