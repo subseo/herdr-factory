@@ -2,7 +2,8 @@
 // --full run everything (src/ui-run.js), all the way through the commands.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main } from "../src/cli.js";
 import { commit, git, writeFiles } from "./helpers/git-repo.js";
@@ -236,4 +237,136 @@ test("pick what an earlier task added is in the map by that task's own check, on
   const r = await s.check("t3-c");
   assert.deepEqual(r.ran, [{ args: ["test", LIST], tests: ["a1", "a2"] }]);
   assert.equal(git(s.taskWt("t3-c"), "status", "--porcelain"), "", "nothing of it lies in the worktree");
+});
+
+const STAYS = /red-tests\.json stays as it is: no check of t1-a at [0-9a-f]{7} without uncommitted changes/;
+
+test("pick AC10 task merge puts the task's last check on the list: what it left red is left out for others, what it made green is not", async () => {
+  const s = await uiJob();
+  await s.start("t1-a", { "ui/src/a.ts": "a2\n" });
+  await s.start("t2-b", { "ui/src/app.ts": "app2\n" });
+  installUi(s.taskWt("t1-a"));
+  setUi(s.taskWt("t1-a"), "red", "a1");
+  assert.equal((await s.check("t1-a")).code, 1);
+  assert.deepEqual(s.red(), []);
+  const merged = await s.run("task", "merge", "001-export", "t1-a");
+  assert.equal(merged.code, 0, merged.json.error);
+  assert.deepEqual(merged.json.uiTests, ["t1-a leaves 1 UI test red: a1. The checks of other tasks leave it out, the job's own check runs it"]);
+  assert.deepEqual(s.red(), [["a1", "t1-a"]]);
+  assert.deepEqual((await s.check("t2-b")).ran.map((r) => r.tests), [["a2", "b1", "c1", "c2"]]);
+  // t3 has the spec in its line, so it runs there. Green there, it stays on the list until t3 is merged.
+  await s.start("t3-c", { "ui/e2e/a.spec.ts": UI_FILES["ui/e2e/a.spec.ts"] + "\n" });
+  assert.deepEqual((await s.check("t3-c")).ran.map((r) => r.tests), [["a1", "a2"]]);
+  commit(s.taskWt("t2-b"), { "ui/src/app.ts": "app3\n" });
+  assert.equal((await s.check("t2-b")).step.leftOut.length, 1);
+  assert.deepEqual((await s.run("task", "merge", "001-export", "t3-c")).json.uiTests, undefined);
+  assert.deepEqual(s.red(), []);
+  commit(s.taskWt("t2-b"), { "ui/src/app.ts": "app4\n" });
+  assert.deepEqual((await s.check("t2-b")).ran.map((r) => r.tests), [ALL]);
+});
+
+test("pick AC10 the check at the merged commit may have reused its UI step: that one's tests count", async () => {
+  const s = await uiJob();
+  putRed(s, "a1", "t2-b");
+  await s.start("t1-a", { "ui/e2e/a.spec.ts": UI_FILES["ui/e2e/a.spec.ts"] + "\n" });
+  writeFiles(s.jobDir, { "plan.md": PLAN.replace("ui/src/a.ts,", "ui/src/a.ts, ui/e2e/a.spec.ts, src/x.ts,") });
+  assert.deepEqual((await s.check("t1-a")).ran.map((r) => r.tests), [["a1", "a2"]]);
+  commit(s.taskWt("t1-a"), { "src/x.ts": "x\n" });
+  const second = await s.check("t1-a");
+  assert.deepEqual([second.ran, second.step.reused], [[], "check-t1-a-1"]);
+  assert.equal((await s.run("task", "merge", "001-export", "t1-a")).code, 0);
+  assert.deepEqual(s.red(), []);
+});
+
+test("pick AC10 no check at the merged commit: the list stays, and the merge says so when there is one", async () => {
+  for (const listed of [true, false]) {
+    const s = await uiJob();
+    if (listed) putRed(s, "a1", "t2-b");
+    await s.start("t1-a", { "ui/src/a.ts": "a2\n" });
+    await s.check("t1-a");
+    commit(s.taskWt("t1-a"), { "ui/src/a.ts": "a3\n" });
+    const r = await s.run("task", "merge", "001-export", "t1-a");
+    assert.equal(r.code, 0);
+    if (listed) assert.match(r.json.uiTests[0], STAYS);
+    else assert.equal(r.json.uiTests, undefined);
+    assert.deepEqual(s.red(), listed ? [["a1", "t2-b"]] : []);
+  }
+});
+
+const MAP = "factory/log/test-map-ui.json", OLD_MAP = "the map of the UI tests of ui stays the old one: the job's last full check has no recording of the whole step";
+/** Merges the job into main; `check`: its full check's own arguments. @param {any} s */
+async function mergeJob(s) {
+  writeFiles(s.jobDir, { "spec.md": "spec", "decision.md": "APPROVE", "follow-ups.md": "None.\n" });
+  const b = s.board();
+  b.jobs[0].stage = "merge-queue";
+  b.mergeQueue = ["001-export"];
+  writeFileSync(join(s.repo, "factory/board.json"), JSON.stringify(b));
+  const r = await s.run("merge", "001-export", "--keep");
+  assert.equal(r.code, 0, r.json.error);
+  return r.json;
+}
+const HIDDEN = { "factory/.gitignore": "jobs/\nboard.json\nlog/\n*.lock\n" };
+/** The repo's map: the files of each spec. @param {any} s */
+function repoMap(s) {
+  const m = JSON.parse(readFileSync(join(s.repo, MAP), "utf8"));
+  return Object.fromEntries(Object.entries(m.specs).map(([spec, x]) => [spec.slice(7, 8), /** @type {any} */ (x).uses.map((/** @type {number} */ i) => m.files[i].slice(7))]));
+}
+
+test("pick AC12 factory merge keeps the map of the last full check, also of the check whose step that one reused", async () => {
+  for (const reuse of [false, true]) {
+    const s = await uiJob({ files: HIDDEN });
+    writeFiles(s.repo, { [MAP]: "old" });
+    commit(s.jobWt, { "ui/src/a.ts": "a2\n", "ui/e2e/b.spec.ts": specFile({ b1: ["b.ts"] }) });
+    if (reuse) assert.equal((await s.check(null)).ran.length, 1);
+    const full = await s.check(null, "--full");
+    assert.deepEqual([full.code, full.step.reused], [0, reuse ? "check-2" : undefined]);
+    assert.deepEqual((await mergeJob(s)).warnings, []);
+    assert.deepEqual(repoMap(s), { a: ["a.ts", "app.ts"], b: ["b.ts"], c: ["app.ts", "c.ts"] });
+    assert.equal(git(s.repo, "status", "--porcelain"), "");
+  }
+});
+
+test("pick AC12 the map of the repo is enough for a job's first task check", async () => {
+  const s = await uiJob({ files: HIDDEN });
+  mkdirSync(join(s.repo, "factory/log"), { recursive: true });
+  renameSync(join(s.jobDir, "ui-tests-check-1-ui.json"), join(s.repo, MAP));
+  await s.start("t1-a", { "ui/src/a.ts": "a2\n" });
+  assert.deepEqual((await s.check("t1-a")).ran.map((r) => r.tests), [["a1", "a2"]]);
+});
+
+test("pick AC12 without a recording, or below a link, factory merge writes nothing and says so when there is a map; the job is merged", async () => {
+  const s = await uiJob({ files: HIDDEN, map: false });
+  installUi(s.jobWt);
+  setUi(s.jobWt, "mode", "norecorder");
+  commit(s.jobWt, { "ui/src/a.ts": "a2\n" });
+  assert.equal((await s.check(null, "--full")).code, 0);
+  writeFiles(s.repo, { [MAP]: "old" });
+  assert.deepEqual((await mergeJob(s)).warnings, [OLD_MAP]);
+  assert.equal(readFileSync(join(s.repo, MAP), "utf8"), "old");
+
+  const none = await uiJob({ files: HIDDEN, map: false });
+  installUi(none.jobWt);
+  setUi(none.jobWt, "mode", "norecorder");
+  commit(none.jobWt, { "ui/src/a.ts": "a2\n" });
+  assert.equal((await none.check(null, "--full")).code, 0);
+  assert.deepEqual((await mergeJob(none)).warnings, []);
+
+  for (const what of ["factory/log", MAP]) {
+    const l = await uiJob({ files: HIDDEN }), away = mkdtempSync(join(tmpdir(), "fx-away-"));
+    commit(l.jobWt, { "ui/src/a.ts": "a2\n" });
+    assert.equal((await l.check(null, "--full")).code, 0);
+    if (what === MAP) {
+      writeFileSync(join(away, "x"), "old");
+      mkdirSync(join(l.repo, "factory/log"), { recursive: true });
+      symlinkSync(join(away, "x"), join(l.repo, MAP));
+    } else {
+      rmSync(join(l.repo, what), { recursive: true, force: true });
+      symlinkSync(away, join(l.repo, what));
+    }
+    const { warnings } = await mergeJob(l);
+    assert.equal(warnings.length, 1, what);
+    assert.match(warnings[0], /^the map of the UI tests of ui is not kept: .*(factory\/log|test-map-ui\.json) is a link or no (folder|plain file)/);
+    if (what === MAP) assert.equal(readFileSync(join(away, "x"), "utf8"), "old");
+    assert.ok(!existsSync(join(away, "test-map-ui.json")), what);
+  }
 });

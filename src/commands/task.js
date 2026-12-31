@@ -20,6 +20,8 @@ import { jobMeta } from "../job-meta.js";
 import { assertStatusReadable, clearPendingReport, readLeadTasks, setLeadTask, writeStatus } from "../status-file.js";
 import { codexRole, jobPreset, usesCodex } from "../presets.js";
 import { assertNotPaused } from "../restart.js";
+import { RED_TESTS } from "../red-tests.js";
+import { redAfterMerge } from "../ui-run.js";
 import { cleanedLine, cleanTask, keptLines } from "../old-data.js";
 import { ACCEPTANCE, blobsAt, changedTestFiles, isTestTask, notStarted, readAcceptance, readAcs, textsAt, uncovered } from "../test-tasks.js";
 import { guardPushes } from "../push-guard.js";
@@ -294,6 +296,7 @@ register("task merge", {
     if (foreign.length)
       throw new FactoryError(`${task.id} changed files outside its task line (${task.files.join(", ")}): ${foreign.join(", ")}. If they belong to the task, add them to its line in plan.md and run factory task merge again`, 3, { foreign });
     await assertNoOpenMerge(ctx, jp.worktree);
+    const tip = await headSha(ctx, jp.worktree, tp.branch);
     const r = await ctx.run("git", ["merge", "--no-ff", "-m", `Merge ${task.id} (factory job ${job.id})`, tp.branch], { cwd: jp.worktree });
     if (r.code !== 0) {
       const conflicts = await conflictFiles(ctx, jp.worktree);
@@ -310,12 +313,14 @@ register("task merge", {
       j.testFiles = { ...j.testFiles, ...Object.fromEntries(blobs) };
       j.testTasks = { ...j.testTasks, [task.id]: { ...j.testTasks?.[task.id], merged: sha } };
     });
+    // The test-writer's tests are red until the developer is done: no check is asked of it.
+    const uiTests = testTask ? [] : await redAfterMerge(jp.dir, task.id, tip).catch((e) => [`${RED_TESTS} was not changed: ${e instanceof Error ? e.message : String(e)}`]);
     // Last: the task is merged, whatever happens to its old files.
     const { cleaned, kept, failed } = await cleanTask(ctx, repo, job, task.id, { worktree: tp.worktree, seed: config.seed })
       .then((r) => ({ ...r, failed: null }), (e) => ({ cleaned: [], kept: [], failed: `${task.id} not cleaned: ${e instanceof Error ? e.message : String(e)}` }));
     const warning = [undelivered, failed].filter(Boolean).join("; ");
-    return { data: { merged: true, sha, files: changed, accepted, ...(cleaned.length ? { cleaned } : {}), ...(kept.length ? { kept } : {}), ...(warning ? { warning } : {}) },
-      text: [`merged ${task.id} into ${job.branch} (${sha.slice(0, 7)})`, ...acceptedLines(accepted), ...cleanedLine(cleaned), ...keptLines(kept),
+    return { data: { merged: true, sha, files: changed, accepted, ...(cleaned.length ? { cleaned } : {}), ...(kept.length ? { kept } : {}), ...(uiTests.length ? { uiTests } : {}), ...(warning ? { warning } : {}) },
+      text: [`merged ${task.id} into ${job.branch} (${sha.slice(0, 7)})`, ...acceptedLines(accepted), ...uiTests, ...cleanedLine(cleaned), ...keptLines(kept),
         ...(warning ? [`warning: ${warning}`] : [])].join("\n") };
   },
 });

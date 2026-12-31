@@ -84,12 +84,12 @@ review-plan.md     VERDICT: SKIPPED (who wrote the plan) + ## Follow-ups
 tasks/<task>.md    developer: what it built, decided, how it tested
 check-<n>.json/.log           factory check: every step, its exit code, the log
 check-<task>-<n>.json/.log    the same for one task's worktree
-partial-check-*.json          the finished steps of a check that runs or was stopped; no gate counts it
+partial-check-*.json          the finished steps of a check that was stopped; no gate counts it
+ui-tests-check-*.json, red-tests.json   what each UI test used; those red in the job branch
 test-<n>.json/.log            factory test: every run and its exit code (one task's: test-<task>-<n>)
 live-<n>.json/.log            factory live: a [live] script's run against the real app
 live-<task>-<n>.json/.log     factory live --task: a developer's try run in its task worktree
-screenshots/       factory check: PNGs of the last UI test run (one task's: screenshots/tasks/<task>/);
-                   gone 14 days after the merge
+screenshots/       factory check: PNGs of the last UI test run (one task's: screenshots/tasks/<task>/)
 integration.md     lead: merges, check results, reviewers (`## Reviewers` from the CLI)
 round-<n>/review-<security|ux|ui|code|architecture>.md   reviewers, or SKIPPED by the CLI
 audit/targets.md   factory reviewers <job> audit: a review job's targets and every target file
@@ -119,7 +119,7 @@ The second column is a component from `project.json`. Task ids: `t<n>-<words>`, 
 20 characters, each number once. `by: test-writer` only in a job whose preset has a test-writer: a second agent then writes
 the tests of the ACs from the spec, without seeing the code.
 
-`factory go` first checks that every task line in plan.md names a component of `factory/project.json` (exit 3: `plan.md: <task> names component "<c>", factory/project.json has <a, b>`; not checked while the repo has no components yet, nor when a task line lists `factory/project.json`: that job adds a component). If `factory task merge` refuses because a task changed files outside its task line, the lead adds them to that line in plan.md (when they belong to the task) and runs it again.
+`factory go` checks that every task line names a component of `factory/project.json` (not while the repo has none, nor when a task line lists that file: the job adds a component).
 
 ## Project setup
 
@@ -144,7 +144,7 @@ tool. Run each command once to see it works.
   answer. Each worktree gets its own port (from a hash of its path), never the human's dev
   server port, so parallel checks don't collide. A smoke test as template that fails on
   page errors. Run it until it is green and look at one screenshot. Write the "UI tests" section of
-  `factory/architecture.md`.
+  `factory/architecture.md`. Every test calls `testMap` in a fixture (see `factory/tools/test-map.mjs`).
 - **Design rules**, if there is a UI: the `## Design` section of `factory/architecture.md` (the
   files with the design rules: tokens, type and spacing scale, component catalogue, a project
   skill; the fonts, themes and widths to design for) and `design.render` in `project.json` (the
@@ -243,6 +243,8 @@ Each AC in `spec.md` names the test that proves it:
   the diff touches: the components whose `paths` match. A file in no component counts for
   all of them, unless it matches `ignore` in `project.json` (default `**/*.md`, `**/*.mdx`):
   then for none. `factory gate` accepts a green check at HEAD that covers the diff.
+- **UI tests in a task's check**: only those its changes can concern, in doubt all; those red since
+  another task are `left out`. The job's own check runs all.
 - **After the rebase** in the merge queue `factory check <job> --full` runs every component;
   `factory merge` needs it green at the branch tip.
 - Steps that were green on the same code in any worktree of the job are **reused** (a task check counts for the job check after `factory task merge`), not run again.

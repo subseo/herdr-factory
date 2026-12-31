@@ -21,6 +21,8 @@ import { shWord } from "../send.js";
 import { duration, measuredSteps, MIN_RUNS, missingQueues } from "../step-queue.js";
 import { tempHint } from "../temp-folder.js";
 import { readSettingsAndHints } from "../user-settings.js";
+import { playwrightRun } from "../last-failed.js";
+import { loadRecording, mapFile } from "../test-map.js";
 
 /** @typedef {{name: string, ok: boolean, hint: string}} Check */
 /** @typedef {import("../ctx.js").Ctx} Ctx */
@@ -39,6 +41,25 @@ function bigGuideHint(text) {
 
 const manifestHint = (/** @type {string[]} */ globs) => `hint: hotspots in factory/project.json lists ${globs.join(", ")}: `
   + "jobs wait for each other because of them, and git merges them almost always. Remove them unless your jobs often collide there";
+
+/** From this median on it pays to run only some UI tests in a task's check: as long as a step belongs in the long queue. */
+const LONG_UI_TESTS = 180;
+
+/**
+ * Hints at UI tests that take long and that every task's check runs as a whole, because nobody knows yet what each of them uses.
+ * @param {import("../config.js").ProjectConfig} config @param {string} repo @returns {Promise<string[]>}
+ */
+async function testMapHints(config, repo) {
+  const hints = [];
+  for (const { component, kind, command, median, runs } of await measuredSteps(repo, config)) {
+    if (kind !== "e2e" || component === null || median === null || runs < MIN_RUNS || median <= LONG_UI_TESTS || !config.components[component].pick.e2e) continue;
+    const map = mapFile(repo, component);
+    if (map === null || await loadRecording(map, { component, command }) || (await playwrightRun(repo, command)).why !== undefined) continue;
+    hints.push(`hint: ${oneLine(component)} e2e takes ${duration(median)} (median of ${runs} runs) in every task check. With this line in factory/backlog.md built, it runs only the tests a task can concern: `
+      + "- [ ] Every UI test calls testMap of factory/tools/test-map.mjs in a fixture, and their build has source maps");
+  }
+  return hints;
+}
 
 export const MAX_CHECKS_HINT = "hint: maxChecks in factory/project.json is outdated: factory update moves it to queues.long.slots";
 
@@ -250,7 +271,7 @@ register("doctor", {
     const temp = tempHint(ctx.home);
     if (temp) hints.push(temp);
     hints.push(...bigGuideHint(await readPlainText(join(repo, "factory/architecture.md"))));
-    if (config) hints.push(...await stepTimeHints(config, repo));
+    if (config) hints.push(...await stepTimeHints(config, repo), ...await testMapHints(config, repo));
     // A hint: without the hook this repo's sessions only come back as shells after a reboot.
     if (user.resume === true && (!hasResumeHooks(settings) || !(await exists(join(repo, ".claude/hooks/factory-resume.mjs")))))
       hints.push(RESUME_HINT);

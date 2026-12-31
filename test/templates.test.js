@@ -356,6 +356,8 @@ test("the manager uses factory go, the spec check and the walking skeleton", () 
 
 test("the developer knows S jobs, bugfixes and the skeleton", () => {
   const d = all[".claude/agents/factory-developer.md"];
+  assert.ok(d.includes("`left out` were red before your task"));
+  assert.ok(all[".claude/agents/factory-lead.md"].replace(/\s+/g, " ").includes("never write such a list yourself. The job's own check runs every one."));
   for (const s of ["job worktree", "bugfix", "skeleton", "factory/project.json"]) assert.ok(d.includes(s), s);
 });
 

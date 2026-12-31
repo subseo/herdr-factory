@@ -103,6 +103,8 @@ With several jobs the machine runs out before the models do. What helped:
 
 - **Three queues by measured time** (short, mid, long). A formatter never waits behind a ten-minute test suite.
 - **Reuse.** A step that was green for exactly this code does not run again.
+- **A task's check runs only the UI tests it can concern.** Which source files each test uses is measured in the browser, not guessed
+  from names. That can miss something, so the job's own check and the one before the merge run every test. In doubt the task's check does too.
 - **Repeat only what failed** (by itself for Playwright, elsewhere with a command you name), but never before the merge: there the whole step runs.
 - **A time limit on every check step**, and a watch that says when a job stands still.
 - **Order by importance.** The job that merges goes first.
@@ -110,7 +112,7 @@ With several jobs the machine runs out before the models do. What helped:
   processor. RAM is scarcer than disk, so there are limits: a step gets it only when enough is free, a step that takes too much is ended
   and runs again on disk, and the CLI remembers which step that was. When in doubt it is the disk, never a failed check.
 
-*Code: `src/queues.js`, `src/slots.js`, `src/check-reuse.js`, `src/rerun.js`, `src/ram-temp.js`. All kinds of tests in one table:
+*Code: `src/queues.js`, `src/slots.js`, `src/check-reuse.js`, `src/rerun.js`, `src/pick-tests.js`, `src/ram-temp.js`. All kinds of tests in one table:
 [manual](manual.md#checks).*
 
 ## Follow-ups wait

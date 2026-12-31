@@ -5,14 +5,15 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, rm, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { componentsFor, stepKey } from "./affected.js";
-import { readPlainText, writeTextAtomic } from "./files.js";
+import { oneLine, readPlainText, someOf, writeTextAtomic } from "./files.js";
 import { TRACE } from "./last-failed.js";
 import { pickSpecs, skipLines, specsOf } from "./pick-tests.js";
 import { leftOut, nextRed, readRed, RED_TESTS, updateRed } from "./red-tests.js";
 import { git } from "./repo.js";
 import { specImports } from "./spec-imports.js";
 import { readLeadTasks } from "./status-file.js";
-import { jobMap, makeRecording, recordingFile } from "./test-map.js";
+import { numbers, readResult } from "./check-partial.js";
+import { jobMap, makeRecording, recordingFile, stepRecordings } from "./test-map.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./affected.js").Step} Step */
@@ -61,7 +62,7 @@ export async function chooseTests(ctx, { repo, dir, jobDir, config, steps, plays
       expects: [...map.tests].some(([id, t]) => sure.has(t.spec) && map.uses.has(t.spec) && !skipped.has(id)) };
     const why = pick.specs ? count(own.length, "changed file") : pick.whole;
     const line = `${component} ${step.kind}: ${pick.specs ? `${pick.picked} of ${pick.of} specs` : `all ${count(pick.of, "spec")}`} (${why})${left.length ? `, ${count(left.length, "test")} left out` : ""}`;
-    choices.set(stepKey(step), { ...choice, line: [line, ...left.length ? [`left out: ${count(left.length, "test")} red since ${[...new Set(left.map((l) => l.test.since))].sort().join(", ")} `
+    choices.set(stepKey(step), { ...choice, line: [line, ...left.length ? [`left out: ${count(left.length, "test")} red since ${oneLine([...new Set(left.map((l) => l.test.since))].sort().join(", "))} `
       + `(${relative(repo, join(jobDir, RED_TESTS))})`] : []].join("\n  ") });
     if (!choice.list && !left.length) {
       out.push(step);
@@ -77,6 +78,36 @@ export async function chooseTests(ctx, { repo, dir, jobDir, config, steps, plays
 
 /** The tasks that are in the job branch. @param {string} jobDir */
 export const mergedTasks = async (jobDir) => Object.entries(await readLeadTasks(jobDir).catch(() => ({}))).filter(([, state]) => state === "merged").map(([id]) => id);
+
+/**
+ * After the merge of a task: its last check at the merged commit says which UI tests are red in the job branch now. Without one the list stays.
+ * @param {string} jobDir @param {string} task @param {string} head the merged commit of the task's branch @returns {Promise<string[]>} what the lead should know
+ */
+export async function redAfterMerge(jobDir, task, head) {
+  const prefix = `check-${task}-`, before = await readRed(jobDir);
+  let check = null;
+  for (const n of (await numbers(jobDir, prefix)).reverse()) {
+    const result = await readResult(join(jobDir, `${prefix}${n}.json`));
+    if (result?.head !== head || result.clean !== true) continue;
+    check = { name: `${prefix}${n}`, steps: result.steps };
+    break;
+  }
+  if (!check) return Object.values(before).some((red) => red.length)
+    ? [`${RED_TESTS} stays as it is: no check of ${task} at ${head.slice(0, 7)} without uncommitted changes`] : [];
+  /** @type {string[]} */
+  const fresh = [];
+  for (const { component, green, recording } of await stepRecordings(jobDir, check.name, check.steps)) {
+    if (!recording) continue;
+    const old = new Set((before[component] ?? []).map((t) => t.id));
+    await updateRed(jobDir, component, (list) => {
+      const now = nextRed(list, { whole: !recording.cut, ran: Object.keys(recording.tests), red: green ? [] : recording.red, names: new Map(Object.entries(recording.tests)) }, task);
+      fresh.push(...now.filter((t) => t.since === task && !old.has(t.id)).map((t) => t.title.join(" › ")));
+      return now;
+    });
+  }
+  return fresh.length ? [`${task} leaves ${count(fresh.length, "UI test")} red: ${oneLine(someOf(fresh, 5))}. The checks of other tasks leave ${fresh.length === 1 ? "it" : "them"} out, `
+    + `the job's own check runs ${fresh.length === 1 ? "it" : "them"}`] : [];
+}
 
 /** Which tests did not pass, by Playwright's own list; null when nobody knows. @param {Ended} ended @param {string} file */
 async function redTests({ code, timedOut, tooMuch }, file) {

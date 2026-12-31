@@ -2229,3 +2229,24 @@ git-Repos an. Ohne Last ist der Unterschied klein, deshalb fiel er bei 0.40.0 ni
 - **Der Ordner ist für jeden Schritt neu.** So hält nichts RAM, während ein Check auf den nächsten Slot wartet. Der Preis: Caches in `TMPDIR` (Jest, tsx) sind jedes Mal kalt. Verworfen:
   ein Ordner pro Check.
 - **`tempInRam` zählt aus dem Haupt-Checkout,** wie `minFreeGb`: Es geht um die Maschine, nicht um den Code eines Jobs.
+
+## Task-Checks wählen ihre UI-Tests (0.47.0, 2026-12-31)
+
+Anlass: 29 % der Check-Zeit eines Projekts waren UI-Tests in Task-Checks. Ein Task ändert wenige Dateien, sein Check ließ trotzdem alle 131 Specs laufen, 14 bis 20 Minuten. Dazu kamen
+Tests, die schon vor dem Task rot waren: Jeder Developer suchte die Ursache neu.
+
+- **Gemessen, nicht geraten.** Chromium sagt, welcher Code in einem Test lief, und die Source Maps führen zu den Dateien. Verworfen: nach Ordnern oder Imports der App zuordnen. Fast alles hängt
+  dort über den Einstieg zusammen, und eine Auswahl käme nie zustande.
+- **Nur im Check eines Tasks.** Der Check des Jobs und jeder `--full`-Check lassen alles laufen. Eine falsche Auswahl kostet also Zeit, aber kein Fehler kommt damit durch Gate oder Merge.
+- **Im Zweifel alles.** Eine Datei, die niemand kennt, ein Stylesheet, eine Config, mehr als 70 % der Tests: Dann läuft die ganze Suite. Ein neuer Test und einer, der noch nie grün war, laufen immer.
+- **Ein gekürzter Schritt zählt nur für denselben Task mit derselben Auswahl.** Sonst wäre er im Job-Check grün, ohne dass alle Tests liefen. Er zählt auch nicht für die gemessenen Zeiten: Queues
+  richten sich nach der ganzen Suite.
+- **Eine Liste ohne Treffer ist bei Playwright grün.** Ohne Liste meldet es einen Fehler, mit `--test-list` nicht. Findet ein grüner Lauf keinen der erwarteten Tests, läuft der Schritt ohne Liste
+  noch einmal.
+- **Wer rote Tests hinterlässt, steht auf dem Zettel.** `factory task merge` trägt sie mit ihrem Task ein, andere Tasks lassen sie weg. Ein roter Test, den erst der Job-Check findet, wird für
+  niemanden weggelassen: Sonst bekäme der Developer, der ihn reparieren soll, einen grünen Check ohne ihn.
+- **`red-tests.json` und die Aufzeichnungen liegen in JOB, und ein Agent kann sie ändern.** Das genügt, denn sie entscheiden nur über Task-Checks. Kein Gate und kein Merge liest sie; nur die Map des
+  Projekts entsteht daraus, und eine falsche Map kann wieder nur Task-Checks verkürzen.
+- **Während eines Jobs werden Aufzeichnungen zusammengelegt, nie ersetzt.** Zu viele Dateien an einem Test heißen nur, dass er einmal zu oft läuft.
+- **Der Recorder gehört zum Kit, der Aufruf dem Projekt.** Die CLI kann keine Fixture in fremde Tests schreiben. `factory doctor` nennt darum die Zeile fürs Backlog, sobald die UI-Tests lange dauern.
+- **Traces nur im zweiten Lauf.** Im ersten bremsen sie jeden Test, gebraucht werden sie nur für einen, der zweimal rot ist.

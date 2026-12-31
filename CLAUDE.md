@@ -51,7 +51,8 @@ src/*.js             config (project.json schema), board (with its lock), backlo
                      (running-checks.js), what ended runs left running (leftovers.js), the watch's lines about both
                      (check-watch.js), the results and
                      the finished steps a check keeps (check-partial.js), the code a check saw (code-state.js), which
-                     finished steps count for it (check-reuse.js), the rerun of only what failed (rerun.js),
+                     finished steps count for it (check-reuse.js), the rerun of only what failed (rerun.js), the UI tests of a task's check (ui-run.js; its rules in
+                     pick-tests.js, what each test used in test-map.js, who imports a file in spec-imports.js, the red ones in red-tests.js),
                      measured step times and temp sizes (step-times.js), the queue that fits them (step-queue.js), a test step's temp folder in RAM (ram-temp.js), changing project.json with one
                      commit (project-file.js), what repeats a red step in a check (last-failed.js),
                      the user settings file (~/.config/factory/settings.json), presets
@@ -72,7 +73,7 @@ src/*.js             config (project.json schema), board (with its lock), backlo
 templates/claude/    the kit's .claude/: skill (manager), agents (lead, developer, subagents),
                      hooks (log, no push, board guard, read-only, resume, manager hint)
 templates/agents/    the kit's .agents/: the manager's skill for Codex (skills/factory/SKILL.md)
-templates/factory/   the kit's factory/README.md, review-format.md, .gitignore
+templates/factory/   the kit's factory/README.md, review-format.md, .gitignore, tools/ (runs in the project's own Playwright tests: only `node:` imports)
 templates/project/   starting architecture.md and backlog.md for a new project (not managed)
 mod/                 the herdr panel (main.js, mod.json), installed by `factory mod install`
 test/                node:test suites (*.test.js), test/helpers/, test/fixtures/
@@ -115,6 +116,8 @@ CHANGELOG.md         one section per version (see Conventions: Versions)
   Test steps and `factory test` work in RAM while they run (`stepTemp` in `src/ram-temp.js`; fakeCtx has no RAM folder unless a test gives `ramDir`): what goes wrong there gives
   the disk, never an error. Deleting old data happens only in `src/old-data.js`, folders in RAM only in `src/ram-temp.js` (they go with their process; after a signal
   `removeAtExit` in `src/ctx.js`): only what the board says is done, never below a link, never what is in use or has another owner, and it never fails its command (`kept` or a warning).
+- **A step that ran only some tests** has `picked`, `leftOut` or `cut` (`isCut` in `src/affected.js`): it counts only for the same choice of the same task, and for no
+  measured time. A job's own check and `--full` never choose. What decides a choice lies in JOB, where any agent can write: it may shorten a task's check, never one the gate or the merge reads.
 - **Ending project commands**: a command that may leave processes behind runs with `ctx.sh`'s `group`, one
   with a time limit with `timeoutMs` (it includes `group`; `code` 124 and `timedOut`). After a signal `sh`
   never resolves: write what must survive before you call it. `maxBytes` ends one that prints too much (`code` 125, `tooMuch`), `endWhen` one when a promise resolves (125, `ended`). Signal handlers live only in `src/ctx.js`.

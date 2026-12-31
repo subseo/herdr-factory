@@ -86,7 +86,7 @@ Rules:
   `hc wait <test terminal> --timeout 570` (Bash tool `timeout: 600000`; `reason: timeout`:
   wait again), read the `check-<task>-<n>.json`, then `hc rm <test terminal>`; fix until it
   is green (`verification-before-completion`). On a red test find the cause first
-  (`systematic-debugging`).
+  (`systematic-debugging`). UI tests it names as `left out` were red before your task: they are not yours.
 - Break code on purpose, to see a test fail, only when your work is committed; undo it with
   `git checkout`, never from a copy.
 - A test in a loop, or a whole suite outside `factory check`: run

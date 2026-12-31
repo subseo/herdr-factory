@@ -1,9 +1,10 @@
 // Which source files each UI test used. The kit's recorder (templates/factory/tools/test-map.mjs) writes a line per test while a check runs;
 // here a check's lines become one recording in JOB, and the recordings a task check may go by become its map. `factory merge` keeps the
 // recording of a whole green run as REPO's map. Project code and agents write in these places: what has not the right shape is no recording.
-import { readdir } from "node:fs/promises";
-import { isAbsolute, join, normalize } from "node:path";
-import { isObject, readPlainText } from "./files.js";
+import { lstat, readdir } from "node:fs/promises";
+import { dirname, isAbsolute, join, normalize } from "node:path";
+import { lastFullCheck } from "./check-partial.js";
+import { blockedAt, isObject, isPlainFile, readPlainText, writeTextAtomic } from "./files.js";
 
 /** How a test is called in Playwright's lists. @typedef {{spec: string, project: string, title: string[]}} TestName */
 /**
@@ -118,4 +119,46 @@ export async function jobMap(repo, jobDir, step, mergedTasks) {
   }
   for (const [spec, files] of used) if (entries.has(spec)) map?.uses.set(spec, files);
   return map;
+}
+
+/**
+ * The recordings of the UI steps of a check: a step it reused has that of the check that ran it.
+ * @param {string} jobDir @param {string} check its name, "check-3" @param {unknown} steps of its result
+ * @returns {Promise<{component: string, green: boolean, recording: Recording|null}[]>}
+ */
+export async function stepRecordings(jobDir, check, steps) {
+  /** @type {{component: string, green: boolean, recording: Recording|null}[]} */
+  const out = [];
+  for (const step of Array.isArray(steps) ? steps : []) {
+    if (!isObject(step) || step.kind !== "e2e" || typeof step.component !== "string" || typeof step.command !== "string") continue;
+    const { component, command, reused } = step, name = typeof reused === "string" ? reused.replace(/^partial-/, "") : check;
+    // The result lies in JOB: its text must not lead out of there.
+    const file = /^check-[\w-]*\d$/.test(name) ? recordingFile(jobDir, name, component) : null;
+    out.push({ component, green: step.code === 0, recording: file === null ? null : await loadRecording(file, { component, command }) });
+  }
+  return out;
+}
+
+/**
+ * After the merge of a job: the recordings of its green --full check become REPO's maps. Without a new one the old map stays.
+ * @param {string} repo @param {string} jobDir @param {string} tip the commit that was merged @returns {Promise<string[]>} what the human should know
+ */
+export async function keepMaps(repo, jobDir, tip) {
+  const last = await lastFullCheck(jobDir, "check-");
+  if (!last?.ok || last.head !== tip) return [];
+  /** @type {string[]} */
+  const said = [];
+  for (const { component, recording } of await stepRecordings(jobDir, `check-${last.n}`, last.steps)) {
+    const file = mapFile(repo, component), of = `the map of the UI tests of ${component}`;
+    if (file === null) continue;
+    const there = await lstat(file).catch(() => null);
+    if (!recording || recording.cut || recording.red?.length !== 0) {
+      if (there) said.push(`${of} stays the old one: the job's last full check has no recording of the whole step`);
+      continue;
+    }
+    const link = await blockedAt(repo, dirname(file)), foreign = there && !isPlainFile(there);
+    if (link || foreign) said.push(`${of} is not kept: ${link ? `${link} is a link or no folder` : `${file} is a link or no plain file`}`);
+    else await writeTextAtomic(file, `${JSON.stringify(recording)}\n`);
+  }
+  return said;
 }
