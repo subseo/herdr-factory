@@ -51,6 +51,34 @@ export function specsOf({ dirs, uses }) {
   return (f) => uses.has(f) || (inOne([...dirs], f) && endings.has(ending(f)));
 }
 
+/** The specs of the map that are there, the files of the test folders nobody knows, and how many specs that makes.
+ *  @param {UiMap} map @param {string[]} onDisk @param {Map<string, Set<string>>} users */
+function specsThere(map, onDisk, users) {
+  const { dirs, uses } = map, there = new Set(onDisk), isSpec = specsOf(map);
+  const entries = [...uses.keys()].filter((s) => there.has(s));
+  // Without an entry: new, never green in a whole run, without the recorder, or no spec at all.
+  const unknown = onDisk.filter((f) => !uses.has(f) && inOne([...dirs], f) && CODE.test(f) && (!users.has(f) || isSpec(f)));
+  return { there, isSpec, entries, unknown, of: entries.length + unknown.filter(isSpec).length };
+}
+
+/** The files the tests of these specs may be declared in: Playwright's list goes by that file, and it can be a function the spec imports.
+ *  @param {UiMap} map @param {Map<string, Set<string>>} users @param {string[]} specs */
+const declaredIn = ({ tests }, users, specs) => [...new Set([...[...users].filter(([f, by]) => CODE.test(f) && specs.some((s) => by.has(s))).map(([f]) => f),
+  ...[...tests.values()].flatMap((t) => t.at !== undefined && specs.includes(t.spec) ? [t.at] : [])])].filter((f) => !specs.includes(f)).sort();
+
+/**
+ * The smaller choice for a UI step over the budget of a task's check (task-budget.js): the specs the task changed, then those its plan line names,
+ * up to `share` (0 to 1) of all specs. null: there is none, or one has a name no list can hold. The job's check runs all.
+ * @param {{map: UiMap, changed: string[], planFiles: string[], onDisk: string[], users: Map<string, Set<string>>, share: number}} task as for pickSpecs
+ * @returns {{specs: string[], also: string[], picked: number, of: number}|null}
+ */
+export function fewSpecs({ map, changed, planFiles, onDisk, users, share }) {
+  const { there, isSpec, of } = specsThere(map, onDisk, users), own = changed.filter((f) => isSpec(f) && there.has(f));
+  const named = onDisk.filter((f) => isSpec(f) && !own.includes(f) && matchesAny(f, planFiles)).sort();
+  const specs = [...new Set([...own, ...named.slice(0, Math.max(0, Math.floor(share * of) - own.length))])].sort(), also = declaredIn(map, users, specs);
+  return specs.length && [...specs, ...also].every((s) => listLine(map.root, s) !== null) ? { specs, also, picked: specs.length, of } : null;
+}
+
 /**
  * @param {{map: UiMap, changed: string[], added: Set<string>, planFiles: string[], onDisk: string[], users: Map<string, Set<string>>, unsure: Set<string>, ignore: string[]}} task
  *   `changed`: the files of this component the task changed, `added`: those of them the job branch does not have; `planFiles`: paths and globs of its
@@ -58,12 +86,7 @@ export function specsOf({ dirs, uses }) {
  * @returns {Pick}
  */
 export function pickSpecs({ map, changed, added, planFiles, onDisk, users, unsure, ignore }) {
-  const { root, dirs, uses, tests } = map, there = new Set(onDisk);
-  const entries = [...uses.keys()].filter((s) => there.has(s));
-  const isSpec = specsOf(map);
-  // Without an entry: new, never green in a whole run, without the recorder, or no spec at all.
-  const unknown = onDisk.filter((f) => !uses.has(f) && inOne([...dirs], f) && CODE.test(f) && (!users.has(f) || isSpec(f)));
-  const of = entries.length + unknown.filter(isSpec).length;
+  const { root, uses, tests } = map, { there, isSpec, entries, unknown, of } = specsThere(map, onDisk, users);
   if (!entries.length) return { whole: "of no spec all files are known: has the tested build source maps?", of };
   if (!changed.length) return { whole: "no file of the component has changed", of };
 
@@ -90,10 +113,7 @@ export function pickSpecs({ map, changed, added, planFiles, onDisk, users, unsur
   const count = (/** @type {(spec: string) => boolean} */ which) => [...tests.values()].filter((t) => uses.has(t.spec) && there.has(t.spec) && which(t.spec)).length;
   const all = count(() => true), some = count((s) => picked.has(s));
   if (some > all * MOST) return { whole: `the changes concern ${some} of ${all} tests`, of };
-  const specs = [...picked].sort();
-  // Playwright's list goes by the file that declares a test: that can be a function the spec imports.
-  const also = [...new Set([...[...users].filter(([f, by]) => CODE.test(f) && specs.some((s) => by.has(s))).map(([f]) => f),
-    ...[...tests.values()].flatMap((t) => t.at !== undefined && picked.has(t.spec) ? [t.at] : [])])].filter((f) => !picked.has(f)).sort();
+  const specs = [...picked].sort(), also = declaredIn(map, users, specs);
   const odd = [...specs, ...also].find((s) => listLine(root, s) === null);
   if (odd !== undefined) return { whole: `${odd} cannot be written into Playwright's list`, of };
   return { specs, also, picked: specs.filter(isSpec).length, of };
