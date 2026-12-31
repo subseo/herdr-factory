@@ -5,10 +5,14 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeCtx } from "./helpers/fake-ctx.js";
+import { createVm, vmHome } from "../src/vm.js";
+import { installMsb } from "./helpers/vm-setup.js";
 import { machineShare, poolState, roomFor, sizeOf, takeRoom } from "../src/vm-pool.js";
 import { validateConfig } from "../src/config.js";
+import { makeRepo } from "./helpers/git-repo.js";
 import { machineChecks } from "../src/running-checks.js";
 
+const msb = installMsb();
 const settings = (/** @type {string} */ home, /** @type {object} */ value) => {
   mkdirSync(join(home, ".config/factory"), { recursive: true });
   writeFileSync(join(home, ".config/factory/settings.json"), JSON.stringify(value));
@@ -163,4 +167,47 @@ test("pool: factory checks shows the VMs that run and those that wait", async ()
   await state(Promise.race([]));
   const { running, waiting } = await machineChecks(ctx, { usual: false });
   assert.deepEqual([...running, ...waiting].map((e) => [e.job, e.task, e.queue, e.cores, e.work?.step.component]), [["1", "t1", "vm", 8, "core"], ["2", null, "vm", 8, "core"]]);
+});
+
+test("AC6 pool: a merging job first, then the check of a job, then those of tasks; the runner and a fill job wait in peace", async () => {
+  const s = setup({ cores: 12, memoryGb: 32 }), first = await s.take("0", "large");
+  const waits = [s.take("task", "large", { task: "t1", since: 1 }), s.take("job", "large", { since: 5 }), s.take("runner", "large", { rank: 4 }), s.take("fill", "large", { rank: 3 }), s.take("merge", "large", { rank: 1, since: 9 })];
+  for (const w of waits) w.catch(() => {});
+  while ((await poolState(s.ctx)).waiting.length < waits.length) await new Promise((r) => { setTimeout(r, 2); });
+  assert.deepEqual((await poolState(s.ctx)).waiting.map((w) => w.job), ["merge", "job", "task", "fill", "runner"]);
+  assert.deepEqual((await machineChecks(s.ctx, { usual: false })).waiting.filter((w) => w.fill).map((w) => w.job).sort(), ["fill", "runner"]);
+  await first.release();
+  for (const w of [waits[4], waits[1], waits[0], waits[3], waits[2]]) await (await w).release();
+});
+
+test("pool: how long a run takes begins again with its second run, and is compared with runs in VMs", async () => {
+  const s = setup(), project = await makeRepo("p", { "a.txt": "a\n" }), step = { component: "core", kind: "test", command: "t" }, at = join(project, "factory/jobs/001-a");
+  mkdirSync(at, { recursive: true });
+  const result = (/** @type {number} */ n, /** @type {object} */ more) => writeFileSync(join(at, `check-${n}.json`), JSON.stringify({ steps: [{ ...step, code: 0, ...more }] }));
+  result(1, { seconds: 10 });
+  result(2, { seconds: 70, place: "vm", cores: 4 });
+  const room = await s.take("001-a", "medium", { project, work: { run: "r", step, minutes: 5 } });
+  const looks = async () => (await machineChecks(Object.assign(s.ctx, { now: () => new Date() }), { usual: true })).running[0];
+  const one = await looks();
+  assert.equal(one.usual, 70);
+  await new Promise((r) => { setTimeout(r, 5); });
+  await room.nextRun();
+  assert.ok((await looks()).since > one.since);
+  await room.release();
+});
+
+test("AC6 pool: the room of a killed command is given only when its VM is gone too", async () => {
+  const s = setup({ cores: 12, memoryGb: 32 }), dead = { pid: 1, boot: "another boot", ns: null, start: null }, name = "fx-abcd1234-0123456789", src = join(s.home, "src");
+  mkdirSync(src);
+  const room = await s.take("1", "large");
+  await createVm(s.ctx, { name, from: { image: "x", diskGb: 10 }, cores: 1, memoryGb: 1, minutes: 5, network: "off", src, objects: src });
+  const pool = join(vmHome(s.ctx), "pool.json"), owner = join(vmHome(s.ctx), "vms", `${name}.json`), state = JSON.parse(readFileSync(pool, "utf8"));
+  for (const h of state.holders) h.id = dead;
+  writeFileSync(pool, JSON.stringify(state));
+  writeFileSync(owner, JSON.stringify(dead));
+  assert.deepEqual((await poolState(s.ctx)).running, []);
+  const next = await s.take("2", "large");
+  assert.deepEqual(msb.vms(), []);
+  await next.release();
+  await room.release();
 });

@@ -58,7 +58,11 @@ test("vm: a changed one is the human's to approve, and so is another build comma
   const keys = (/** @type {object} */ job) => weakenedChecks(main, validateConfig(job));
   assert.deepEqual(keys(withVm(VM, { build: "make tests" })), []);
   assert.deepEqual(keys(withVm({ image: "a", setup: ["x"], start: [], network: "all", user: "factory", env: [], diskGb: 41, buildSize: "small" }, { build: "make tests" })),
-    ["vm.image", "vm.setup", "vm.start", "vm.diskGb"], "the others count only from main");
+    ["vm.image", "vm.setup", "vm.start", "vm.network", "vm.user", "vm.env", "vm.diskGb"], "the merge makes them main's");
+  assert.deepEqual(keys({ ...withVm(VM, { build: "make tests" }), live: { vm: true } }), ["live.vm"]);
+  const off = (/** @type {object} */ vm) => validateConfig(withVm({ on: false, ...vm }));
+  assert.deepEqual(weakenedChecks(off(VM), off({ ...VM, env: ["TOKEN"] })), ["vm.env"], "somebody may turn it on later");
+  assert.deepEqual([weakenedChecks(off(VM), off(VM)), weakenedChecks(off(VM), validateConfig(withVm(VM))), weakenedChecks(validateConfig(withVm(VM)), off(VM))], [[], ["vm"], ["vm removed"]]);
   assert.deepEqual(keys({ ...withVm(VM, { build: "true" }), vm: undefined }), ["components.core.build", "vm removed"]);
   const old = validateConfig({ ...withVm(VM), vm: undefined }), next = validateConfig(withVm(VM, { build: "x" }));
   assert.deepEqual([weakenedChecks(old, next), addedChecks(old, next)], [["components.core.build", "vm"], []]);

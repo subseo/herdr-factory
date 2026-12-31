@@ -13,7 +13,7 @@ import { withLock } from "./lock.js";
 import { isGone, ownId } from "./process-id.js";
 import { mainSha } from "./repo.js";
 import { VM_PREFIX, createVm, listLayers, newVmName, removeLayer, removeVm, runInVm, saveLayer, sweepVms, vmHome } from "./vm.js";
-import { bringIn, snapshotCode, sweepCode } from "./vm-code.js";
+import { changedInVm, bringIn, snapshotCode, sweepCode } from "./vm-code.js";
 import { installTools, setupKeys, vmRun } from "./vm-guest.js";
 import { GaveWay, takeRoom } from "./vm-pool.js";
 
@@ -28,14 +28,14 @@ import { GaveWay, takeRoom } from "./vm-pool.js";
  *   setups: Record<string, string>, usedKb: number, made?: number}} Layer
  */
 /** `ready`: its snapshot is whole; `old`: there is a newer one. @typedef {Layer & {ready: boolean, old?: true, usedAt: number, users: {token: string, id: any, at: number}[]}} Item */
-/** @typedef {{repo: string, items: Item[], building: {key: string, id: any}|null}} State */
+/** @typedef {{repo: string, items: Item[], building: {key: string, id: any, at: number}|null}} State */
 /** A layer that stays until `release`. @typedef {{layer: Layer, release: () => Promise<void>}} Held */
 /** `job`, `task`, `rank`, `since`: whose check it is, for the line at the pool (src/vm-pool.js); `signal`: ends the build of a base (GaveWay).
  *  @typedef {{repo: string, config: ProjectConfig, vm: VmSettings, job: string, task: string|null, full: boolean, log: string, rank?: number, since?: number, signal?: AbortSignal}} Wish */
 
 const LOCKFILES = /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|go\.sum|poetry\.lock|uv\.lock|gradle\.lockfile|requirements[\w.-]*\.txt|Gemfile\.lock|composer\.lock)$/;
 /** Less free disk than this: first the unused layers go, then checks stop. */
-const MIN_DISK_GB = 20;
+export const MIN_DISK_GB = 20;
 /** A base of other settings that nobody used for so long goes. */
 const IDLE_MS = 3 * 24 * 60 * 60_000;
 /** Who holds a layer and cannot be judged (in a sandbox) is gone after this time. */
@@ -51,8 +51,9 @@ export function layersOf(ctx, repo) {
   return { repo: path, id, file: join(vmHome(ctx), "repos", id, "layers.json") };
 }
 
-/** What decides which system is in a VM. The rest of `vm` counts at each start. @param {VmSettings} vm */
-export const systemKey = ({ image, setup, diskGb }) => hash([1, image, setup, diskGb]);
+/** What decides which system is in a VM. `start` too: it runs as root before the base is saved, so what it writes is in there. The rest of `vm` counts at each start.
+ *  @param {VmSettings} vm */
+export const systemKey = ({ image, setup, start, diskGb }) => hash([2, image, setup, start, diskGb]);
 
 /** @param {{id: any, at: number}} user */
 const isUsing = ({ id, at }) => !(isGone(id) ?? Date.now() - at > UNKNOWN_MS);
@@ -180,38 +181,56 @@ export async function useBase(ctx, wish, { fresh = false } = {}) {
   const { repo, vm, config } = wish, system = systemKey(vm), main = await mainSha(ctx, repo, config.mainBranch);
   const listed = (await ctx.run("git", ["ls-tree", "-r", "-z", "--full-tree", main], { cwd: repo })).stdout.split("\0").filter(Boolean);
   const locks = hash(listed.filter((l) => LOCKFILES.test(l.slice(l.indexOf("\t") + 1)))), key = hash([system, locks]);
+  /** @type {import("./vm-pool.js").Given|null} */
+  let room = null;
   for (let told = false; ;) {
+    // Whoever gives way waits for room first: nobody waits for a build that is last in line.
+    if (wish.signal) room ??= await baseRoom(ctx, wish);
     const got = await inState(ctx, repo, (state) => {
       const item = state.items.findLast((i) => i.kind === "base" && i.ready && !i.old && i.system === system && i.locks === locks && (!fresh || i.main === main));
       if (item) return hold(ctx, repo, item);
-      if (state.building && isGone(state.building.id) !== true) return "wait";
-      state.building = { key, id: ownId() };
+      if (state.building && isUsing(state.building)) return "wait";
+      state.building = { key, id: ownId(), at: Date.now() };
       return "build";
+    }).catch(async (e) => {
+      await room?.release();
+      throw e;
     });
-    if (typeof got !== "string") return got;
     if (got === "build") break;
+    await room?.release();
+    room = null;
+    if (got !== "wait") return got;
     if (!told) ctx.err("another command builds the base of this project's VMs: waiting for it");
     told = true;
     await ctx.sleep(2000);
   }
   try {
-    return await buildBase(ctx, wish, { system, locks, main });
+    return await buildBase(ctx, wish, { system, locks, main, room });
   } finally {
     await inState(ctx, repo, (state) => { state.building = null; });
     await collect(ctx, repo);
   }
 }
 
-/** @param {Ctx} ctx @param {Omit<Wish, "full">} wish @param {{system: string, locks: string, main: string}} about @returns {Promise<Held>} */
-async function buildBase(ctx, { repo, vm, config: jobConfig, job, task, log, rank = 2, since = Date.now(), signal }, { system, locks, main }) {
-  // What it warms up is main's.
-  const config = await mainConfigAt(ctx, repo, main) ?? jobConfig, minutes = 180;
+/** How long the build of a base may take. */
+const BASE_MINUTES = 180;
+
+/** @param {Ctx} ctx @param {Omit<Wish, "full">} wish */
+const baseRoom = (ctx, { repo, vm, job, task, log, rank = 2, since = Date.now(), signal }) => takeRoom(ctx, { size: vm.buildSize, minutes: BASE_MINUTES, signal, owner: { project: real(repo), job, task, rank, since,
+  work: { run: log.replace(/\.log$/, ""), step: { component: null, kind: "vm base", command: "factory vm build" }, minutes: BASE_MINUTES } } });
+
+/** @param {Ctx} ctx @param {Omit<Wish, "full">} wish @param {{system: string, locks: string, main: string, room: import("./vm-pool.js").Given|null}} about `room`: when it has some already @returns {Promise<Held>} */
+async function buildBase(ctx, wish, { system, locks, main, room: given }) {
+  const { repo, vm, config: jobConfig, log, signal } = wish, minutes = BASE_MINUTES;
   ctx.err(`building the base of this project's VMs (${oneLine(vm.image)}): this takes a few minutes, once`);
-  const room = await takeRoom(ctx, { size: vm.buildSize, minutes, signal, owner: { project: real(repo), job, task, rank, since,
-    work: { run: log.replace(/\.log$/, ""), step: { component: null, kind: "vm base", command: "factory vm build" }, minutes } } });
+  const room = given ?? await baseRoom(ctx, wish);
   const name = newVmName(layersOf(ctx, repo).id), endWhen = signal && new Promise((resolve) => { signal.addEventListener("abort", resolve, { once: true }); });
   const goOn = () => { if (signal?.aborted) throw new GaveWay(); };
-  const code = await snapshotCode(ctx, repo, { branch: config.mainBranch, mainBranch: config.mainBranch, commit: main }).catch(async (e) => {
+  const { config, code } = await (async () => {
+    // What it warms up is main's.
+    const config = await mainConfigAt(ctx, repo, main) ?? jobConfig;
+    return { config, code: await snapshotCode(ctx, repo, { branch: config.mainBranch, mainBranch: config.mainBranch, commit: main }) };
+  })().catch(async (e) => {
     await room.release();
     throw e;
   });
@@ -232,7 +251,9 @@ async function buildBase(ctx, { repo, vm, config: jobConfig, job, task, log, ran
         ctx.err(`the setup of ${oneLine(component)} is red on ${oneLine(config.mainBranch)} in the VM: log ${log}`);
         continue;
       }
-      if (setup !== null) setups[component] = keys[component];
+      // Files git does not ignore are gone when the next code comes in: a check runs that setup again and says so.
+      const { stray } = setup === null ? { stray: [] } : await changedInVm(ctx, name);
+      if (setup !== null && !stray.length) setups[component] = keys[component];
       for (const build of buildsOf(c)) {
         await vmRun(ctx, name, build, { log, label: `${component} build`, vm, timeoutMs: BUILD_MS, endWhen });
         goOn();
@@ -265,7 +286,7 @@ export async function sweepLayers(ctx, repo) {
   // The snapshots first: one that comes meanwhile is in the list before it is there.
   const there = (await listLayers(ctx)).filter((name) => name.startsWith(`${VM_PREFIX}${id}-l`));
   const known = await inState(ctx, repo, (state) => {
-    if (state.building && isGone(state.building.id) === true) state.building = null;
+    if (state.building && !isUsing(state.building)) state.building = null;
     return new Set(state.items.map((i) => i.name));
   });
   for (const name of there) if (!known.has(name)) await removeLayer(ctx, name);

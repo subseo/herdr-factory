@@ -8,7 +8,7 @@
 import { posix } from "node:path";
 import { stepKey, stepsFor } from "./affected.js";
 import { FactoryError } from "./errors.js";
-import { addedChecks, validateConfig, weakenedChecks } from "./config.js";
+import { addedChecks, jobVm, validateConfig, weakenedChecks } from "./config.js";
 import { git } from "./repo.js";
 
 /** @typedef {{key: string, before: string, after: string}} Change */
@@ -35,7 +35,7 @@ function valueAt(config, key) {
     return config.components[rest];
   }
   /** @type {unknown} */
-  let v = config;
+  let v = { ...config, vm: config.vm ?? config.vmOff };
   for (const part of path.split(".")) v = v && typeof v === "object" ? /** @type {Record<string, unknown>} */ (v)[part] : undefined;
   return v;
 }
@@ -54,6 +54,22 @@ export async function mainConfigAt(ctx, cwd, main) {
   const text = await configAt(ctx, cwd, main);
   try { return text === null ? null : validateConfig(JSON.parse(text)); }
   catch { return null; }
+}
+
+/**
+ * The VMs of a job's checks (jobVm); null: they run on this machine, because main has none, or the branch is older than main's. A worktree that has
+ * turned main's off itself gets exit 3 until the human has approved that: nothing runs on this machine that was meant for a VM.
+ * @param {import("./ctx.js").Ctx} ctx
+ * @param {{dir: string, main: ProjectConfig|null, config: ProjectConfig, job: import("./board.js").Job}} of `dir`: the checked worktree; `main`: REPO's config, null: nobody can read it
+ * @returns {Promise<import("./config.js").VmSettings|null>}
+ */
+export async function vmOfJob(ctx, { dir, main, config, job }) {
+  if (config.vm || !main?.vm) return jobVm(main, config);
+  const base = await ctx.run("git", ["merge-base", main.mainBranch, "HEAD"], { cwd: dir });
+  if (base.code === 0 && (await mainConfigAt(ctx, dir, base.stdout.trim()))?.vm && !job.approvedCheckChanges?.includes("vm removed"))
+    throw new FactoryError("factory/project.json in this worktree has turned `vm` off, and in the main branch it is on: put it back as it is there. A tool that is missing in the VM goes into vm.setup; only the human moves checks back to this machine", 3);
+  ctx.err("this branch is older than the main branch's `vm`: this runs on this machine itself until the branch has main in it (factory job rebase)");
+  return null;
 }
 
 /**

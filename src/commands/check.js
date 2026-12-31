@@ -20,7 +20,8 @@ import { componentKeys, sameKeys } from "../component-keys.js";
 import { ownStart } from "../based-on.js";
 import { findJob, readBoard } from "../board.js";
 import { slotRank } from "../night.js";
-import { jobVm, loadJobConfig, validateConfig } from "../config.js";
+import { vmOfJob } from "../check-changes.js";
+import { loadJobConfig, validateConfig } from "../config.js";
 import { FactoryError } from "../errors.js";
 import { someOf } from "../files.js";
 import { assertWorktree, loggedRun } from "../job-command.js";
@@ -83,7 +84,7 @@ register("check", {
     await assertWorktree(dir, id, taskId && !small ? taskId : null);
     const prefix = taskId ? `check-${taskId}-` : "check-";
     const command = `factory check ${id}${taskId ? ` --task ${taskId}` : ""}${full ? " --full" : ""}${values.all ? " --all" : ""}`;
-    const main = await readRepoConfig(ctx, repo, "this check"), vm = jobVm(main, await loadJobConfig(repo, dir));
+    const main = await readRepoConfig(ctx, repo, "this check"), vm = await vmOfJob(ctx, { dir, main, config: await loadJobConfig(repo, dir), job });
     // Only the runner gets null.
     if (vm) return /** @type {import("../cli.js").CommandResult} */ (await checkInVms(ctx, { repo, dir, jobDir: jp.dir, job, taskId, small, full, vm, main, board, prefix, since, all: !!values.all, command }));
     const temp = await useTemp(ctx, repo, job, taskId && !small ? taskPart(taskId) : JOB_PART);

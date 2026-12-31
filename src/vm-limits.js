@@ -87,6 +87,6 @@ export async function withLimits(ctx, name, { cores, minutes, clockMs = longest(
   return { ...ended, ...(why ? { code: 124, timedOut: true, limit: why } : {}), ...useOf(samples) };
 }
 
-/** Why a run was ended, for a line of text. @param {{limit?: unknown, cores?: number}} run @param {number} minutes */
-export const limitText = ({ limit, cores }, minutes) => limit === "cpu" ? `after it had used ${minutes} min of ${cores} cores`
-  : limit === "idle" ? `after it had done nothing for ${IDLE_MS / 60_000} min` : `after ${limit === "clock" ? longest(minutes) : minutes} min`;
+/** Why a run was ended, for a line of text. @param {{limit?: unknown, cores?: number}} run @param {number} minutes @param {boolean} [together] the minutes were for several runs */
+export const limitText = ({ limit, cores }, minutes, together = false) => limit === "cpu" ? `after ${together ? "all runs together" : "it"} had used ${minutes} min of ${cores} cores`
+  : limit === "idle" ? `after it had done nothing for ${IDLE_MS / 60_000} min` : `after ${limit === "clock" ? longest(minutes) : minutes} min${together ? " of all runs together" : ""}`;

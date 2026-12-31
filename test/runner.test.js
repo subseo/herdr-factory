@@ -97,7 +97,7 @@ async function longStep() {
   const s = await runnerJob({ test: "i=0; while [ ! -e \"$HOME/../go\" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done" });
   await s.task("t1-a", { "src/a.ts": "a\n", "lib/a.ts": "a\n" });
   const c = s.ctx();
-  c.every = (_, fn) => { const t = setInterval(fn, 20); return () => clearInterval(t); };
+  c.every = (_, fn) => { const t = setInterval(fn, 20).unref(); return () => clearInterval(t); };
   const done = main(["runner", "--json"], c);
   await until(() => s.ran() === 1);
   return { s, c, done, go: () => { for (const vm of msb.vms()) writeFileSync(msb.file("vms", vm, "fx/go"), ""); } };
@@ -109,6 +109,7 @@ test("AC14 the runner gives its room to a check that waits, and starts again beh
   const large = await takeRoom(ctx, { size: "large", owner });
   // 14 cores are for checks: 8 and the runner's 4 are gone.
   const mine = await takeRoom(ctx, { size: "medium", owner });
+  await until(() => /another check needs the room/.test(c.errors.join("\n")));
   assert.match(c.errors.join("\n"), /another check needs the room/);
   assert.equal((await poolState(ctx)).running.some((h) => h.rank === 4), false);
   assert.equal(existsSync(join(s.jobDir, "check-runner-1.json")), false);
@@ -181,4 +182,19 @@ test("AC14 a project without vm has no runner", async () => {
   const c = s.ctx();
   assert.equal(await main(["runner"], c), 2);
   assert.match(c.errors.join("\n"), /has no vm/);
+});
+
+test("AC14 a check does not wait for a runner that is itself still in line", async () => {
+  const s = await runnerJob();
+  await s.task("t1-a", { "src/a.ts": "a\n", "lib/a.ts": "a\n" });
+  const ctx = s.ctx(), owner = { project: "/other", job: "002", task: null, rank: 1, since: 1 }, rooms = [await takeRoom(ctx, { size: "large", owner }), await takeRoom(ctx, { size: "medium", owner })];
+  const runner = main(["runner", "--json"], s.ctx());
+  await until(async () => (await poolState(ctx)).waiting.some((w) => w.rank === 4));
+  const c = s.ctx(), check = main(["check", "001-export", "--json"], c);
+  await until(async () => (await poolState(ctx)).waiting.some((w) => w.rank === 2));
+  assert.deepEqual((await poolState(ctx)).waiting.map((w) => w.rank), [2, 4], "it is in line itself, before the runner");
+  assert.equal(c.errors.some((e) => /the runner is at a step/.test(e)), false);
+  for (const room of rooms) await room.release();
+  assert.deepEqual([await check, await runner], [0, 0]);
+  assertClean(s);
 });

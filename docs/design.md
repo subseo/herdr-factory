@@ -2289,7 +2289,9 @@ Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Verglei
 - **Nur `src/vm.js` kennt `msb`.** microsandbox ist jung. Ein anderes Werkzeug ersetzt nur dieses Modul.
 - **Kein stiller Rückfall auf den Rechner.** Fehlt `msb` oder KVM, endet der Check mit Exit 3. Grün hieße sonst einmal „in der sauberen VM“ und einmal „auf diesem Rechner“.
 - **`vm init` schreibt die Einstellung ausgeschaltet.** Sonst stünde ein laufendes Projekt still, solange in der VM ein Werkzeug fehlt. `vm try` zeigt das vorher.
-- **`network`, `user` und `env` zählen nur aus main.** Kein Branch öffnet das Netz oder holt eine Variable des Rechners in eine VM. Image, Setup und Start kommen mit dem Code des Jobs und brauchen wie andere geänderte Checks die Freigabe des Menschen.
+- **`network`, `user` und `env` zählen nur aus main.** Kein Branch öffnet das Netz oder holt eine Variable des Rechners in eine VM. Image, Setup und Start kommen mit dem Code des Jobs. Jede Änderung an `vm` braucht vor dem Merge die
+  Freigabe des Menschen, auch solange `vm` aus ist: Danach gilt sie für alle.
+- **Ein Worktree kann `vm` nicht selbst abschalten.** Sonst liefe Code auf dem Rechner, der für eine VM gedacht war. Ein Branch, der älter ist als `vm` in main, läuft noch auf dem Rechner und sagt das.
 - **`--full` beginnt immer bei der Basis,** nie beim Stand eines Tasks. Vor dem Merge steckt so nichts aus einem früheren Lauf in der VM.
 - **Tests laufen nie in der VM, aus der ein Stand gespeichert wird.** Sonst sähe ein Test, was ein anderer hinterlassen hat.
 - **Ein Schritt, der versionierte Dateien schreibt, ist rot.** Spätere Schritte wären sonst grün für Code, den das Worktree nicht hat.

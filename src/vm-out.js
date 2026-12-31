@@ -106,8 +106,8 @@ export async function bringOut(ctx, vm, to, { glob, paths = [] }) {
   } finally { await rm(tar, { force: true }); }
 }
 
-/** Can --bring take it: a path below the repo, and nothing of git's own? @param {string} path */
-export const isBringable = (path) => { const at = placeOf(path); return at !== null && at.split("/")[0] !== ".git"; };
+/** Can --bring take it: a path below the repo, and nothing of any git repo's own? git runs commands that its config names. @param {string} path */
+export const isBringable = (path) => { const at = placeOf(path); return at !== null && !at.split("/").some((part) => part.toLowerCase() === ".git"); };
 
 /**
  * Copies files that came out of a VM into the worktree, in place of the old ones, whose mode they keep. Never through a link: what is one there is
@@ -121,7 +121,9 @@ export async function bringBack(from, dir, paths) {
   /** @type {string[]} */
   const brought = [];
   const problems = asked.filter((p) => !names.some((n) => n === p || n.startsWith(`${p}/`))).map((p) => `${oneLine(p)} is no file and no folder with files in the VM`);
-  for (const name of names.filter((n) => isBringable(n) && asked.some((p) => n === p || n.startsWith(`${p}/`)))) {
+  const wanted = names.filter((n) => asked.some((p) => n === p || n.startsWith(`${p}/`))), own = wanted.filter((n) => !isBringable(n)).length;
+  if (own) problems.push(`${own} ${own === 1 ? "file" : "files"} in a .git folder stayed in the VM`);
+  for (const name of wanted.filter(isBringable)) {
     const to = join(dir, name);
     try {
       const mode = await lstat(to).then((s) => s.isFile() ? s.mode : null, () => null);

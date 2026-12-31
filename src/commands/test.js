@@ -19,7 +19,7 @@ import { testInVms } from "../vm-command.js";
 import { isBringable } from "../vm-out.js";
 import { isSize } from "../vm-pool.js";
 
-const USAGE = "factory test <job> [--task <task>] [--repeat <n>] [--keep-going] [--queue mid|long] [--size small|medium|large] [--bring <path>]… -- <command>";
+const USAGE = "factory test <job> [--task <task>] [--repeat <n>] [--keep-going] [--queue mid|long] [--size small|medium|large] [--bring <path>]… [--dir <worktree>] -- <command>";
 
 /**
  * Runs the command on this machine. @param {import("../ctx.js").Ctx} ctx @param {string} command
@@ -45,18 +45,19 @@ register("test", {
   summary: "Run a test command once or several times (--repeat) in the job worktree, or with --task in a task worktree, in a slot and with a time limit; log and result in JOB, no gate counts it",
   usage: USAGE,
   options: { task: { type: "string" }, repeat: { type: "string" }, "keep-going": { type: "boolean" }, queue: { type: "string" },
-    size: { type: "string" }, bring: { type: "string", multiple: true } },
+    size: { type: "string" }, bring: { type: "string", multiple: true }, dir: { type: "string" } },
   async run(ctx, { positionals: [id, ...words], values }) {
-    const { task, repeat: times = "1", queue = "mid", size, bring = [] } = /** @type {{task?: string, repeat?: string, queue?: string, size?: string, bring?: string[]}} */ (values);
+    const { task, repeat: times = "1", queue = "mid", size, dir: elsewhere } = /** @type {{task?: string, repeat?: string, queue?: string, size?: string, dir?: string}} */ (values);
+    const bring = /** @type {string[]} */ (values.bring ?? []).map((path) => path.replace(/(?<=.)\/+$/, ""));
     const keepGoing = !!values["keep-going"];
     if (!/^[1-9]\d*$/.test(times)) throw new FactoryError(`--repeat takes a whole number from 1\nusage: ${USAGE}`, 2);
     if (queue !== "mid" && queue !== "long") throw new FactoryError(`--queue takes mid or long\nusage: ${USAGE}`, 2);
     if (size !== undefined && !isSize(size)) throw new FactoryError(`--size takes small, medium or large\nusage: ${USAGE}`, 2);
     const outside = bring.find((path) => !isBringable(path));
     if (outside !== undefined) throw new FactoryError(`--bring takes a file or folder below the worktree, not "${outside}"\nusage: ${USAGE}`, 2);
-    const repeat = Number(times), found = await jobCommand(ctx, { id, task, words, usage: USAGE, who: "this test run", isInVm: () => true });
+    const repeat = Number(times), found = await jobCommand(ctx, { id, task, words, usage: USAGE, who: "this test run", isInVm: () => true, elsewhere });
     const { repo, board, job, jobDir, dir, command, temp, prefix } = found, config = found.main ?? validateConfig({ version: 1 });
-    if (found.vm) return testInVms(ctx, { ...found, vm: found.vm, main: config, task, queue, repeat, keepGoing, size: size ?? null, bring });
+    if (found.vm) return testInVms(ctx, { ...found, vm: found.vm, main: config, task, queue, repeat, keepGoing, size: size ?? null, bring, elsewhere: elsewhere !== undefined });
     if (size !== undefined || bring.length) throw new FactoryError("--size and --bring are for a project whose checks run in VMs (`vm` in factory/project.json): here the command runs in the worktree itself", 2);
     // Not placeOf: that knows the steps of the config, and this is none of them.
     /** @type {ReturnType<typeof import("../queues.js").placeOf>} */

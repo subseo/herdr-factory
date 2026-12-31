@@ -9,13 +9,15 @@ import { reusableSteps } from "./check-reuse.js";
 import { waitForRunner } from "./runner-state.js";
 import { copyScreenshots, foundShots, reviewerShots } from "./check-shots.js";
 import { chooseSteps, settleSteps } from "./check-steps.js";
-import { firstLine, stepLines, stillLater } from "./check-text.js";
+import { firstLine, ignoredLines, stepLines, stillLater, strayLines } from "./check-text.js";
 import { CLEAN_TREE, fingerprint } from "./code-state.js";
 import { keysOf } from "./component-keys.js";
 import { loadJobConfig, validateConfig } from "./config.js";
+import { NOT_A_FOLDER } from "./design.js";
+import { FactoryError } from "./errors.js";
 import { someOf } from "./files.js";
 import { slotRank } from "./night.js";
-import { dirtyFiles, headSha } from "./repo.js";
+import { dirtyFiles, git, headSha, irregularJobDir } from "./repo.js";
 import { secondRuns } from "./rerun.js";
 import { tasksBehind } from "./task-changes.js";
 import { uiRuns } from "./ui-run.js";
@@ -30,8 +32,13 @@ import { runInVms } from "./vm-steps.js";
 /** @typedef {import("./check-steps.js").Check} Check */
 
 /** @typedef {import("./runner-state.js").OnFiles} OnFiles */
-/** `wants`: which of the steps nobody has run yet; `signal`: ends the check (GaveWay); `begins`, `ended`: told what runs, and of each that is done.
- *  @typedef {{wants: (step: OnFiles) => boolean, signal: AbortSignal, begins: (system: string, steps: OnFiles[]) => Promise<void>, ended: (step: OnFiles) => Promise<void>}} Background */
+/** Files git ignores that say nothing about a red step: logs, and what the factory and the agents' programs put there. */
+const NO_SUSPECT = /\.(log|pid|tsbuildinfo)$|(^|\/)\.DS_Store$|^(factory|\.claude|\.pi|\.codex|\.agents)\//;
+/** The ignored files of a worktree, which no VM has; whole folders (builds, packages) are not among them. @param {Ctx} ctx @param {string} dir */
+const onlyHere = async (ctx, dir) => (await git(ctx, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], dir)).split("\0").filter((f) => f && !f.endsWith("/") && !NO_SUSPECT.test(f));
+
+/** `wants`: which of the steps nobody has run yet; `signal`: ends the check (GaveWay); `begins`, `ended`: told of each step that has its room, and of each that is done.
+ *  @typedef {{wants: (step: OnFiles) => boolean, signal: AbortSignal, begins: (system: string, step: OnFiles) => Promise<void>, ended: (step: OnFiles) => Promise<void>}} Background */
 
 /** @param {Pick<import("./affected.js").Step, "component"|"kind"|"command">} step @param {Record<string, string>} keys of the components' files @returns {OnFiles} */
 const onFiles = (step, keys) => ({ key: stepKey(step), files: step.component === null ? "" : keys[step.component] ?? "" });
@@ -44,6 +51,9 @@ const onFiles = (step, keys) => ({ key: stepKey(step), files: step.component ===
  */
 export async function checkInVms(ctx, { vm, main: readable, board, prefix, since, all, runner, ...about }) {
   const { repo, dir, jobDir, job, taskId, full, command } = about, id = job.id;
+  // Agents write JOB: below a link the log and the result would land somewhere else.
+  const folder = await irregularJobDir(repo, id);
+  if (folder) throw new FactoryError(`${folder} ${NOT_A_FOLDER}: replace it with a real folder, then run the command again`, 3);
   await vmReady(ctx);
   await sweepLayers(ctx, repo);
   const repoConfig = readable ?? validateConfig({ version: 1 }), system = systemKey(vm);
@@ -119,10 +129,9 @@ export async function checkInVms(ctx, { vm, main: readable, board, prefix, since
     const finished = [];
     const owner = { job: id, task: taskId ?? null, project: await realpath(repo).catch(() => repo), rank: runner ? RUNNER_RANK : slotRank(board, job, ctx.now()), since };
     /** @type {Awaited<ReturnType<typeof runInVms>>} */
-    let ran = { results: new Map(), notRun: [], waitedMs: 0 };
+    let ran = { results: new Map(), notRun: [], stray: [], waitedMs: 0 };
     try {
-      await runner?.begins(system, toRun.map((st) => onFiles(st, keys)));
-      if (toRun.length) ran = await runInVms(ctx, { repo, config, main: repoConfig, vm, code, full, steps: toRun, owner, log, run, extras, signal: runner?.signal, done: async (result, files) => {
+      if (toRun.length) ran = await runInVms(ctx, { repo, config, main: repoConfig, vm, code, full, steps: toRun, owner, log, run, extras, signal: runner?.signal, begins: async (step) => { await runner?.begins(system, onFiles(step, keys)); }, done: async (result, files) => {
         await keepOrTell(parts.get(stepKey(result))?.done(result));
         if (files !== null && config.screenshots) {
           left.set(stepKey(result), files);
@@ -148,9 +157,9 @@ export async function checkInVms(ctx, { vm, main: readable, board, prefix, since
     const behind = taskId || ok ? new Map() : await tasksBehind(ctx, dir, { job: id, from: await ownStart(ctx, dir, job, config.mainBranch), config });
     const tasksOf = (/** @type {StepResult} */ r) => r.code !== 0 && r.component !== null && behind.get(r.component) || null;
     const { cpu, cores } = ctx.machine(), data = { n, place: "vm", system, machine: { cpu, cores }, full, waitedMs: ran.waitedMs, components, steps: results.map((r) => { const tasks = tasksOf(r); return tasks ? { ...r, tasks } : r; }), ...(leftOver.length ? { later: leftOver } : {}),
-      ...(ran.notRun.length ? { notRun: ran.notRun } : {}), ok, flaky: results.filter((r) => r.flaky).map((r) => r.command), head, clean, left: [], tree, dir, ...ofCode, shots, log, screenshots };
+      ...(ran.notRun.length ? { notRun: ran.notRun } : {}), ...(ran.stray.length ? { stray: ran.stray } : {}), ok, flaky: results.filter((r) => r.flaky).map((r) => r.command), head, clean, left: [], tree, dir, ...ofCode, shots, log, screenshots };
     await writeResult(jobDir, prefix, data);
-    const text = [firstLine(`${prefix}${n}`, { ok, results, later: leftOver, screenshots }), ...stepLines({ results, choices, later: leftOver, config: repoConfig, tasksOf, notRun: ran.notRun }),
+    const text = [firstLine(`${prefix}${n}`, { ok, results, later: leftOver, screenshots }), ...stepLines({ results, choices, later: leftOver, config: repoConfig, tasksOf, notRun: ran.notRun }), ...strayLines(ran.stray), ...ok ? [] : ignoredLines(await onlyHere(ctx, dir)),
       ...full && !clean ? [`  uncommitted changes in the worktree${dirty.length ? ` (${someOf(dirty, 5)})` : ""}: factory merge does not take this check – commit them, then run factory check ${id} --full again`] : [],
       `log: ${log}`];
     return { code: ok ? 0 : 1, data, text: text.join("\n") };

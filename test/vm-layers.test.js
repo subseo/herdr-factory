@@ -64,9 +64,10 @@ test("AC3 layers: a task starts from its own, else from its job's, else from the
   assert.equal(s.inLayer(task.layer.name, "work/built.log"), "task\n");
 });
 
-test("AC4 layers: another image, setup or lockfile makes a new base, another start or network does not", async () => {
+test("AC4 layers: another image, setup, start or lockfile makes a new base, another network does not", async () => {
   const s = await setup(), first = (await s.use()).layer.name;
-  assert.equal((await s.use({}, { ...PROJECT, vm: { ...PROJECT.vm, start: ["true"], network: "all" } })).layer.name, first);
+  assert.equal((await s.use({}, { ...PROJECT, vm: { ...PROJECT.vm, network: "all", user: "root" } })).layer.name, first);
+  assert.notEqual((await s.use({}, { ...PROJECT, vm: { ...PROJECT.vm, start: ["true"] } })).layer.name, first, "it ran as root before the base was saved");
   assert.notEqual((await s.use({}, { ...PROJECT, vm: { ...PROJECT.vm, setup: ["true"] } })).layer.name, first);
   assert.equal((await s.use()).layer.name, first, "both stay: two jobs may use them");
   commit(s.repo, { "src/a.js": "b\n" });
@@ -98,14 +99,14 @@ test("AC16 layers: a layer goes when a newer one of the same task is there and n
 test("AC1 layers: what a killed command left goes at the next look: its hold, half a layer, one in no list", async () => {
   const s = await setup(), base = await s.use(), { file } = layersOf(s.ctx, s.repo), dead = { pid: 1, boot: "another boot", ns: null, start: null };
   const state = JSON.parse(readFileSync(file, "utf8")), id = layersOf(s.ctx, s.repo).id;
-  for (const name of [`fx-${id}-l1`, `fx-${id}-l2`, "fx-ffffffff-l3"]) await s.ctx.run("msb", ["create", "-q", "--name", name, "x"]).then(() => s.ctx.run("msb", ["snapshot", "create", name, "--sandbox", name, "--name", "one"])).then(() => s.ctx.run("msb", ["rm", "-f", name]));
-  state.items.push({ ...state.items[0], name: `fx-${id}-l1`, kind: "task", job: "1", task: "t1", ready: false, users: [{ token: "x", id: dead }] });
+  for (const name of [`fx-${id}-l0000000001`, `fx-${id}-l0000000002`, "fx-ffffffff-l0000000003"]) await s.ctx.run("msb", ["create", "-q", "--name", name, "x"]).then(() => s.ctx.run("msb", ["snapshot", "create", name, "--sandbox", name, "--name", "one"])).then(() => s.ctx.run("msb", ["rm", "-f", name]));
+  state.items.push({ ...state.items[0], name: `fx-${id}-l0000000001`, kind: "task", job: "1", task: "t1", ready: false, users: [{ token: "x", id: dead }] });
   state.building = { key: "whatever", id: dead };
   writeFileSync(file, JSON.stringify(state));
   await sweepLayers(s.ctx, s.repo);
   assert.deepEqual(s.layers(), [base.layer.name]);
-  assert.ok(msb.layers().includes("fx-ffffffff-l3"), "another project's stays");
-  await s.ctx.run("msb", ["snapshot", "remove", "--all", "fx-ffffffff-l3"]);
+  assert.ok(msb.layers().includes("fx-ffffffff-l0000000003"), "another project's stays");
+  await s.ctx.run("msb", ["snapshot", "remove", "--all", "fx-ffffffff-l0000000003"]);
 });
 
 test("layers: a base whose setup is red says so and leaves nothing; a red build only leaves it colder", async () => {

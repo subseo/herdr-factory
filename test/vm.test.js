@@ -1,12 +1,12 @@
 // src/vm.js: the only module that calls msb.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeCtx } from "./helpers/fake-ctx.js";
 import { installMsb } from "./helpers/vm-setup.js";
-import { createVm, listLayers, removeLayer, removeVm, runInVm, saveLayer, sweepVms, vmReady, vmUse, newVmName } from "../src/vm.js";
+import { createVm, listLayers, removeLayer, removeVm, runInVm, saveLayer, sweepVms, vmHome, vmReady, newVmName } from "../src/vm.js";
 
 const msb = installMsb();
 const setup = () => {
@@ -57,13 +57,13 @@ test("vm: a layer holds the disk, a VM starts from it, and it goes", async () =>
   assert.notEqual(one, two);
   await createVm(ctx, { name: one, from: image, ...opts });
   await runInVm(ctx, one, "mkdir -p /fx/work && echo warm > /fx/work/built", { cwd: "/fx/" });
-  await saveLayer(ctx, one, "fx-abcd1234-l1");
+  await saveLayer(ctx, one, "fx-abcd1234-l0123456789");
   await removeVm(ctx, one);
-  await createVm(ctx, { name: two, from: { layer: "fx-abcd1234-l1" }, ...opts });
+  await createVm(ctx, { name: two, from: { layer: "fx-abcd1234-l0123456789" }, ...opts });
   assert.equal((await runInVm(ctx, two, "cat built")).stdout, "warm\n");
-  assert.deepEqual(await listLayers(ctx), ["fx-abcd1234-l1"]);
-  assert.equal(await removeLayer(ctx, "fx-abcd1234-l1"), true);
-  assert.equal(await removeLayer(ctx, "fx-abcd1234-l1"), false);
+  assert.deepEqual(await listLayers(ctx), ["fx-abcd1234-l0123456789"]);
+  assert.equal(await removeLayer(ctx, "fx-abcd1234-l0123456789"), true);
+  assert.equal(await removeLayer(ctx, "fx-abcd1234-l0123456789"), false);
   await removeVm(ctx, two);
 });
 
@@ -97,11 +97,14 @@ test("vm: the sweep removes the VMs of a factory that has ended, no other", asyn
   await removeVm(ctx, mine);
 });
 
-test("vm: what a VM used, null when nobody can tell", async () => {
-  const { ctx, opts } = setup(), name = newVmName("abcd1234");
-  await createVm(ctx, { name, from: image, ...opts });
-  msb.usage({ vcpu_time_ns: 125e9, memory_host_resident_bytes: 3 * 2 ** 30 });
-  assert.deepEqual(await vmUse(ctx, name), { cpuSeconds: 125, memoryGb: 3 });
-  await removeVm(ctx, name);
-  assert.equal(await vmUse(ctx, name), null);
+test("vm: the sweep and the list know only names the factory gives", async () => {
+  const { ctx, opts } = setup();
+  await createVm(ctx, { name: "fx-demo", from: image, ...opts });
+  await saveLayer(ctx, "fx-demo", "fx-mine");
+  rmSync(join(vmHome(ctx), "vms/fx-demo.json"));
+  const meta = join(msb.state, "vms/fx-demo/meta.json");
+  writeFileSync(meta, JSON.stringify({ ...JSON.parse(readFileSync(meta, "utf8")), at: "2026-01-01T00:00:00Z" }));
+  assert.deepEqual([await listLayers(ctx), await sweepVms(ctx), msb.vms().includes("fx-demo")], [[], [], true]);
+  await removeVm(ctx, "fx-demo");
+  await removeLayer(ctx, "fx-mine");
 });

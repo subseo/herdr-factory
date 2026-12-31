@@ -7,10 +7,11 @@ import { join } from "node:path";
 import { SIZE_KEYS } from "./config.js";
 import { FactoryError } from "./errors.js";
 import { isObject, readJson, writeJsonAtomic } from "./files.js";
+import { FILL_WAITS_MS } from "./slots.js";
 import { withLock } from "./lock.js";
 import { isGone, ownId } from "./process-id.js";
 import { SETTINGS_SHOWN, readUserSettings } from "./user-settings.js";
-import { vmHome } from "./vm.js";
+import { sweepVms, vmHome } from "./vm.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./config.js").Size} Size */
@@ -21,7 +22,7 @@ import { vmHome } from "./vm.js";
 /** `until`: when its VM is gone at the latest. @typedef {Owner & Room & {token: string, id: any, size: Size, began: number, until: number}} Holder */
 /** `queued`: when this wait began; `seen`: its last look. @typedef {Owner & Room & {token: string, id: any, size: Size, quick: boolean, queued: number, seen: number}} Waiter */
 /** @typedef {{holders: Holder[], waiters: Waiter[]}} Pool */
-/** Room that was given. `size`: the real one. @typedef {Room & {size: Size, waitedMs: number, release: () => Promise<void>}} Given */
+/** Room that was given. `size`: the real one; `nextRun`: another run begins in it now. @typedef {Room & {size: Size, waitedMs: number, nextRun: () => Promise<void>, release: () => Promise<void>}} Given */
 
 /** @type {Record<Size, Room>} */
 export const SIZES = { small: { cores: 2, memoryGb: 4 }, medium: { cores: 4, memoryGb: 8 }, large: { cores: 8, memoryGb: 12 } };
@@ -34,8 +35,8 @@ export const RUNNER_RANK = 4;
 const POLL_MS = 2000;
 /** A waiter nobody can judge (in a sandbox) that has not looked for so long is gone. */
 const UNSEEN_MS = 2 * 60_000;
-/** After this wait a fill job counts as a normal one, as in src/slots.js. */
-const FILL_WAITS_MS = 60 * 60_000;
+/** Does it wait for room nobody else wants: the runner, and a fill job until it has waited too long? @param {Pick<Waiter, "rank"|"queued">} waiter */
+export const isPatient = ({ rank, queued }) => rank === RUNNER_RANK || (rank === 3 && Date.now() - queued <= FILL_WAITS_MS);
 
 /** What the VMs may use of this machine: the settings, else two thirds of its cores and half of its memory. @param {Ctx} ctx @returns {Promise<Room>} */
 export async function machineShare(ctx) {
@@ -80,18 +81,19 @@ export const machineKey = (machine) => { const { cpu, cores } = /** @type {{cpu?
 /** @param {Pick<Ctx, "home">} ctx */
 const poolFile = (ctx) => join(vmHome(ctx), "pool.json");
 
-/** What the file says, without those that are gone; a broken file is an empty pool. @param {Pick<Ctx, "home">} ctx @returns {Promise<Pool>} */
+/** What the file says; a broken file is an empty pool. `dead`: who held room and is gone, but maybe not its VM. @param {Pick<Ctx, "home">} ctx @returns {Promise<Pool & {dead: Holder[]}>} */
 async function readPool(ctx) {
   const now = Date.now(), raw = await readJson(poolFile(ctx), null).catch(() => null);
-  /** @param {unknown} list @param {(e: any) => boolean} isOver what says it of an entry whose process nobody can judge */
-  const live = (list, isOver) => (Array.isArray(list) ? list : []).filter((e) => isObject(e) && typeof e.token === "string" && Number.isFinite(e.cores) && Number.isFinite(e.memoryGb)
-    && !(isGone(e.id) ?? isOver(e)));
-  return { holders: live(raw?.holders, (e) => !(e.until > now)), waiters: live(raw?.waiters, (e) => !(e.seen > now - UNSEEN_MS)) };
+  const entries = (/** @type {unknown} */ list) => (Array.isArray(list) ? list : []).filter((e) => isObject(e) && typeof e.token === "string" && Number.isFinite(e.cores) && Number.isFinite(e.memoryGb));
+  // The second half: of an entry whose process nobody can judge.
+  const isOver = (/** @type {any} */ e) => isGone(e.id) ?? !(e.until > now), holders = entries(raw?.holders);
+  return { holders: holders.filter((e) => !isOver(e)), dead: holders.filter(isOver), waiters: entries(raw?.waiters).filter((e) => !(isGone(e.id) ?? !(e.seen > now - UNSEEN_MS))) };
 }
 
-/** Changes the pool. @template T @param {Ctx} ctx @param {(pool: Pool) => T|Promise<T>} change @returns {Promise<T>} */
-const inPool = (ctx, change) => withLock(`${poolFile(ctx)}.lock`, async () => {
-  const pool = await readPool(ctx), result = await change(pool);
+/** Changes the pool. Who is gone still holds its room, until its VM is gone too (`swept`: the tokens whose VMs are). @template T
+ *  @param {Ctx} ctx @param {(pool: Pool) => T|Promise<T>} change @param {string[]} [swept] @returns {Promise<T>} */
+const inPool = (ctx, change, swept = []) => withLock(`${poolFile(ctx)}.lock`, async () => {
+  const { dead, ...live } = await readPool(ctx), pool = { ...live, holders: [...live.holders, ...dead.filter((h) => !swept.includes(h.token))] }, result = await change(pool);
   await writeJsonAtomic(poolFile(ctx), pool);
   return result;
 }, "the pool of VMs stayed locked for 10 s: run the command again");
@@ -103,9 +105,10 @@ const fits = (room, used, limit) => used.cores + room.cores <= limit.cores && us
 
 /** Who comes before whom. All waiters must agree. @param {Pool} pool */
 function inOrder({ holders, waiters }) {
-  const now = Date.now(), held = (/** @type {Waiter} */ w) => sum(holders.filter((h) => h.project === w.project)).cores;
-  const rank = (/** @type {Waiter} */ w) => w.quick ? 0 : w.rank === 3 && now - w.queued > FILL_WAITS_MS ? 2 : w.rank;
-  const place = (/** @type {Waiter} */ w) => [rank(w), held(w), w.since, w.queued];
+  const held = (/** @type {Waiter} */ w) => sum(holders.filter((h) => h.project === w.project)).cores;
+  const rank = (/** @type {Waiter} */ w) => w.quick ? 0 : w.rank === 3 && !isPatient(w) ? 2 : w.rank;
+  // A lead waits for the check of its job, and with it all its tasks.
+  const place = (/** @type {Waiter} */ w) => [rank(w), w.task === null ? 0 : 1, held(w), w.since, w.queued];
   return [...waiters].sort((a, b) => {
     const [x, y] = [place(a), place(b)], i = x.findIndex((v, k) => v !== y[k]);
     return i < 0 ? (a.token < b.token ? -1 : 1) : x[i] - y[i];
@@ -130,7 +133,8 @@ export async function takeRoom(ctx, { size, owner, minutes = 24 * 60, quick = fa
   try {
     for (;;) {
       if (signal?.aborted) throw new GaveWay();
-      const free = await ctx.freeGb();
+      const { dead } = await readPool(ctx), free = await ctx.freeGb();
+      if (dead.length) await sweepVms(ctx).catch(() => {});
       const got = await inPool(ctx, (pool) => {
         const at = pool.waiters.find((w) => w.token === token);
         if (at) at.seen = Date.now();
@@ -142,8 +146,8 @@ export async function takeRoom(ctx, { size, owner, minutes = 24 * 60, quick = fa
         pool.waiters = pool.waiters.filter((w) => w.token !== token);
         pool.holders.push({ ...me, ...room, began: Date.now(), until: Date.now() + minutes * 60_000 });
         return room;
-      });
-      if (got && !Array.isArray(got)) return { ...got, waitedMs: told ? Date.now() - queued : 0, release: () => leave(ctx, token) };
+      }, dead.map((h) => h.token));
+      if (got && !Array.isArray(got)) return { ...got, waitedMs: told ? Date.now() - queued : 0, nextRun: () => inPool(ctx, (pool) => { for (const h of pool.holders) if (h.token === token) h.began = Date.now(); }), release: () => leave(ctx, token) };
       if (!told) onWait?.(got ?? (await readPool(ctx)).holders);
       told = true;
       await ctx.sleep(POLL_MS);

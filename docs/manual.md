@@ -1226,7 +1226,7 @@ A single run of a few tests needs nothing: agents start it directly, without a s
 and whole suites outside a check go through
 
 ```
-factory test <job> [--task <task>] [--repeat <n>] [--keep-going] [--queue mid|long] [--size small|medium|large] [--bring <path>]… -- <command>
+factory test <job> [--task <task>] [--repeat <n>] [--keep-going] [--queue mid|long] [--size small|medium|large] [--bring <path>]… [--dir <worktree>] -- <command>
 ```
 
 It runs the command in the job's worktree, with `--task` in the task's, like a check step: with
@@ -1250,7 +1250,7 @@ The queue's time limit counts for all its runs together.
 - No gate and no merge counts it. What the tests write into the worktree counts as an uncommitted
   change, as after tests started by hand: put reports into `.gitignore`.
 - **In a project with [`vm`](#checks-in-microvms)** it runs in a VM with the task's warm build, and every run goes this way, also a single one: the worktree has no build folder and no `node_modules`. The command starts in the
-  repo's root. `--size` picks another VM than `medium`. Nothing the command writes comes back, except what `--bring <path>` names (a file or folder below the worktree, may stand several times): new snapshots, generated files.
+  repo's root. `--size` picks another VM than `medium`. Nothing the command writes comes back, except what `--bring <path>` names (a file or folder below the worktree, may stand several times; nothing of a `.git` folder): new snapshots, generated files. `--dir <worktree>` runs it on another worktree without a branch, such as one where a reviewer breaks a line on purpose.
 
 In a job or task worktree the [no-push hook](#files) refuses a test loop outside `factory test` and names
 this command.
@@ -1356,7 +1356,7 @@ You need [microsandbox](https://docs.microsandbox.dev) 0.8 (`msb`; the factory n
 **Move a project over**
 1. `factory vm init` writes `vm` into `factory/project.json`, from the stack it finds (Rust, Node with pnpm and Playwright, Python, Go, containers), and commits it. It is still off.
 2. `factory vm try` runs every step of the main branch in VMs, as a `--full` check would, and says what is red there. Mostly a tool is missing: add its installation to `vm.setup`, commit, try again.
-3. `factory vm on`. From then on every check of the project runs in VMs. An open job goes on on the machine until it has main in its branch (`factory job rebase <job>`).
+3. `factory vm on`. From then on every check of the project runs in VMs. An open job goes on on the machine until it has main in its branch (`factory job rebase <job>`); its checks say so.
 
 `factory init` does step 1 in a new project when `msb` and KVM are there. `factory vm off` goes back. Without `msb` or KVM a check of a project whose `vm` is on stops with exit 3 and says what helps: it never runs on the
 machine instead, because green would mean something else there.
@@ -1374,18 +1374,20 @@ newer base replaces them. `factory vm` lists them, `factory vm build` makes a ne
 **One check**
 - It takes the state of the worktree at its start, with uncommitted and new files. Editing goes on meanwhile. Files git ignores are not in the VM, and neither are the content of submodules and of Git LFS files.
 - First one VM runs `setup`, the gate steps and `build`. Then each `test` and `e2e` step gets a VM of its own; they run side by side when there is room. A red one runs a second time in a new VM.
+- While a test runs, its output is in `JOB/check-<n>-step<k>.log`; when it has ended, it comes into the log of the check, which names that file.
 - When a `setup` or `build` step is red, the tests of that component did not run. They are named, and the check is red.
-- A step that writes tracked files is red: the worktree does not have what it wrote. Make the change there and commit it. A file that a step writes and git does not ignore is gone at the next check: put it into `.gitignore`.
-- In the VM run no login, nothing of your home folder and none of your environment, only `CI`, the `FACTORY_…` variables and what `vm.env` names.
+- A step that writes tracked files is red: the worktree does not have what it wrote. Make the change there and commit it. A new file that a step writes and git does not ignore goes with its VM: the check names it. Of a `setup` or `build` step put it into `.gitignore`, else the tests do not have it and the setup runs again in every check.
+- A red check names the ignored files that only your worktree has, such as `.env`: the VM did not have them.
+- In the VM run no login, nothing of your home folder and none of your environment, only `CI`, the `FACTORY_…` variables and what `vm.env` names. (While a step runs, the values of `vm.env` stand in the arguments of a process, where other users of the machine can see them.) A VM can read all commits of the repo.
 
 **Sizes.** A step has a VM of 2 cores and 4 GB (`small`), 4 and 8 (`medium`, where every step starts) or 8 and 12 (`large`). After three green runs `factory update`, and the manager with `factory config --size auto`, writes the size
 that fits into the component's `size`. What is written there changes only when a step needs more memory, or by hand (`factory config --size app.test=large`), so its times stay comparable.
 
 **How many at once.** All VMs together get two thirds of the machine's cores and half of its memory (24 cores and 62 GB: 16 and 31). Another share stands in `~/.config/factory/settings.json`: `"vm": {"cores": 12, "memoryGb": 24}`. A step
-waits until its cores and memory are free: a merging job first, then the check of a job, then those of tasks, fair between projects, the runner last. Two cores and 4 GB are kept for a single `factory test`, when the share has at
+waits until its cores and memory are free: a merging job first, then the checks of jobs, then those of tasks, fair between projects, then fill jobs of a night run, the runner last. Two cores and 4 GB are kept for a single `factory test`, when the share has at
 least 8 cores and 16 GB. On Linux the VMs come before the agents when cores are short. `queues.*.slots`, `maxChecks`, `minFreeGb` and `tempInRam` have no effect in such a project.
 
-**Limits.** A run may use the `minutes` of its queue on all its cores. A step that waits for a busy machine uses none, so it is not ended for that. It also ends when it has done nothing for 10 minutes, or after three times its minutes on
+**Limits.** A run may use the `minutes` of its queue on all its cores (`factory test`: all its runs together). A step that waits for a busy machine uses none, so it is not ended for that. It also ends when it has done nothing for 10 minutes, or after three times its minutes on
 the clock. The log says which one it was. `out of memory` behind a step means that something in its VM was killed for want of memory: it needs a larger size.
 
 **The budget** of a task's check counts cores too. Its share of the machine is the cores of all VMs divided by `maxParallel`, and it has `taskBudget` minutes of these. With 16 cores, three jobs and 5 minutes that is 27
@@ -2525,7 +2527,7 @@ conflict, foreign files, a hand-edited file, no free slot, code that changed und
 | `factory task start <job> <task>` | lead | task worktree + seed, developer in a new tab; exit 3 while the task that adds its component is not merged |
 | `factory task merge <job> <task>` | lead | merge a finished task if it only touched its own files (its line, or files of its own component no other line names and no hotspot, manifest or lockfile: `accepted`); clears the task's `pendingReport` in `status/developer-<task>.json`; a [test-writer](#claude-builds-codex-reviews)'s task comes after all developers' tasks, and no other task may change its tests (exit 3). It notes which UI tests the task left red (`red-tests.json`, JSON `uiTests`). Then it empties the task's temp folder and deletes its build folders (JSON `cleaned`, `kept`), see [Temp folders and old data](#temp-folders-and-old-data) |
 | `factory check <job> [--full] [--task t [--all]]` | lead, developer | gate and tests the diff touches (`--full`: all), in a task's check only those that fit [its budget](#the-budget-of-a-task-check) (`--all`: also the others; JSON: `later`; a red step of the job's own check has `tasks`, those that changed its component), of the UI tests in a task's check only [those it can concern](#which-ui-tests-a-task-check-runs) (JSON: `picked`, `leftOut` in a step), each step in a slot of its [queue](#checks) and with a time limit; reused and flaky steps, log and result in JOB; exit 3 without a result when the code changed under it, or main changed a command it would run |
-| `factory test <job> [--task <task>] [--repeat <n>] [--keep-going] [--queue mid\|long] [--size small\|medium\|large] [--bring <path>]… -- <command>` | developer | a test command once or several times, in a slot and with one time limit for all runs, see [Tests outside a check](#tests-outside-a-check); no gate counts it |
+| `factory test <job> [--task <task>] [--repeat <n>] [--keep-going] [--queue mid\|long] [--size small\|medium\|large] [--bring <path>]… [--dir <worktree>] -- <command>` | developer | a test command once or several times, in a slot and with one time limit for all runs, see [Tests outside a check](#tests-outside-a-check); no gate counts it |
 | `factory checks` | you, manager, panel | what runs and waits in the slots of this machine, across projects, and what ended runs left running, see [What runs on this machine](#what-runs-on-this-machine); changes nothing (JSON: `line`, `running`, `waiting`, `leftovers`) |
 | `factory checks --spent [days]` | you, manager | [where the check time went](#where-the-check-time-went) in this project; changes nothing (JSON: `days`, `checks`, `minutes`, `steps`, `again`) |
 | `factory checks --same [days]` | you, manager | steps that ran more than once in VMs on the same files, in the same size, on the same machine: fastest, median, slowest; changes nothing (JSON: `days`, `steps`) |

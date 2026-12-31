@@ -2,6 +2,7 @@
 import { join, relative } from "node:path";
 import { useBase, sweepLayers, layersOf } from "./vm-layers.js";
 import { runInVm, vmReady, GUEST } from "./vm.js";
+import { shWord } from "./send.js";
 import { readCode } from "./vm-code.js";
 import { guestEnv } from "./vm-guest.js";
 import { bringBack, bringOut } from "./vm-out.js";
@@ -29,6 +30,8 @@ export async function renderInVm(ctx, { repo, config, vm, job, dir, command, log
       const room = await takeRoom(ctx, { size: "medium", orSmall: true, quick: true, owner });
       try {
         return await inVm(ctx, { id: layersOf(ctx, repo).id, layer: held.layer.name, room, minutes: 24 * 60, vm, code, log, files: [{ from: dir, to: there }] }, (name) => fn(async (env, png) => {
+          // The last render's is there too: a command that writes none must not pass with it.
+          await runInVm(ctx, name, `rm -f ${shWord(join(there, relative(dir, png)))}`, { root: true });
           const r = await runInVm(ctx, name, command, { logFile: log, root: vm.user === "root", timeoutMs: minutes * 60_000,
             env: { ...guestEnv(ctx, vm), ...Object.fromEntries(Object.entries(env).map(([key, value]) => [key, value.startsWith(`${dir}/`) ? there + value.slice(dir.length) : value])) } });
           const out = join(code.folder, `out-${relative(dir, png)}`), missing = await bringOut(ctx, name, out, { glob: null, paths: [inRepo(png)] });

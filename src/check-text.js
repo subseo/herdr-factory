@@ -46,7 +46,7 @@ export function stepLines({ results, choices, later, config, tasksOf, notRun = [
     ...slowLines(results),
     ...results.filter((r) => r.timedOut).map((r) => `  time limit: ${r.command} [${r.component ?? "repo"} ${r.kind}] stopped ${limitText(r, placeOf(config, r).minutes)}: find out what hangs, do not just run it again${r.firstCode === undefined ? "" : ` (the first run failed with exit ${r.firstCode})`}`),
     ...results.filter((r) => r.tooMuch).map((r) => `  too much output: ${r.command} [${r.component ?? "repo"} ${r.kind}] stopped after ${tooMuchText()}: find out what prints so much`),
-    ...results.flatMap((r) => r.changed ? [`  changed ${someOf(r.changed, 5)}: ${r.command} [${r.component ?? "repo"} ${r.kind}] wrote tracked files, and the worktree does not have that – make the change there and commit it`] : []),
+    ...results.flatMap((r) => r.changed ? [`  changed ${someOf(r.changed.map(oneLine), 5)}: ${r.command} [${r.component ?? "repo"} ${r.kind}] wrote tracked files, and the worktree does not have that – make the change there and commit it`] : []),
     ...notRun.map((r) => `  not run: ${oneLine(r.component ?? "repo")} ${r.kind}, because ${r.why}`),
     ...results.filter((r) => r.code !== 0 && r.outOfMemory).map((r) => `  out of memory: ${r.command} [${r.component ?? "repo"} ${r.kind}] had ${r.memoryGb} GB in its VM: it needs a larger size`),
     ...failed.map((r) => `  failed: ${r.command} [${r.component ?? "repo"} ${r.kind}] exit ${r.code}`),
@@ -54,3 +54,12 @@ export function stepLines({ results, choices, later, config, tasksOf, notRun = [
     ...results.some((r) => r.code !== 0 && r.ramFull && !r.movedToDisk) ? [`  ${RAM_FULL}`] : [],
   ];
 }
+
+/** What a step in a VM wrote beside the code, which nothing else has. @param {import("./vm-run.js").Stray[]} stray @returns {string[]} */
+export const strayLines = (stray) => stray.map(({ component, kind, command, files }) => `  new files ${someOf(files.map(oneLine), 5)}: ${oneLine(command)} [${oneLine(component ?? "repo")} ${kind}] wrote them and git does not ignore them, `
+  + (kind === "test" || kind === "e2e" ? "so they are gone with the VM – make and commit them in the worktree if they belong to the code, else add them to .gitignore"
+    : "so the tests did not have them – add them to .gitignore"));
+
+/** Files of a red check that only the worktree has: the first suspects when a test is green outside a VM. @param {string[]} files @returns {string[]} */
+export const ignoredLines = (files) => files.length ? [`  the VM did not have ${someOf(files.map(oneLine), 5)}: git ignores ${files.length === 1 ? "it" : "them"}. If a red step needs ${files.length === 1 ? "it" : "them"}, `
+  + "write what it needs in the component's `setup`, or name the variables in `vm.env` (factory/project.json)"] : [];

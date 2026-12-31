@@ -5,7 +5,7 @@ import { readBoard } from "../board.js";
 import { BIG_GUIDE, biggestSections } from "../guide-brief.js";
 import { register, VERSION } from "../cli.js";
 import { CODEX_TRUST_SHOWN, codexConfigPath, codexTrust } from "../codex-trust.js";
-import { isManifest, loadConfig } from "../config.js";
+import { isManifest, loadConfig, validateConfig } from "../config.js";
 import { cut, exists, oneLine, readJson, readPlainText, readText } from "../files.js";
 import { gitVersionProblem, MIN_GIT } from "../git-version.js";
 import { codexHookGaps, foreignCodexHooks } from "../kit/codex-hooks.js";
@@ -20,7 +20,8 @@ import { git, hasCommits, isTracked, repoRoot, untrack, worktreeBase, worktrees 
 import { shWord } from "../send.js";
 import { duration, measuredSteps, MIN_RUNS, missingQueues } from "../step-queue.js";
 import { measuredSizes, missingSizes } from "../step-size.js";
-import { vmReady } from "../vm.js";
+import { vmProblem } from "../vm.js";
+import { MIN_DISK_GB } from "../vm-layers.js";
 import { machineShare } from "../vm-pool.js";
 import { tempHint } from "../temp-folder.js";
 import { spentHints } from "../time-spent.js";
@@ -90,15 +91,13 @@ async function stepTimeHints(config, repo, steps) {
 
 /** Copies of a disk cost nothing on these. */
 const COW = ["btrfs", "xfs", "apfs", "zfs", "bcachefs"];
-/** What limits checks on this machine, and nothing in a VM: there the pool does (src/vm-pool.js). */
-const HOST_ONLY = ["minFreeGb", "tempInRam", "maxChecks"];
 
 /**
  * Can the checks run in microVMs, when the project wants that, and which settings have no effect then?
  * @param {Ctx} ctx @param {import("../config.js").ProjectConfig} config @param {string} repo @param {(name: string, ok: boolean, hint: string) => void} check @param {string[]} hints
  */
 async function vmChecks(ctx, config, repo, check, hints) {
-  const why = await vmReady(ctx).then(() => null, (e) => /** @type {Error} */ (e).message);
+  const why = await vmProblem(ctx);
   if (!config.vm) {
     if (config.vmOff) hints.push(`hint: vm in factory/project.json is off, so the checks run on this machine: ${why ?? "run factory vm try, then factory vm on"}`);
     else if (!why) hints.push("hint: the checks run on this machine itself: factory vm init moves them into microVMs, which leave no files and have fixed cores and memory");
@@ -106,15 +105,17 @@ async function vmChecks(ctx, config, repo, check, hints) {
   }
   const free = await ctx.freeDiskGb(ctx.home);
   const share = await machineShare(ctx).catch((e) => /** @type {Error} */ (e).message);
-  check(typeof share === "string" ? "microVMs" : `microVMs (${share.cores} cores, ${share.memoryGb} GB)`, !why && typeof share !== "string" && (free ?? 99) >= 20,
-    why ?? (typeof share === "string" ? share : `only ${Math.floor(free ?? 0)} GB are free on the disk: checks in VMs stop below 20 (factory cleanup, factory vm clean)`));
+  check(typeof share === "string" ? "microVMs" : `microVMs (${share.cores} cores, ${share.memoryGb} GB)`, !why && typeof share !== "string" && (free ?? MIN_DISK_GB) >= MIN_DISK_GB,
+    why ?? (typeof share === "string" ? share : `only ${Math.floor(free ?? 0)} GB are free on the disk: checks in VMs stop below ${MIN_DISK_GB} (factory cleanup, factory vm clean)`));
   if (why) return;
   const { code, stdout } = await ctx.run("stat", ["-f", "-c", "%T", ctx.home]), disk = stdout.trim();
   if (code === 0 && disk && !COW.includes(disk)) hints.push(`hint: ${oneLine(disk)} cannot copy a disk without its content (btrfs, XFS and APFS can): each start of a VM takes longer and more space`);
   /** @type {Record<string, any>} */
   const raw = await readJson(join(repo, "factory/project.json"), {});
-  const idle = [...HOST_ONLY.filter((key) => raw[key] != null), ...Object.entries(raw.queues ?? {}).flatMap(([name, q]) => q?.slots != null ? [`queues.${name}.slots`] : [])];
-  if (idle.length) hints.push(`hint: ${idle.map(oneLine).join(", ")} in factory/project.json ${idle.length === 1 ? "has" : "have"} no effect on checks in VMs: ~/.config/factory/settings.json limits all VMs ("vm": {"cores": n, "memoryGb": n})`);
+  // Only what somebody has chosen: factory init writes the defaults too.
+  const plain = validateConfig({ version: 1 }), idle = [...config.minFreeGb !== plain.minFreeGb ? ["minFreeGb"] : [], ...config.tempInRam !== plain.tempInRam ? ["tempInRam"] : [], ...config.maxChecks !== undefined ? ["maxChecks"] : [],
+    ...Object.entries(config.queues).flatMap(([name, q]) => q.slots !== plain.queues[/** @type {keyof typeof plain.queues} */ (name)].slots ? [`queues.${name}.slots`] : [])];
+  if (idle.length) hints.push(`hint: ${idle.join(", ")} in factory/project.json ${idle.length === 1 ? "has" : "have"} no effect on checks in VMs: ~/.config/factory/settings.json limits all VMs ("vm": {"cores": n, "memoryGb": n})`);
   const sizes = missingSizes(raw, await measuredSizes(ctx, repo, config));
   if (sizes.length) hints.push(`hint: the runs of ${sizes.length} step${sizes.length === 1 ? "" : "s"} say which size of VM fits: run factory config --size auto`);
 }

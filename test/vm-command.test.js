@@ -94,7 +94,7 @@ test("AC13 AC17 init writes vm that is off, try runs every step of main in VMs, 
 });
 
 test("AC13 without msb: on, try and build stop with the command that helps, and doctor says it", async () => {
-  const s = await project({ "src/a.ts": "a\n" }, SMALL, { vm: { on: false, image: "debian:trixie" }, minFreeGb: 4, queues: { long: { slots: 3 } } });
+  const s = await project({ "src/a.ts": "a\n" }, SMALL, { vm: { on: false, image: "debian:trixie" }, minFreeGb: 4, tempInRam: true, queues: { long: { slots: 3 }, mid: { slots: 2 } } });
   process.env.FAKE_MSB_VERSION = "0.7.1";
   try {
     for (const sub of ["on", "try", "build", "clean"]) assert.match((await s.run(["vm", sub], 3)).error, /msb 0\.7\.1 is not microsandbox 0\.8/);

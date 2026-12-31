@@ -34,7 +34,7 @@ import { BOOT } from "./process-id.js";
 
 const NO_OWNER_GRACE_MS = 5_000;
 /** After this wait, summed over its steps, a fill job's check counts as a normal one, so it always gets its turn. */
-const FILL_WAITS_MS = 60 * 60_000;
+export const FILL_WAITS_MS = 60 * 60_000;
 
 /** @param {unknown} v @returns {number|null} */
 const finite = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;

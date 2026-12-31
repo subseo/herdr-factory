@@ -3,11 +3,12 @@
 import { appendFile, cp, mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { asWhole, stepKey } from "./affected.js";
-import { exists, oneLine } from "./files.js";
+import { exists, oneLine, someOf } from "./files.js";
 import { placeOf } from "./queues.js";
 import { runStep } from "./run-step.js";
 import { GUEST } from "./vm.js";
 import { setupKeys, vmRun } from "./vm-guest.js";
+import { changedInVm } from "./vm-code.js";
 import { longest } from "./vm-limits.js";
 import { SPARE_MINUTES, buildSteps, inVm, minutesOf, runBefore, staleSetups } from "./vm-run.js";
 import { keepLayer, layersOf, useLayer } from "./vm-layers.js";
@@ -25,9 +26,9 @@ import { sizeOf, takeRoom } from "./vm-pool.js";
 /** A test step that did not run, and why. @typedef {{component: string|null, kind: string, command: string, why: string}} NotRun */
 /**
  * `config`: the checked code's; `main`: REPO's, which says how long and in which size; `steps`: those to run, each setup and test step once; `run`: the
- * log's path without `.log`; `extras`: of a test step, asked once; its `files` names the folder with what the last run left; `signal`: ends all of it (GaveWay); `done`: told of each result, one after the other; `files`: the folder with what the step left, null: none.
+ * log's path without `.log`; `extras`: of a test step, asked once; its `files` names the folder with what the last run left; `signal`: ends all of it (GaveWay); `begins`: told when a test step has its room; `done`: told of each result, one after the other; `files`: the folder with what the step left, null: none.
  * @typedef {{repo: string, config: ProjectConfig, main: ProjectConfig, vm: import("./config.js").VmSettings, code: import("./vm-code.js").CodeState, full: boolean, steps: Step[],
- *   owner: import("./vm-pool.js").Owner, log: string, run: string, extras: (step: Step, files: () => string) => Extras, done: (result: StepResult, files: string|null) => Promise<void>, signal?: AbortSignal}} Plan
+ *   owner: import("./vm-pool.js").Owner, log: string, run: string, extras: (step: Step, files: () => string) => Extras, done: (result: StepResult, files: string|null) => Promise<void>, signal?: AbortSignal, begins?: (step: Step) => Promise<void>}} Plan
  */
 
 const isTest = (/** @type {{kind: string}} */ st) => st.kind === "test" || st.kind === "e2e";
@@ -69,12 +70,12 @@ function inTurn() {
 
 /**
  * @param {Ctx} ctx @param {Plan} plan
- * @returns {Promise<{results: Map<string, StepResult>, notRun: NotRun[], waitedMs: number}>} `results`: by stepKey, with those of the builds
+ * @returns {Promise<{results: Map<string, StepResult>, notRun: NotRun[], stray: import("./vm-run.js").Stray[], waitedMs: number}>} `results`: by stepKey, with those of the builds
  */
 export async function runInVms(ctx, plan) {
   const { repo, config, main, vm, code, full, steps, owner, log, run, signal } = plan;
   const wait = waiting(), oneByOne = inTurn(), id = layersOf(ctx, repo).id;
-  /** @param {Pick<Step, "component"|"kind"|"command">} step @param {number} minutes */
+  /** @param {{component: string|null, kind: string, command: string}} step @param {number} minutes */
   const who = (step, minutes) => ({ ...owner, work: { run, step: { component: step.component, kind: step.kind, command: step.command }, minutes } });
   const held = await useLayer(ctx, { repo, config, vm, job: owner.job, task: owner.task, full, log, rank: owner.rank, since: owner.since, signal });
   const about = { place: /** @type {const} */ ("vm"), layer: held.layer.kind, base: held.layer.base, system: held.layer.system, queue: null };
@@ -82,6 +83,8 @@ export async function runInVms(ctx, plan) {
   const results = new Map();
   /** Why the tests of a component cannot run. @type {Map<string, string>} */
   let broken = new Map();
+  /** @type {import("./vm-run.js").Stray[]} */
+  const stray = [];
   const finish = (/** @type {StepResult} */ result, /** @type {string|null} */ files = null) => oneByOne(async () => {
     results.set(stepKey(result), result);
     await plan.done(result, files);
@@ -95,7 +98,7 @@ export async function runInVms(ctx, plan) {
     const all = [...setups, ...gates, ...buildSteps(config, steps.filter(isTest).map((st) => st.component))];
     if (!all.length) return held;
     const minutes = minutesOf(main, all);
-    const room = await wait.take(ctx, { size: sizeOf(main, { component: null, kind: "build" }), owner: who(all[0], minutes), minutes: minutes + SPARE_MINUTES, signal });
+    const room = await wait.take(ctx, { size: sizeOf(main, { component: null, kind: "build" }), owner: who({ component: null, kind: "setup, gate and build", command: "" }, minutes), minutes: minutes + SPARE_MINUTES, signal });
     try {
       // Setup always has the internet: it is what loads things.
       return await inVm(ctx, { id, layer: held.layer.name, room, minutes, vm, network: vm.network === "off" ? "public" : vm.network, code, log }, async (name) => {
@@ -104,6 +107,7 @@ export async function runInVms(ctx, plan) {
           else if (ended.code !== 0) ctx.err(`the setup of ${oneLine(String(step.component))} is red in the VM (${last}): log ${log}`);
         });
         broken = ran.broken;
+        stray.push(...ran.stray);
         return ran.whole || steps.some((st) => isTest(st) && !broken.has(String(st.component)))
           ? await keepLayer(ctx, { repo, from: held.layer, vmName: name, job: owner.job, task: owner.task, setups: ran.setups, tree: code.tree, passing: !ran.whole }) : held;
       });
@@ -113,6 +117,8 @@ export async function runInVms(ctx, plan) {
   /** @param {Step} step @param {number} nth @param {string} layer @param {string} part its own log */
   const runTest = async (step, nth, layer, part) => {
     let runs = 0, files = "";
+    /** Tracked files its runs wrote, and new ones git does not ignore. */
+    const [wrote, fresh] = [/** @type {Set<string>} */ (new Set()), /** @type {Set<string>} */ (new Set())];
     const { ui, second, whyWhole, glob } = plan.extras(step, () => files), { minutes } = placeOf(main, step);
     const room = await wait.take(ctx, { size: sizeOf(main, step), owner: who(step, minutes), minutes: 2 * (longest(minutes) + SPARE_MINUTES), signal });
     /** The folders of this machine the step's variables name, and their places in the VM. */
@@ -123,6 +129,13 @@ export async function runInVms(ctx, plan) {
       const { last: _, ...ended } = await vmRun(ctx, name, command, { log: part, label: null, vm, limit: { cores: room.cores, minutes, signal },
         env: Object.fromEntries(Object.entries(env).map(([key, value]) => [key, thereOf(value)])) });
       runs += 1;
+      const left = await changedInVm(ctx, name).catch((e) => {
+        // Its limit may have left the VM without an answer.
+        if (ended.code !== 0) return { changed: [], stray: [] };
+        throw e;
+      });
+      for (const f of left.changed) wrote.add(f);
+      for (const f of left.stray) fresh.add(f);
       files = join(code.folder, `out-${nth}-${runs}`);
       const missing = folders.length || glob !== null ? await bringOut(ctx, name, files, { glob }) : null;
       if (missing) await appendFile(part, `# ${missing}\n`);
@@ -134,9 +147,15 @@ export async function runInVms(ctx, plan) {
       return ended;
     });
     try {
-      const { noList, ...ended } = await runStep(step, { logFile: part, runOnce, look: async () => "", nextRun: async () => {}, second, ui, whyWhole });
+      await plan.begins?.(step);
+      await oneByOne(() => appendFile(log, `\n# ${oneLine(String(step.component))} ${step.kind} has begun: until it has ended, its output is in ${part}\n`));
+      const { noList, ...ended } = await runStep(step, { logFile: part, runOnce, look: async () => "", nextRun: room.nextRun, second, ui, whyWhole });
       const ran = noList ? { ...asWhole(step), ...(step.leftOut ? { leftOut: step.leftOut, cut: step.cut } : {}) } : step;
-      await finish({ ...ran, ...about, ...ended, ...roomOf(room), waitedMs: room.waitedMs }, glob === null ? null : files);
+      // The worktree does not have what it wrote, so green would be said of other code.
+      const changed = ended.code === 0 && wrote.size ? { code: 1, changed: [...wrote].sort() } : {};
+      if (changed.changed) await appendFile(part, `# it changed ${someOf(changed.changed.map(oneLine), 20)}, and the worktree does not have that\n`);
+      if (fresh.size) stray.push({ component: step.component, kind: step.kind, command: step.command, files: [...fresh].sort() });
+      await finish({ ...ran, ...about, ...ended, ...changed, ...roomOf(room), waitedMs: room.waitedMs }, glob === null ? null : files);
     } finally { await room.release(); }
   };
 
@@ -162,7 +181,7 @@ export async function runInVms(ctx, plan) {
     })));
     for (const r of all) if (r.status === "rejected") throw r.reason;
     const notRun = tests.filter((st) => broken.has(String(st.component))).map(({ component, kind, command }) => ({ component, kind, command, why: String(broken.get(String(component))) }));
-    return { results, notRun, waitedMs: wait.ms };
+    return { results, notRun, stray, waitedMs: wait.ms };
   } finally {
     if (next && next !== held) await next.release();
     await held.release();

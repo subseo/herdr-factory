@@ -4,7 +4,7 @@ import { stepKey } from "./affected.js";
 import { POOLS } from "./queues.js";
 import { liveHolders, slotWaiters } from "./slots.js";
 import { stepTimes } from "./step-times.js";
-import { poolState } from "./vm-pool.js";
+import { isPatient, poolState } from "./vm-pool.js";
 
 /** @typedef {import("./slots.js").Work} Work */
 /** One that runs or waits. `since`: when the current run, or this wait, began (epoch ms); `seconds`: how long that is by `ctx.now()`; `usual`: median
@@ -15,8 +15,8 @@ import { poolState } from "./vm-pool.js";
 
 /** The slot pools: one per queue, and the one of factory live. */
 const SLOTS = /** @type {[Entry["queue"], string][]} */ ([...Object.entries(POOLS), ["app", "app"]]);
-/** Is it a step of a check? factory live and factory test hold slots too, and no result file knows a usual time of theirs. @param {Work} work */
-const isCheckStep = ({ step }) => step.kind !== "live" && step.kind !== "factory test";
+/** Is it a step of a check? factory live, factory test and the VM of everything before the tests hold room too, and no result file knows a usual time of theirs. @param {Work} work */
+const isCheckStep = ({ step }) => ["gate", "test", "e2e"].includes(step.kind);
 
 /** Fills in `usual`. The result files of a project are read once: there are hundreds. @param {Entry[]} entries */
 async function addUsual(entries) {
@@ -25,8 +25,9 @@ async function addUsual(entries) {
   for (const entry of entries) {
     const { project, work } = entry;
     if (!project || !work || !isCheckStep(work)) continue;
-    const known = medians.get(project) ?? new Map((await stepTimes(project)).map((t) => [stepKey(t), t.median]));
-    medians.set(project, known);
+    // A step takes another time in a VM.
+    const vm = entry.queue === "vm", from = `${vm} ${project}`, known = medians.get(from) ?? new Map((await stepTimes(project, { vm })).map((t) => [stepKey(t), t.median]));
+    medians.set(from, known);
     entry.usual = known.get(stepKey(work.step)) ?? null;
   }
 }
@@ -53,7 +54,7 @@ export async function machineChecks(ctx, { usual }) {
       running.push(entry(queue, h, [h.runSince, h.since].map((t) => Date.parse(t)).find(Number.isFinite) ?? now, false));
   }
   const vms = await poolState(ctx);
-  for (const w of vms.waiting) waiting.push({ ...entry("vm", { ...w, work: w.work ?? null }, w.queued, w.rank === 3), cores: w.cores });
+  for (const w of vms.waiting) waiting.push({ ...entry("vm", { ...w, work: w.work ?? null }, w.queued, isPatient(w)), cores: w.cores });
   for (const h of vms.running) running.push({ ...entry("vm", { ...h, work: h.work ?? null }, h.began, false), cores: h.cores });
   if (usual) await addUsual([...running, ...waiting]);
   const longestFirst = (/** @type {Entry} */ a, /** @type {Entry} */ b) => a.since - b.since;

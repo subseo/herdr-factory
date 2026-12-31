@@ -2,7 +2,7 @@
 // index and an object folder of its own: neither the worktree nor its repo changes, and later edits change nothing about the check. The VM reads
 // both object folders through read-only mounts and changes only the files that differ, so build tools see the right times.
 import { randomBytes } from "node:crypto";
-import { copyFile, lstat, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FactoryError } from "./errors.js";
 import { exists, oneLine, readJson, writeJsonAtomic } from "./files.js";
@@ -61,6 +61,8 @@ export async function snapshotCode(ctx, dir, { branch, mainBranch, commit }) {
     if (!commit) {
       // With the times git knows, so only changed files are read. A new repo has none.
       await copyFile(index, own).catch(() => {});
+      // Not newer than the original: git reads a file again that has the time of its index, because it may have changed in the same moment.
+      await stat(index).then(({ mtimeMs }) => utimes(own, Math.floor(mtimeMs / 1000), Math.floor(mtimeMs / 1000))).catch(() => {});
       // A file that went between the listing and the reading fails it once.
       await inSrc(["add", "-A"]).catch(() => inSrc(["add", "-A"]));
       const tree = (await inSrc(["write-tree"])).trim();
@@ -140,11 +142,14 @@ git update-index -q --refresh >/dev/null || :`, { ...opts, env: { HOME: GUEST.ho
 }
 
 /**
- * The tracked files the VM has not as the worktree had them, sorted: a step changed them, and what runs after it sees code the worktree has not.
- * @param {Ctx} ctx @param {string} vm @returns {Promise<string[]>}
+ * What a step left in the VM that the worktree does not have, sorted. `changed`: tracked files, and what runs after it sees code the worktree has not;
+ * `stray`: new files and folders git does not ignore, which are gone in the next VM.
+ * @param {Ctx} ctx @param {string} vm @returns {Promise<{changed: string[], stray: string[]}>}
  */
 export async function changedInVm(ctx, vm) {
-  const r = await runInVm(ctx, vm, `export GIT_INDEX_FILE=${INDEX}; git update-index -q --refresh >/dev/null; git diff-files --name-only -z`, { env: { HOME: GUEST.home } });
+  const r = await runInVm(ctx, vm, `export GIT_INDEX_FILE=${INDEX}; git update-index -q --refresh >/dev/null; git diff-files --name-only -z && printf '//\\0' && git ls-files --others --exclude-standard --directory --no-empty-directory -z`, { env: { HOME: GUEST.home } });
   if (r.code !== 0) throw new FactoryError(`the files in the VM could not be compared: ${oneLine(r.stderr.trim()).slice(-500)}`, 3);
-  return r.stdout.split("\0").filter(Boolean).sort();
+  // No path is called `//`.
+  const names = r.stdout.split("\0").filter(Boolean), end = names.indexOf("//");
+  return { changed: names.slice(0, end).sort(), stray: names.slice(end + 1).sort() };
 }

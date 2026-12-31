@@ -16,6 +16,7 @@ import { readStatus } from "./status-file.js";
 import { sweepRam } from "./ram-temp.js";
 import { allLayers, dropLayers, sweepLayers } from "./vm-layers.js";
 import { fitsJob, readOwner, taskPart, tempName, tempRoot } from "./temp-folder.js";
+import { mergedTasks } from "./ui-run.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./board.js").Job} Job */
@@ -254,7 +255,12 @@ export async function sweep(ctx, repo, { dryRun = false } = {}) {
 async function sweepVmData(ctx, repo, jobs) {
   await sweepLayers(ctx, repo);
   const open = new Set(jobs.filter((j) => j.stage !== "merged" && j.stage !== "split").map((j) => j.id));
-  for (const job of new Set((await allLayers(ctx, repo)).flatMap((l) => l.job ?? []))) if (!open.has(job)) await dropLayers(ctx, repo, { job });
+  for (const { job, task } of await allLayers(ctx, repo)) {
+    if (!job) continue;
+    if (!open.has(job)) await dropLayers(ctx, repo, { job });
+    // Merged while its check ran: that saved its layer after the merge had dropped the others.
+    else if (task && (await mergedTasks(join(repo, "factory/jobs", job))).includes(task)) await dropLayers(ctx, repo, { job, task });
+  }
 }
 
 /** The sweep beside another command: it never fails it, and names only what went and what should have.

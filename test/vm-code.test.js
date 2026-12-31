@@ -103,11 +103,11 @@ test("AC15b code: the tracked files a step changed are named, new and ignored on
   writeFiles(s.repo, { "new.txt": "uncommitted\n" });
   const code = await s.snapshot(), vm = await s.start(code);
   await bringIn(s.ctx, vm.name, code);
-  assert.deepEqual(await changedInVm(s.ctx, vm.name), []);
+  assert.deepEqual(await changedInVm(s.ctx, vm.name), { changed: [], stray: [] });
   await vm.run("touch same.txt; echo x > a.log; echo report > report.txt");
-  assert.deepEqual(await changedInVm(s.ctx, vm.name), [], "written again with the same content is no change");
+  assert.deepEqual(await changedInVm(s.ctx, vm.name), { changed: [], stray: ["report.txt"] }, "written again with the same content is no change");
   await vm.run("echo x >> a.txt; echo x >> new.txt; rm 'old name.txt'; git add -A; git commit -qm x");
-  assert.deepEqual(await changedInVm(s.ctx, vm.name), ["a.txt", "new.txt", "old name.txt"]);
+  assert.deepEqual((await changedInVm(s.ctx, vm.name)).changed, ["a.txt", "new.txt", "old name.txt"]);
 });
 
 test("code: a linked worktree works, a repo that lacks objects of its own says what to do", async () => {
@@ -119,4 +119,17 @@ test("code: a linked worktree works, a repo that lacks objects of its own says w
   assert.equal(readFileSync(vm.at("a.txt"), "utf8"), "in the task\n");
   writeFileSync(join(s.repo, ".git/objects/info/alternates"), "/elsewhere\n");
   await assert.rejects(s.snapshot(), (/** @type {any} */ e) => e.code === 3 && /git repack -a -d/.test(e.message));
+});
+
+test("code: an edit in the second of git's last look is not missed", async () => {
+  const s = await setup(), now = Math.floor(Date.now() / 1000), at = join(s.repo, "a.txt");
+  // The same size and the same time as git knows: only the time of the index says that it must read the file.
+  utimesSync(at, now, now);
+  git(s.repo, "update-index", "--refresh");
+  writeFileSync(at, "b\n");
+  utimesSync(at, now, now);
+  utimesSync(join(s.repo, ".git/index"), now, now);
+  const code = await s.snapshot();
+  assert.equal(code.clean, false);
+  assert.equal(git(s.repo, "--git-dir", code.src, "show", `${code.state}:a.txt`), "b");
 });

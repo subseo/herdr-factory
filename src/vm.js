@@ -21,6 +21,8 @@ export const GUEST = { root: "/fx", work: "/fx/work", out: "/fx/out", src: "/fx/
 export const VM_USER = { name: "factory", uid: 1000 };
 /** All VMs and layers of the factory begin like this. */
 export const VM_PREFIX = "fx-";
+/** The names the factory gives: those of newVmName, and of the layers (src/vm-layers.js). What the human has called fx-something is not its to remove. */
+const OURS = /^fx-[0-9a-f]{8}-l?[0-9a-f]{10}$/;
 /** The versions this was tried with. */
 const VERSION = /^msb 0\.8\.\d+/;
 const TOOL = "microsandbox 0.8";
@@ -41,16 +43,19 @@ const ownerFile = (ctx, name) => join(vmHome(ctx), "vms", `${name}.json`);
 /** @param {string} repoId the repo's (src/vm-layers.js) */
 export const newVmName = (repoId) => `${VM_PREFIX}${repoId}-${randomBytes(5).toString("hex")}`;
 
-/**
- * Throws (exit 3) unless VMs can run here. A check never goes to the host instead: green would mean something else there.
- * @param {Ctx} ctx
- */
-export async function vmReady(ctx) {
+/** What VMs need and this machine does not have, with what helps; null: nothing. @param {Ctx} ctx @returns {Promise<string|null>} */
+export async function vmProblem(ctx) {
   const r = await ctx.run("msb", ["--version"]), version = r.stdout.trim();
   const why = r.code !== 0 ? `${TOOL} is not installed: install it (${INSTALL})`
     : !VERSION.test(version) ? `${oneLine(version) || "msb without a version"} is not ${TOOL}, the version the factory works with: install that (${INSTALL})`
       : !ctx.machine().kvm ? "/dev/kvm is missing or not yours: turn on virtualisation in the BIOS, and add your user to the group kvm (sudo usermod -aG kvm $USER, then log in again)" : null;
-  if (why) throw new FactoryError(`the checks of this project run in microVMs, and ${why}`, 3);
+  return why;
+}
+
+/** Throws (exit 3) unless VMs can run here. A check never goes to the host instead: green would mean something else there. @param {Ctx} ctx */
+export async function vmReady(ctx) {
+  const why = await vmProblem(ctx);
+  if (why) throw new FactoryError(`microVMs cannot run here: ${why}`, 3);
 }
 
 /** What went wrong, without the marks of a terminal. @param {import("./ctx.js").RunResult} r */
@@ -113,7 +118,7 @@ export async function removeVm(ctx, name) {
 async function names(ctx, args) {
   const r = await ctx.run("msb", [...args, "--format", "json"]);
   try {
-    return JSON.parse(r.stdout).flatMap((/** @type {any} */ e) => typeof e?.name === "string" && e.name.startsWith(VM_PREFIX) ? [{ name: e.name, at: Date.parse(e.created_at) }] : []);
+    return JSON.parse(r.stdout).flatMap((/** @type {any} */ e) => typeof e?.name === "string" && OURS.test(e.name) ? [{ name: e.name, at: Date.parse(e.created_at) }] : []);
   } catch { return []; }
 }
 /** The factory's layers on this machine, of all projects. @param {Ctx} ctx */
@@ -140,15 +145,4 @@ export async function sweepVms(ctx) {
     if (!there.some((vm) => `${vm.name}.json` === file) && isGone(await readJson(path, null))) await rm(path, { force: true }).catch(() => {});
   }
   return gone;
-}
-
-/** What a VM has used since its start. `memoryGb`: the most, because a VM gives none back to the machine. Null: nobody can tell.
- *  @param {Ctx} ctx @param {string} name @returns {Promise<{cpuSeconds: number, memoryGb: number}|null>} */
-export async function vmUse(ctx, name) {
-  const r = await ctx.run("msb", ["metrics", name, "--format", "json"]);
-  try {
-    const all = JSON.parse(r.stdout), m = Array.isArray(all) ? all[0] : all;
-    if (typeof m.vcpu_time_ns !== "number") return null;
-    return { cpuSeconds: Math.round(m.vcpu_time_ns / 1e8) / 10, memoryGb: Math.round((m.memory_host_resident_bytes ?? 0) / 2 ** 30 * 10) / 10 };
-  } catch { return null; }
 }

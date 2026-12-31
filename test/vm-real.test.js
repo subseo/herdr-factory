@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeCtx } from "./helpers/fake-ctx.js";
-import { createVm, listLayers, newVmName, removeLayer, removeVm, runInVm, saveLayer, vmReady, vmUse } from "../src/vm.js";
+import { createVm, listLayers, newVmName, removeLayer, removeVm, runInVm, saveLayer, vmReady } from "../src/vm.js";
 
 test("vm, for real: an image, a command, a layer, a VM from it, and nothing left", { skip: process.env.FACTORY_REAL_MSB !== "1" }, async () => {
   const home = mkdtempSync(join(tmpdir(), "fx-home-")), src = join(home, "src"), objects = join(home, "objects");
@@ -20,7 +20,6 @@ test("vm, for real: an image, a command, a layer, a VM from it, and nothing left
     assert.equal(made.code, 0, made.stderr);
     const r = await runInVm(ctx, one, "echo \"$(id -u) $HOME $X\" > a; cat a; exit 3", { env: { X: "a 'b' $c" } });
     assert.deepEqual([r.code, r.stdout], [3, "1000 /fx/home a 'b' $c\n"]);
-    assert.ok((await vmUse(ctx, one))?.cpuSeconds);
     await saveLayer(ctx, one, layer);
     await createVm(ctx, { name: two, from: { layer }, ...opts });
     assert.equal((await runInVm(ctx, two, "cat a")).stdout, "1000 /fx/home a 'b' $c\n");

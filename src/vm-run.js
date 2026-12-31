@@ -4,7 +4,7 @@ import { appendFile, cp, lstat, rm } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { buildsOf } from "./config.js";
-import { exists, someOf } from "./files.js";
+import { exists, oneLine, someOf } from "./files.js";
 import { placeOf } from "./queues.js";
 import { shWord } from "./send.js";
 import { GUEST, VM_USER, newVmName, removeVm, runInVm } from "./vm.js";
@@ -62,37 +62,44 @@ export const buildSteps = (config, components) => [...new Set(components)].flatM
 /** How long these steps may take together, on the clock. @param {ProjectConfig} main @param {Step[]} steps */
 export const minutesOf = (main, steps) => steps.reduce((n, st) => n + longest(placeOf(main, st).minutes), 0);
 
+/** New files of a step that git does not ignore: no other step has them. @typedef {{component: string|null, kind: string, command: string, files: string[]}} Stray */
 /** How a step before the tests ended. `changed`: the tracked files it wrote.
  *  @typedef {{code: number, seconds: number, timedOut?: true, tooMuch?: true, changed?: string[]} & import("./vm-limits.js").Use} Before */
 
 /**
  * Runs setup, gate and build steps one after the other in one VM. A step that writes tracked files is red: the worktree does not have what it wrote,
- * so the VM gets the worktree's code back.
+ * so the VM gets the worktree's code back. A setup whose files git does not ignore is not done: they are gone before the tests.
  * @param {Ctx} ctx @param {{name: string, cores: number, vm: VmSettings, main: ProjectConfig, code: CodeState, log: string, keys: Record<string, string>, setups: Record<string, string>, signal?: AbortSignal}} at
  *   `keys`: setupKeys of the code; `setups`: those of the layer the VM came from
  * @param {Step[]} steps @param {(step: Step, ended: Before, last: string) => Promise<void>} done
- * @returns {Promise<{whole: boolean, broken: Map<string, string>, setups: Record<string, string>}>} `whole`: the disk can be a layer for later runs;
+ * @returns {Promise<{whole: boolean, broken: Map<string, string>, setups: Record<string, string>, stray: Stray[]}>} `whole`: the disk can be a layer for later runs;
  *   `broken`: why the tests of a component cannot run
  */
 export async function runBefore(ctx, { name, cores, vm, main, code, log, keys, setups, signal }, steps, done) {
   const has = { ...setups };
   /** @type {Map<string, string>} */
   const broken = new Map();
+  /** @type {Set<string>} */
+  const seen = new Set();
+  /** @type {Stray[]} */
+  const stray = [];
   let whole = true;
   for (const step of steps) {
     const component = String(step.component);
     if (step.kind === "build" && broken.has(component)) continue;
     const { last, ...ended } = await vmRun(ctx, name, step.command, { log, label: `${step.component ?? "repo"} ${step.kind}`, vm, limit: { cores, minutes: placeOf(main, step).minutes, signal } });
-    const changed = await changedInVm(ctx, name);
+    const { changed, stray: there } = await changedInVm(ctx, name), files = there.filter((f) => !seen.has(f));
+    for (const f of files) seen.add(f);
+    if (files.length) stray.push({ component: step.component, kind: step.kind, command: step.command, files });
     if (changed.length) {
-      await appendFile(log, `# it changed ${someOf(changed, 20)}: taken back in the VM\n`);
+      await appendFile(log, `# it changed ${someOf(changed.map(oneLine), 20)}: taken back in the VM\n`);
       await bringIn(ctx, name, code, { logFile: log });
     }
     const red = ended.code !== 0 || changed.length > 0;
     if (changed.length || ended.timedOut || ended.tooMuch || (red && step.kind !== "gate")) whole = false;
-    if (step.kind === "setup" && !red) has[component] = keys[component];
+    if (step.kind === "setup" && !red && !files.length) has[component] = keys[component];
     if (red && step.kind !== "gate") broken.set(component, `its ${step.kind} is red`);
     await done(step, { ...ended, code: ended.code || (changed.length ? 1 : 0), ...(changed.length ? { changed } : {}) }, last);
   }
-  return { whole, broken, setups: has };
+  return { whole, broken, setups: has, stray };
 }

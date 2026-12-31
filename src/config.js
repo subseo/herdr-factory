@@ -324,7 +324,7 @@ export const loadJobConfig = async (repo, worktree) =>
   loadConfig((await access(join(worktree, "factory/project.json")).then(() => true, () => false)) ? worktree : repo);
 
 /**
- * What a job's config changes in the main branch's checks: removed components, changed commands,
+ * What a job's config changes in the main branch's checks: removed components, changed commands, anything about its VMs,
  * narrowed paths, dropped gate steps, reviewer rules and hotspots, weaker review lanes, another mainBranch.
  * A reviewer rule is weaker when it loses `always` or any of main's paths, even when the job sets
  * `always`: later rounds re-review an `always` lane only by its paths (src/review-rounds.js).
@@ -351,11 +351,14 @@ export function weakenedChecks(main, job) {
     if (missing(c.gate, j.gate)) out.push(`components.${name}.gate`);
     if (missing(c.paths, j.paths)) out.push(`components.${name}.paths`);
   }
-  // What is in the VMs decides what a green step means. network, user and env count only from main (jobVm).
+  // What is in the VMs decides what a green step means. network, user and env count only from main (jobVm), but the merge makes the job's main's;
+  // and what is written while it is off counts as soon as somebody turns it on.
+  const vm = main.vm ?? main.vmOff, own = job.vm ?? job.vmOff;
   if (main.vm && !job.vm) out.push("vm removed");
-  else if (!main.vm && job.vm) out.push("vm");
-  else for (const key of /** @type {const} */ (["image", "setup", "start", "diskGb"]))
-    if (JSON.stringify(main.vm?.[key]) !== JSON.stringify(job.vm?.[key])) out.push(`vm.${key}`);
+  else if (own && (!vm || (!main.vm && job.vm))) out.push("vm");
+  else if (own) for (const key of /** @type {const} */ (["image", "setup", "start", "network", "user", "env", "diskGb"]))
+    if (JSON.stringify(vm?.[key]) !== JSON.stringify(own[key])) out.push(`vm.${key}`);
+  if (main.live.vm !== job.live.vm) out.push("live.vm");
   if (main.mainBranch !== job.mainBranch) out.push("mainBranch");
   // The start command runs on the human's machine at a manual check: any new or changed one is theirs to approve.
   if (job.app && job.app.start !== main.app?.start) out.push("app.start");

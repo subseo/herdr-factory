@@ -32,7 +32,7 @@ export const guestEnv = (ctx, vm) => ({ HOME: GUEST.home, ...STEP_ENV, FACTORY_R
 
 /**
  * Runs a command in a VM with its output and its end in the log. @param {Ctx} ctx @param {string} name @param {string} command
- * @param {{log: string, label: string|null, vm: VmSettings, root?: boolean, limit?: Parameters<typeof withLimits>[2]} & Omit<NonNullable<Parameters<typeof runInVm>[3]>, "root"|"logFile">} opts `label`: "core setup"; null: the log names the command already; `limit`: its room and time (src/vm-limits.js), and the result says what it used
+ * @param {{log: string, label: string|null, vm: VmSettings, root?: boolean, limit?: Parameters<typeof withLimits>[2] & {together?: number}} & Omit<NonNullable<Parameters<typeof runInVm>[3]>, "root"|"logFile">} opts `limit.together`: the minutes were for several runs, so many; `label`: "core setup"; null: the log names the command already; `limit`: its room and time (src/vm-limits.js), and the result says what it used
  */
 export async function vmRun(ctx, name, command, { log, label, vm, root = vm.user === "root", env, limit, ...opts }) {
   if (label !== null) await appendFile(log, `\n$ ${command}  [${label}]\n`);
@@ -44,7 +44,7 @@ export async function vmRun(ctx, name, command, { log, label, vm, root = vm.user
   });
   /** @type {Awaited<ReturnType<typeof run>> & import("./vm-limits.js").Use} */
   const ended = limit ? await withLimits(ctx, name, limit, run) : await run();
-  if (ended.limit) await appendFile(log, `# time limit: ended ${limitText({ limit: ended.limit, cores: limit?.cores }, limit?.minutes ?? 0)}\n`);
+  if (ended.limit) await appendFile(log, `# time limit: ended ${limitText({ limit: ended.limit, cores: limit?.cores }, limit?.together ?? limit?.minutes ?? 0, limit?.together !== undefined)}\n`);
   return { ...ended, last };
 }
 

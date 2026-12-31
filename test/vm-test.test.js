@@ -1,11 +1,11 @@
 // factory test, the design render and, when the human turned it on, factory live in microVMs (test/helpers/fake-msb.mjs plays them).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { main } from "../src/cli.js";
 import { commit, git, writeFiles } from "./helpers/git-repo.js";
-import { lastJson } from "./helpers/job-setup.js";
+import { lastJson, patchJob } from "./helpers/job-setup.js";
 import { assertClean, core, msb, starts, vmJob } from "./helpers/vm-job.js";
 
 /** @param {Awaited<ReturnType<typeof vmJob>>} s @param {string[]} args @param {number} [code] */
@@ -51,7 +51,7 @@ test("AC12 --bring copies the named files back, also over old ones, with their m
   git(s.jobWt, "update-index", "--chmod=+x", "src/run.sh");
   commit(s.jobWt, { "src/types.ts": "x\n" });
   git(s.jobWt, "checkout", "-q", "--", ".");
-  const { r, c } = await run(s, ["test", "001-export", "--bring", "src/gen", "--bring", "src/run.sh", "--bring", "gone.txt", "--",
+  const { r, c } = await run(s, ["test", "001-export", "--bring", "src/gen/", "--bring", "src/run.sh", "--bring", "gone.txt", "--",
     "echo new > src/run.sh; echo b > src/gen/b.txt; mkdir -p src/gen/deep; echo d > src/gen/deep/d.txt; ln -s /etc/passwd src/gen/link; echo no > src/other.txt"]);
   assert.deepEqual(r.brought, ["src/gen/a.txt", "src/gen/b.txt", "src/gen/deep/d.txt", "src/run.sh"]);
   assert.equal(readFileSync(join(s.jobWt, "src/run.sh"), "utf8"), "new\n");
@@ -110,4 +110,70 @@ test("the design render runs in a VM of the base and brings its pictures", async
   assert.match(readFileSync(join(s.repo, "factory/jobs/001-export/design/A.png"), "utf8"), /^\d+x\d+\n$/);
   assert.equal(existsSync(join(s.repo, "stray.log")), false);
   assertClean(s);
+});
+
+test("--bring takes nothing of a git repo below the folder: its config can name commands", async () => {
+  const s = await vmJob(core({}));
+  const { r, c } = await run(s, ["test", "001-export", "--bring", "gen", "--", "mkdir -p gen/sub/.git gen/.GIT; echo x > gen/sub/.git/config; echo x > gen/.GIT/config; echo ok > gen/ok.txt"]);
+  assert.deepEqual([r.brought, existsSync(join(s.jobWt, "gen/sub"))], [["gen/ok.txt"], false]);
+  assert.match(c.errors.join("\n"), /2 files in a \.git folder stayed in the VM/);
+});
+
+test("--dir runs on a throwaway worktree, with the job's build and without changing it", async () => {
+  const s = await vmJob(core({ build: "echo b >> built.log" })), chk = join(dirname(s.jobWt), ".check-1");
+  await run(s, ["test", "001-export", "--", "true"]);
+  git(s.jobWt, "worktree", "add", "-q", "--detach", chk, "HEAD");
+  writeFiles(chk, { "src/types.ts": "broken\n" });
+  const { r, log } = await run(s, ["test", "001-export", "--dir", chk, "--", "cat src/types.ts"]);
+  assert.match(log, /\nbroken\n/);
+  assert.equal(r.layer, "job");
+  assert.match((await run(s, ["test", "001-export", "--", "cat src/types.ts; wc -l < built.log"])).log, /\nb\n2\n/, "the job's layer is as it was");
+  for (const dir of [s.repo, s.jobWt, "/tmp", "nope"]) assert.equal(await main(["test", "001-export", "--dir", dir, "--", "true"], s.ctx()), 2, dir);
+});
+
+test("a worktree that turns vm off runs nothing on this machine; a branch older than main's vm does, and says so", async () => {
+  const s = await vmJob(core({})), off = JSON.stringify({ ...core({}), vm: { on: false, image: "debian:trixie" } });
+  writeFiles(s.jobWt, { "factory/project.json": off });
+  for (const args of [["check", "001-export"], ["test", "001-export", "--", "touch ran.log"]]) assert.match((await run(s, args, 3)).r.error, /has turned `vm` off/);
+  assert.equal(existsSync(join(s.jobWt, "ran.log")), false);
+  patchJob(s, (/** @type {any} */ j) => { j.approvedCheckChanges = ["vm removed"]; });
+  await run(s, ["test", "001-export", "--", "true"]);
+
+  const { vm: _, ...plain } = core({}), old = await vmJob(/** @type {any} */ (plain));
+  commit(old.repo, { "factory/project.json": JSON.stringify(core({})) });
+  const { r, c } = await run(old, ["test", "001-export", "--", "true"]);
+  assert.notEqual(r.place, "vm");
+  assert.match(c.errors.join("\n"), /older than the main branch's `vm`/);
+});
+
+test("the design render does not pass with the picture of the last one", async () => {
+  const s = await vmJob({ ...core({}), design: { render: "grep -q none {html} || echo new > {png}" } }), html = "factory/jobs/001-export/design/A.html";
+  writeFiles(s.repo, { [html]: "<html>page</html>\n", "factory/jobs/001-export/design/A.md": "# A · One\n\nViewport: 390x844\n" });
+  await run(s, ["design", "render", "001-export"]);
+  writeFiles(s.repo, { [html]: "<html>none</html>\n" });
+  const c = s.ctx();
+  await main(["design", "render", "001-export", "--json"], c);
+  assert.deepEqual(lastJson(c).failed.length, 1);
+});
+
+test("AC12 factory test: the CPU minutes are for all runs together", async () => {
+  // 1 minute of 4 cores is 240 s. Every run takes 130 s: the second one goes over it.
+  const s = await vmJob({ ...core({}), queues: { mid: { minutes: 1 } } }), c = s.ctx(), { sh } = c;
+  let looks = 0, runs = 0;
+  c.sh = async (command, opts) => !command.includes("/proc/stat") ? sh(command, opts)
+    : { code: 0, stdout: `cpu ${13_000 * Math.min(++looks, 4)} 0 0 0 0 0 0 0\nMemTotal: 100 kB\nMemAvailable: 50 kB\noom_kill 0\n`, stderr: "" };
+  c.every = (_, fn) => { const t = runs++ ? setInterval(fn, 20).unref() : undefined; return () => clearInterval(t); };
+  const again = `[ $(echo r >> ${msb.state}/k; wc -l < ${msb.state}/k) -eq 1 ] || sleep 30`;
+  assert.equal(await main(["test", "001-export", "--repeat", "3", "--json", "--", again], c), 1, c.errors.join("\n"));
+  const r = lastJson(c);
+  assert.deepEqual([r.runs.length, r.timedOut], [2, true]);
+  assert.match(readFileSync(r.log, "utf8"), /# time limit: ended after all runs together had used 1 min of 4 cores/);
+});
+
+test("a job folder that is a link gets nothing of a check", async () => {
+  const s = await vmJob(core({})), real = join(s.home, "elsewhere");
+  renameSync(s.jobDir, real);
+  symlinkSync(real, s.jobDir);
+  assert.equal(await main(["check", "001-export"], s.ctx()), 3);
+  assert.equal(existsSync(join(real, "check-1.log")), false);
 });

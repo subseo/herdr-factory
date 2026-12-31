@@ -1,10 +1,11 @@
 // factory check in microVMs when something is red, over its limit or missing, and what goes with a task.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/cli.js";
-import { commit } from "./helpers/git-repo.js";
+import { layersOf } from "../src/vm-layers.js";
+import { commit, writeFiles } from "./helpers/git-repo.js";
 import { CONFIG, startedJob, patchJob } from "./helpers/job-setup.js";
 import { VM, assertClean, core, msb, starts, step, vmJob } from "./helpers/vm-job.js";
 
@@ -95,7 +96,43 @@ test("AC16 the layers of a task go with its merge, those of a job with the job",
   commit(s.jobWt, { "src/types.ts": "job\n" });
   await s.check();
   assert.equal(layers() - start, 2);
+  const { file } = layersOf(s.ctx(), s.repo), state = JSON.parse(readFileSync(file, "utf8"));
+  Object.assign(state.items.find((/** @type {any} */ i) => i.kind === "job"), { kind: "task", task: "t1-contract" });
+  writeFileSync(file, JSON.stringify(state));
+  assert.equal(await main(["cleanup", "--old"], s.ctx()), 0);
+  assert.equal(layers() - start, 1, "one a check saved while its task was merged goes too");
+  commit(s.jobWt, { "src/types.ts": "job 2\n" });
+  await s.check();
+  assert.equal(layers() - start, 2);
   patchJob(s, (j) => { j.stage = "merged"; });
   assert.equal(await main(["cleanup", "--old"], s.ctx()), 0);
   assert.equal(layers() - start, 1, "the base stays");
+});
+
+test("AC15b a test that writes tracked files is red too, so no merge takes its check; new files are named", async () => {
+  const s = await vmJob(core({ test: "echo generated > src/types.ts; echo n > src/new.snap" }));
+  const { r } = await s.check(["--full"], 1);
+  assert.deepEqual([step(r, "test").changed, r.ok, r.stray.map((/** @type {any} */ x) => x.files)], [["src/types.ts"], false, [["src/new.snap"]]]);
+  const text = await s.text(["--full"], 1);
+  assert.match(text, /changed src\/types\.ts/);
+  assert.match(text, /new files src\/new\.snap: .*commit them in the worktree/);
+  assertClean(s);
+});
+
+test("a red check names the ignored files the VM did not have", async () => {
+  const s = await vmJob(core({ test: "grep -q KEY .env || grep -q c src/types.ts" }), { files: { ".gitignore": "*.log\n.env\nout/\n" } });
+  writeFiles(s.jobWt, { ".env": "KEY=1\n", "out/big.bin": "x\n", "run.log": "x\n" });
+  assert.match(await s.text([], 1), /the VM did not have \.env: git ignores it\. .*vm\.env/);
+  commit(s.jobWt, { "src/types.ts": "c\n" });
+  assert.doesNotMatch(await s.text(), /did not have/);
+});
+
+test("a setup whose files git does not ignore says so and runs again, until .gitignore names them", async () => {
+  const count = `${msb.state}/setups`, config = core({ setup: `echo s >> ${count}; mkdir -p gen && echo g > gen/x`, test: "cat gen/x" }), s = await vmJob(config);
+  assert.match(await s.text([], 1), /new files gen\/: .*the tests did not have them . add them to \.gitignore/);
+  const runs = () => readFileSync(count, "utf8").length, before = runs();
+  await s.check([], 1);
+  assert.ok(runs() > before, "it is not taken for done");
+  commit(s.jobWt, { ".gitignore": "*.log\nbuilt/\ngen/\n" });
+  assert.equal(step((await s.check()).r, "test").code, 0);
 });
