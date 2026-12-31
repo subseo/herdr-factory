@@ -173,23 +173,33 @@ test("pick a list that finds none of the tests it should is no green step: it ru
   assert.match(readFileSync(join(s.jobDir, "check-t1-a-1.log"), "utf8"), /^# rerun: Playwright found no test of its list: without the list$/m);
 });
 
-test("pick npm and a folder change in the command, in a repo and a JOB with a space (Review Focus 2)", async () => {
-  const s = await uiJob({ ui: { e2e: "cd ui && npm run e2e" } });
-  assert.match(s.jobDir, / /);
-  putRed(s, "a1", "t2-b");
-  await s.start("t1-a", { "ui/src/a.ts": "a2\n" });
-  assert.deepEqual((await s.check("t1-a")).ran, [{ args: ["test", LIST, SKIP], tests: ["a2"] }]);
+test("pick npm, a folder change and a shell file in the command, in a repo and a JOB with a space (Review Focus 2)", async () => {
+  const shell = { "ui/package.json": UI_FILES["ui/package.json"].replace("playwright test", "bash e2e.sh"), "ui/e2e.sh": 'set -e\nexec playwright test "$@"\n' };
+  for (const opts of [{ ui: { e2e: "cd ui && npm run e2e" } }, { files: shell }]) {
+    const s = await uiJob(opts);
+    assert.match(s.jobDir, / /);
+    putRed(s, "a1", "t2-b");
+    await s.start("t1-a", { "ui/src/a.ts": "a2\n" });
+    assert.deepEqual((await s.check("t1-a")).ran, [{ args: ["test", LIST, SKIP], tests: ["a2"] }]);
+  }
 });
 
 test("pick a red run that does not name its red tests changes nothing in the list (Review Focus 4)", async () => {
-  for (const mode of ["crash", "nolist", "kill"]) {
+  for (const mode of ["crash", "nolist", "kill", "hang"]) {
     const s = await uiJob();
     putRed(s, "b1", "t1-a");
     commit(s.jobWt, { "ui/src/app.ts": "job\n" });
     setUi(s.jobWt, "red", "a1");
     setUi(s.jobWt, "mode", mode);
-    assert.equal((await s.check(null)).code, 1, mode);
+    const c = s.ctx(), sh = c.sh;
+    c.sh = (command, opts) => sh(command, mode === "hang" && opts.timeoutMs ? { ...opts, timeoutMs: 2000 } : opts);
+    assert.equal(await main(["check", "001-export", "--json"], c), 1, mode);
     assert.deepEqual(s.red(), [["b1", "t1-a"]], mode);
+    // It writes its lines at a test's end.
+    if (mode === "hang") {
+      assert.equal(lastJson(c).steps.at(-1).timedOut, true);
+      continue;
+    }
     const kept = JSON.parse(readFileSync(join(s.jobDir, "ui-tests-check-2-ui.json"), "utf8"));
     assert.equal(kept.red, null, mode);
     assert.ok(Object.values(kept.specs).every((/** @type {any} */ x) => !x.whole), mode);
