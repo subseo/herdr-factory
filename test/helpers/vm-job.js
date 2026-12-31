@@ -17,7 +17,7 @@ export async function vmJob(config, { files = {}, machine, ...opts } = {}) {
   commit(s.jobWt, { "src/types.ts": "b\n" });
   const ctx = () => {
     const c = s.ctx({ machine });
-    c.sleep = () => new Promise((r) => { setTimeout(r, 5).unref(); });
+    c.sleep = () => new Promise((r) => { setTimeout(r, 5); });
     // A step that hangs reaches its limit after a second.
     const { sh } = c;
     c.sh = (command, opts) => sh(command, { ...opts, timeoutMs: /sleep 30/.test(command) && /-u 1000 /.test(command) ? 1000 : opts.timeoutMs });

@@ -278,3 +278,4 @@ What earlier changes learned (job ids refer to `factory/history/` in git history
   made steps green for code they never saw. A fuzz test that changes a file after each git call found it.
 - Measure a change to how tests run under the load of several jobs: `TMPDIR` on disk looked as fast as in RAM on an idle machine and was up to three times slower on a busy one (0.40.0, fixed in 0.46.0).
 - A guard whose parts each have a test can still be cut off between them (`endWhen` in 0.46.0): one test goes the whole way through the command. Take a line out and see a test turn red.
+- Node 22 ends a test run while a promise waits for a timer with `.unref()`; Node 24 does not (0.48.0, red only in CI). A faked wait keeps the process alive like the real one, and a test ends every wait it began.

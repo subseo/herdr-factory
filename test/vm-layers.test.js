@@ -20,7 +20,7 @@ async function setup(project = PROJECT, opts = {}) {
   const home = mkdtempSync(join(tmpdir(), "fx-home-"));
   const repo = await makeRepo("my repo", { "factory/project.json": JSON.stringify(project), "src/a.js": "a\n", "package-lock.json": "1\n", ".gitignore": "*.log\n" });
   const ctx = fakeCtx({ cwd: repo, home, ...opts }), log = join(home, "x.log");
-  ctx.sleep = () => new Promise((r) => { setTimeout(r, 2).unref(); });
+  ctx.sleep = () => new Promise((r) => { setTimeout(r, 2); });
   const use = (/** @type {object} */ more = {}, /** @type {object} */ p = project) => {
     const config = validateConfig(p);
     return useLayer(ctx, { repo, config, vm: /** @type {any} */ (config.vm), job: "1", task: null, full: false, log, rank: 2, ...more });

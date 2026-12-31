@@ -22,8 +22,8 @@ function setup({ cores = 24, memoryGb = 62, freeGb, vm } = {}) {
   const home = mkdtempSync(join(tmpdir(), "fx-home-"));
   if (vm) settings(home, { vm });
   const ctx = fakeCtx({ cwd: home, home, freeGb, machine: { cores, memoryGb, cpu: "Test CPU" } });
-  // The line must move on while others wait; one that waits to the end of the test does not keep the process alive.
-  ctx.sleep = () => new Promise((r) => { setTimeout(r, 1).unref(); });
+  // The line must move on while others wait. As in src/ctx.js the wait keeps the process alive (Node 22 ends the run without it), so a test ends every wait it began.
+  ctx.sleep = () => new Promise((r) => { setTimeout(r, 1); });
   /** @param {string} job @param {import("../src/config.js").Size} size @param {object} [more] */
   const take = (job, size, more = {}) => takeRoom(ctx, { size, owner: { project: "/p", job, task: null, rank: 2, since: 1, ...more } });
   return { home, ctx, take };
@@ -105,13 +105,15 @@ test("AC6 pool: merging first, then the project that holds less, then the older 
 
 test("AC15c pool: factory test does not wait behind a check, and takes a small VM when no larger one fits", async () => {
   const { take, ctx } = setup();
-  await take("1", "large");
+  const held = await take("1", "large");
   await take("1", "medium");
   await take("1", "small");
   const waits = take("2", "medium");
   const quick = await takeRoom(ctx, { size: "medium", orSmall: true, quick: true, owner: { project: "/p", job: "3", task: null, rank: 2, since: 9 } });
   assert.deepEqual([quick.size, quick.cores], ["small", 2]);
   assert.equal(await state(waits), false);
+  await held.release();
+  await waits;
   const free = setup(), first = await takeRoom(free.ctx, { size: "medium", orSmall: true, quick: true, owner: { project: "/p", job: "3", task: null, rank: 2, since: 9 } });
   assert.equal(first.size, "medium");
 });
@@ -162,11 +164,12 @@ test("pool: factory checks shows the VMs that run and those that wait", async ()
   const { ctx, take } = setup();
   ctx.now = () => new Date();
   const work = { run: "/p/factory/jobs/1/check-1", step: { component: "core", kind: "test", command: "x" }, minutes: 30 };
-  await take("1", "large", { work, task: "t1" });
-  void take("2", "large", { work });
+  const one = await take("1", "large", { work, task: "t1" }), two = take("2", "large", { work });
   await state(Promise.race([]));
   const { running, waiting } = await machineChecks(ctx, { usual: false });
   assert.deepEqual([...running, ...waiting].map((e) => [e.job, e.task, e.queue, e.cores, e.work?.step.component]), [["1", "t1", "vm", 8, "core"], ["2", null, "vm", 8, "core"]]);
+  await one.release();
+  await (await two).release();
 });
 
 test("AC6 pool: a merging job first, then the check of a job, then those of tasks; the runner and a fill job wait in peace", async () => {
