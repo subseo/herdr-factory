@@ -11,6 +11,8 @@ import { readPlainBytes } from "./files.js";
 
 /** @typedef {import("./affected.js").Step} Step */
 
+/** For a second run: a test that is red twice has a trace, also when the project makes none in the first run, which costs time. */
+export const TRACE = "--trace retain-on-failure";
 /** Words a shell takes as they are, one space apart. */
 const PLAIN = /^[\w@%+=:,./-]+(?: +[\w@%+=:,./-]+)*$/;
 const PLAYS = /\bplaywright\s+test\b/;
@@ -66,7 +68,8 @@ function checkOptions(words) {
 /**
  * The parts of `[cd <dir> && ]pnpm|npm [--dir <dir>] [run] <script> …`, `… exec playwright test …` or `npx playwright test …`.
  * @param {string} command
- * @returns {{folder: string, script: string|null, args: string[], suffix: string}} `script` null: the command starts Playwright itself; `args`: what it gets
+ * @returns {{folder: string, script: string|null, args: string[], glue: string}} `script` null: the command starts Playwright itself; `args`: what it gets;
+ *   `glue`: what stands between the command and an option for Playwright
  */
 function partsOf(command) {
   const [, cd = "", rest] = /** @type {RegExpExecArray} */ (/^(?:cd (\S+) && )?([^]*)$/.exec(command));
@@ -80,14 +83,14 @@ function partsOf(command) {
     else if (["--dir", "-C", "--prefix"].includes(words[0])) [, dir = ""] = words.splice(0, 2);
   }
   const folder = inRepo(cd && isAbsolute(dir) ? dir : join(cd, dir));
-  let suffix = " --last-failed";
+  let glue = " ";
   if (pm === "npm") {
     // An option before the first "--" is npm's own, also behind the script: -w and --prefix there run the script of another folder.
     const dashes = words.indexOf("--");
     const own = words.slice(0, dashes < 0 ? undefined : dashes).find((w) => w.startsWith("-"));
     if (own) throw new NoOffer(`npm takes "${own}" for itself there`);
     // It takes the first "--" away and hands on what follows; pnpm and npx hand everything on.
-    if (dashes < 0) suffix = ` --${suffix}`;
+    if (dashes < 0) glue = " -- ";
     else words.splice(dashes, 1);
   }
   if (pm === "npm" && words[0] === "exec" && dir) throw new NoOffer(`npm exec does not run in "${dir}"`);
@@ -95,13 +98,13 @@ function partsOf(command) {
   if (isDirect) {
     if (words[0] === "exec") words.shift();
     if (words[0] !== "playwright" || words[1] !== "test") throw new NoOffer(`"${words[0] ?? pm}" is not known here`);
-    return { folder, script: null, args: words.slice(2), suffix };
+    return { folder, script: null, args: words.slice(2), glue };
   }
   if (words[0] === "run") words.shift();
   else if (pm === "npm") throw new NoOffer(`"${words[0] ?? pm}" is not known here`);
   if (!words.length) throw new NoOffer("the step names no script");
   if (words[0].startsWith("-")) throw new NoOffer(`"${words[0]}" is not known here`);
-  return { folder, script: words[0], args: words.slice(1), suffix };
+  return { folder, script: words[0], args: words.slice(1), glue };
 }
 
 /** Does `text` start Playwright, by itself or through another script of package.json it names? @param {Record<string, unknown>} scripts @param {unknown} text @param {string[]} seen */
@@ -191,15 +194,25 @@ function listsAll(version) {
   return m !== null && (Number(m[1]) > 1 || (m[1] === "1" && Number(m[2]) >= 63));
 }
 
-/**
- * The command that runs only what failed in the step `e2e`, or why there is none. Reads package.json, the script it names and the
- * Playwright config with its imports in `repo`. Never throws.
- * @param {string} repo @param {string} e2e @returns {Promise<{command: string, why?: undefined}|{why: string, command?: undefined}>}
- */
+/** How a step hands options to its one Playwright run. `add`: its command with them; `folder`: where Playwright runs; `packages`: what package.json there names.
+ *  @typedef {{add: (options: string) => string, folder: string, packages: string[], why?: undefined}} Plays */
+
+/** The command that runs only what failed in the step `e2e`, or why there is none. Never throws.
+ *  @param {string} repo @param {string} e2e @returns {Promise<{command: string, why?: undefined}|{why: string, command?: undefined}>} */
 export async function lastFailed(repo, e2e) {
+  const plays = await playwrightRun(repo, e2e);
+  return plays.why === undefined ? { command: plays.add("--last-failed") } : { why: plays.why };
+}
+
+/**
+ * How the step `e2e` hands an option to Playwright, or why nobody can tell. Reads package.json, the script it names and the Playwright config
+ * with its imports in `repo`. Never throws.
+ * @param {string} repo @param {string} e2e @returns {Promise<Plays|{why: string, add?: undefined, folder?: undefined, packages?: undefined}>}
+ */
+export async function playwrightRun(repo, e2e) {
   try {
     const command = e2e.trim();
-    const { folder, script, args, suffix } = partsOf(command);
+    const { folder, script, args, glue } = partsOf(command);
     checkOptions(args);
     const file = join(folder, "package.json"), pkg = await jsonOf(repo, file);
     if (typeof pkg !== "object" || pkg === null) throw new NoOffer(`${file} cannot be read`);
@@ -212,7 +225,7 @@ export async function lastFailed(repo, e2e) {
     if (script !== null) await checkScript(repo, folder, scripts, script);
     else if (Object.hasOwn(scripts, "playwright")) throw new NoOffer(`${file} has a script called playwright`);
     await checkConfig(repo, folder);
-    return { command: command + suffix };
+    return { add: (options) => `${command}${glue}${options}`, folder, packages: [pkg.dependencies, pkg.devDependencies].flatMap((d) => Object.keys(Object(d))) };
   } catch (e) {
     return { why: e instanceof NoOffer ? e.message : `the step cannot be read (${/** @type {Error} */ (e).message})` };
   }
@@ -223,22 +236,28 @@ export async function lastFailed(repo, e2e) {
  * and in a --full check the whole step (`why`), also for a step that keeps the project's `rerun`: its command may need the folder for the
  * list. Reads the checked worktree. Never throws.
  * @param {string} dir the checked worktree @param {import("./config.js").ProjectConfig} config @param {Step[]} steps from stepsFor @param {boolean} full
- * @returns {Promise<{steps: Step[], why: Map<string, string>}>} `why`: by stepKey, why the whole step runs again although nobody turned that on
+ * @returns {Promise<{steps: Step[], why: Map<string, string>, plays: Map<string, Plays>}>} by stepKey: `why` the whole step runs again although
+ *   nobody turned that on; `plays`: the e2e steps that are one Playwright run
  */
 export async function withReruns(dir, config, steps, full) {
   /** @type {Map<string, string>} */
   const why = new Map();
+  /** @type {Map<string, Plays>} */
+  const plays = new Map();
   /** @type {Step[]} */
   const out = [];
   for (const step of steps) {
     const { component, kind, command } = step;
+    const run = component !== null && kind === "e2e" ? await playwrightRun(dir, command) : null;
+    if (run?.why === undefined && run) plays.set(stepKey(step), run);
     const own = component !== null && (kind === "test" || kind === "e2e") ? config.components[component].rerun?.[kind] : null;
     // null: turned off, or a step that never has one. A test step has only what the project sets.
     const none = own === null || (own === undefined && kind !== "e2e");
     /** @type {{command?: string, why?: string}} */
-    const found = none ? {} : full ? { command: own, why: "a --full check repeats everything" } : own !== undefined ? { command: own } : await lastFailed(dir, command);
+    const found = none ? {} : full ? { command: own, why: "a --full check repeats everything" } : own !== undefined ? { command: own }
+      : run?.why === undefined ? { command: run?.add(`--last-failed ${TRACE}`) } : { why: run.why };
     if (found.why !== undefined) why.set(stepKey(step), found.why);
     out.push(found.command === undefined ? step : { ...step, rerun: found.command });
   }
-  return { steps: out, why };
+  return { steps: out, why, plays };
 }

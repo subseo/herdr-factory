@@ -226,3 +226,12 @@ test("AC10 models: an unknown role is refused, a known one kept", () => {
   assert.throws(() => validateConfig({ version: 1, models: { code: 1 } }), /models: must map roles to model names/);
   assert.deepEqual(validateConfig({ version: 1, models: { code: "opus" } }).models, { code: "opus" });
 });
+
+test("pick: on unless the file says off; a wrong value is named, and turning it off weakens no check", () => {
+  const at = (/** @type {unknown} */ pick) => validateConfig({ version: 1, components: { ui: { paths: ["ui/**"], e2e: "all", ...(pick === undefined ? {} : { pick }) } } });
+  assert.deepEqual([undefined, null, {}, { e2e: true }, { e2e: false }].map((p) => at(p).components.ui.pick.e2e), [true, true, true, true, false]);
+  assert.throws(() => at(false), /components\.ui\.pick: must be an object/);
+  assert.throws(() => at({ e2e: "no" }), /components\.ui\.pick\.e2e: must be true or false/);
+  assert.throws(() => at({ test: false }), /components\.ui\.pick\.test: unknown step \(use e2e\)/);
+  assert.deepEqual([weakenedChecks(at({}), at({ e2e: false })), weakenedChecks(at({ e2e: false }), at({}))], [[], []]);
+});

@@ -123,3 +123,14 @@ test("testNeededMuch: the same command of factory test in this job, whichever ta
   }
   assert.equal(await testNeededMuch(dir, "a"), false);
 });
+
+test("pick a run of only some tests says nothing about the step's time, and none of its twenty pushes out the whole one that needed much RAM", async () => {
+  const repo = repoDir(), cuts = [{ picked: { specs: 1, of: 9, why: "x" } }, { leftOut: [{ test: "a", since: "t1" }] }, { cut: { task: "t1", key: "k" } }];
+  result(repo, "check-1.json", [step(400, { tempGb: 2 })], 1);
+  for (let i = 2; i < 40; i++) result(repo, `check-t1-${i}.json`, [step(5, cuts[i % 3])], i);
+  const [times] = await stepTimes(repo);
+  assert.deepEqual([times.median, times.runs, [...await muchTemp(repo)]], [400, 1, [stepKey(step(1))]]);
+  const other = repoDir();
+  result(other, "check-t1-1.json", [step(5, { ...cuts[0], tempGb: 2 })]);
+  assert.deepEqual([...await muchTemp(other)], [stepKey(step(1))], "one that needed much itself counts");
+});

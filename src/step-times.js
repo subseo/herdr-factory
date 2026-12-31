@@ -2,7 +2,7 @@
 // doctor compares it with the step's queue), and which need much room for their temp files. Never throws for a file it cannot use.
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { stepKey } from "./affected.js";
+import { isCut, stepKey } from "./affected.js";
 import { readResult } from "./check-partial.js";
 import { LAST_RUNS, neededMuch } from "./ram-temp.js";
 
@@ -58,27 +58,28 @@ async function* newestSteps(repo) {
 /**
  * The median seconds of the newest 20 runs of each step. Green runs and runs over the time limit count (a step that
  * always times out is the slowest one), reused and other red ones do not. Of a step that ran twice, the last run counts; with
- * `rerun` the longer one: the other may be only the tests that failed, and the step's queue has to fit the whole suite.
+ * `rerun` the longer one: the other may be only the tests that failed, and the step's queue has to fit the whole suite. So a run of only some
+ * tests does not count at all.
  * @param {string} repo @returns {Promise<StepTime[]>}
  */
 export async function stepTimes(repo) {
   /** @type {Map<string, {component: string|null, kind: string, command: string, seconds: number[]}>} */
   const steps = new Map();
-  for await (const { component, kind, command, code, timedOut, reused, runs, seconds, rerun } of newestSteps(repo)) {
-    if (reused || (code !== 0 && timedOut !== true)) continue;
+  for await (const step of newestSteps(repo)) {
+    const { component, kind, command, code, timedOut, reused, runs, seconds, rerun } = step;
+    if (reused || isCut(step) || (code !== 0 && timedOut !== true)) continue;
     const time = !Array.isArray(runs) ? seconds : rerun ? longest(runs) : runs.at(-1);
     if (typeof time !== "number" || !Number.isFinite(time)) continue;
-    const key = stepKey({ component, kind, command });
-    const step = steps.get(key) ?? { component, kind, command, seconds: [] };
-    steps.set(key, step);
-    if (step.seconds.length < NEWEST) step.seconds.push(time);
+    const key = stepKey(step), times = steps.get(key) ?? { component, kind, command, seconds: [] };
+    steps.set(key, times);
+    if (times.seconds.length < NEWEST) times.seconds.push(time);
   }
   return [...steps.values()].map(({ seconds, ...step }) => ({ ...step, median: median(seconds), runs: seconds.length }));
 }
 
 /**
  * The steps that needed much RAM for their temp files in one of their newest 20 runs (stepKey). Every run counts, also one on disk: so after 20
- * of those a step is tried in RAM again.
+ * of those a step is tried in RAM again. One of only some tests that needed little says nothing about the whole step.
  * @param {string} repo @returns {Promise<Set<string>>}
  */
 export async function muchTemp(repo) {
@@ -87,7 +88,7 @@ export async function muchTemp(repo) {
   /** @type {Set<string>} */
   const much = new Set();
   for await (const step of newestSteps(repo)) {
-    if (step.reused) continue;
+    if (step.reused || (isCut(step) && !neededMuch(step))) continue;
     const key = stepKey(step), n = (seen.get(key) ?? 0) + 1;
     seen.set(key, n);
     if (n <= LAST_RUNS && neededMuch(step)) much.add(key);

@@ -7,7 +7,8 @@ import { isObject } from "./files.js";
 /** @typedef {"short"|"mid"|"long"} Queue */
 /** @typedef {{test?: string|null, e2e?: string|null}} Rerun per step the command that runs only what failed; null: off, the whole step runs again */
 /** @typedef {{paths: string[], setup: string|null, gate: string[], test: string|null, e2e: string|null,
- *   queue: {gate: Queue, test: Queue, e2e: Queue}, rerun: Rerun|null}} Component `queue`: where each kind of step waits */
+ *   queue: {gate: Queue, test: Queue, e2e: Queue}, rerun: Rerun|null, pick: {e2e: boolean}}} Component `queue`: where each kind of step waits;
+ *   `pick`: does the check of a task run only the tests its changes can concern (src/ui-run.js) */
 /** @typedef {{always?: boolean, paths?: string[]}} ReviewerRule */
 /** @typedef {{dir: string, lock: string|null}} SeedEntry */
 /**
@@ -162,8 +163,15 @@ export function validateConfig(raw) {
       else if (typeof command !== "string" || !command.trim()) bad(`${at}.rerun.${step}`, "must be a command");
       else rerun[kind] = command;
     }
+    const pick = { e2e: true };
+    if (c.pick != null && !isObject(c.pick)) bad(`${at}.pick`, "must be an object");
+    else for (const [step, on] of Object.entries(c.pick ?? {})) {
+      if (step !== "e2e") bad(`${at}.pick.${step}`, "unknown step (use e2e)");
+      else if (typeof on !== "boolean") bad(`${at}.pick.e2e`, "must be true or false");
+      else pick.e2e = on;
+    }
     components[name] = { paths: c.paths, setup: c.setup ?? null, gate: c.gate ?? [], test: c.test ?? null, e2e: c.e2e ?? null, queue,
-      rerun: Object.keys(rerun).length ? rerun : null };
+      rerun: Object.keys(rerun).length ? rerun : null, pick };
   }
 
   const gate = r.gate ?? [];

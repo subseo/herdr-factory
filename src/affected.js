@@ -4,11 +4,16 @@ import { LANE_KEYS, REVIEWER_KEYS } from "./config.js";
 
 /** @typedef {import("./config.js").ProjectConfig} ProjectConfig */
 /** `rerun`: the command for only what failed (last-failed.js says which steps of a check have one); not part of the step's name (stepKey).
- *  @typedef {{component: string|null, kind: "gate"|"setup"|"test"|"e2e", command: string, rerun?: string}} Step */
+ *  `picked`, `leftOut`, `cut`: only of a UI step that runs a part of its tests (ui-run.js); `key` names that part.
+ *  @typedef {{component: string|null, kind: "gate"|"setup"|"test"|"e2e", command: string, rerun?: string, picked?: {specs: number, of: number, why: string},
+ *    leftOut?: {test: string, since: string}[], cut?: {task: string, key: string}}} Step */
 /** @typedef {{picked: string[], skipped: {key: string, why: string}[]}} Choice */
 
 /** Names a step across checks and runs. @param {{component: string|null, kind: string, command: string}} step */
 export const stepKey = (step) => JSON.stringify([step.component, step.kind, step.command]);
+
+/** Did it run only a part of its tests? Then it says nothing about the step. @param {object} step also one read from JOB */
+export const isCut = (step) => ["picked", "leftOut", "cut"].some((mark) => mark in step);
 
 /** A file outside every component counts for all of them (unsure → check more), unless it is ignored (docs): then for none. */
 /** @param {ProjectConfig} config @param {string[]} files @returns {string[]} */
