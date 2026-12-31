@@ -86,7 +86,9 @@ if (first === "metrics") {
 }
 if (first === "exec") {
   if (!existsSync(vm(name))) end(1, "error: sandbox not found");
-  const root = join(vm(name), "root"), here = (text) => text.replaceAll("/fx/", `${root}/fx/`);
+  const root = join(vm(name), "root"), proc = join(state, "proc"), inGuest = (text) => text.replaceAll("/fx/", `${root}/fx/`);
+  // What the VM says of itself, when a test set it.
+  const here = (text) => existsSync(proc) ? inGuest(text).replaceAll("/proc/", `${proc}/`) : inGuest(text);
   const env = { PATH: process.env.PATH, HOME: join(root, "root"), FAKE_MSB: state, FAKE_MSB_USER: (opts["-u"] ?? ["root"])[0] };
   mkdirSync(env.HOME, { recursive: true });
   for (const pair of opts["-e"] ?? []) env[pair.slice(0, pair.indexOf("="))] = here(pair.slice(pair.indexOf("=") + 1));

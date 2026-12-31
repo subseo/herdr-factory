@@ -21,6 +21,7 @@ import { uiRuns } from "./ui-run.js";
 import { vmReady } from "./vm.js";
 import { readCode } from "./vm-code.js";
 import { sweepLayers, systemKey } from "./vm-layers.js";
+import { vmBudget } from "./vm-pool.js";
 import { runInVms } from "./vm-steps.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
@@ -47,7 +48,7 @@ export async function checkInVms(ctx, { vm, main: readable, board, prefix, since
     const outputs = new Set([...await checkOutputs(jobDir, dir)].filter((f) => !inComponent(config, f)));
     const clean = await fingerprint(ctx, dir, outputs) === CLEAN_TREE;
     const keys = keysOf(config, await code.files());
-    const settled = await settleSteps(ctx, check, { chosen: chosen.chosen, fewer: chosen.fewer, all, repoConfig: readable, defaults: repoConfig,
+    const settled = await settleSteps(ctx, check, { chosen: chosen.chosen, fewer: chosen.fewer, all, repoConfig: readable, defaults: repoConfig, vm: await vmBudget(ctx, repoConfig),
       reusableOf: (steps) => reusableSteps(jobDir, { steps, full, dir, treeId: code.tree, keys: full ? {} : keys, task: taskId, system }) });
     return { config, ...chosen, ...settled, keys, clean, tree: await fingerprint(ctx, dir), dirty: clean ? [] : (await dirtyFiles(ctx, dir)).filter((f) => !outputs.has(f)) };
   });
@@ -130,7 +131,7 @@ export async function checkInVms(ctx, { vm, main: readable, board, prefix, since
     const { screenshots, shots } = pictures.now(), leftOver = stillLater(later, results);
     const behind = taskId || ok ? new Map() : await tasksBehind(ctx, dir, { job: id, from: await ownStart(ctx, dir, job, config.mainBranch), config });
     const tasksOf = (/** @type {StepResult} */ r) => r.code !== 0 && r.component !== null && behind.get(r.component) || null;
-    const data = { n, place: "vm", system, full, waitedMs: ran.waitedMs, components, steps: results.map((r) => { const tasks = tasksOf(r); return tasks ? { ...r, tasks } : r; }), ...(leftOver.length ? { later: leftOver } : {}),
+    const { cpu, cores } = ctx.machine(), data = { n, place: "vm", system, machine: { cpu, cores }, full, waitedMs: ran.waitedMs, components, steps: results.map((r) => { const tasks = tasksOf(r); return tasks ? { ...r, tasks } : r; }), ...(leftOver.length ? { later: leftOver } : {}),
       ...(ran.notRun.length ? { notRun: ran.notRun } : {}), ok, flaky: results.filter((r) => r.flaky).map((r) => r.command), head, clean, left: [], tree, dir, ...ofCode, shots, log, screenshots };
     await writeResult(jobDir, prefix, data);
     const text = [firstLine(`${prefix}${n}`, { ok, results, later: leftOver, screenshots }), ...stepLines({ results, choices, later: leftOver, config: repoConfig, tasksOf, notRun: ran.notRun }),

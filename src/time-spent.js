@@ -5,6 +5,7 @@ import { isCut, stepKey } from "./affected.js";
 import { codeOf } from "./check-partial.js";
 import { cut as short, isObject, oneLine } from "./files.js";
 import { median, namedSteps, results, wholeRun } from "./step-times.js";
+import { machineKey } from "./vm-pool.js";
 
 /** @typedef {{component: string|null, kind: string, command: string}} StepName */
 /** `minutes`: of all runs; `picked`: the runs of only some tests; `later`: the task checks that left it out (task-budget.js), `redLater`: how often the
@@ -92,6 +93,30 @@ export async function spentTime(repo, { days, now }) {
     steps: list.map((s) => ({ ...s.name, minutes: minutesOf(s.seconds), runs: s.runs, red: s.red, reused: s.reused, picked: s.picked, later: s.later, redLater: s.redLater, median: s.whole.length ? median(s.whole) : null })).sort(most),
     again: { minutes: sum("again"), full: sum("full"), steps: list.filter((s) => s.again).map((s) => ({ ...s.name, minutes: minutesOf(s.again), full: minutesOf(s.full) })).sort(most) },
   };
+}
+
+/** A step that ran more than once on the same files, in the same size on the same machine; seconds of its whole green runs. `quiet`: of those the machine did not disturb.
+ *  @typedef {StepName & {cores: number, memoryGb: number, machine: string, runs: number, disturbed: number, fastest: number, median: number, slowest: number, quiet: {fastest: number, slowest: number}|null}} SameStep */
+
+/**
+ * What did not change between runs: only those say how even the times are. Runs of different code are never compared.
+ * @param {string} repo @param {{days: number, now: number}} opts @returns {Promise<SameStep[]>} the most uneven first
+ */
+export async function sameRuns(repo, { days, now }) {
+  /** @type {Map<string, {name: StepName, cores: number, memoryGb: number, machine: string, runs: {seconds: number, disturbed: boolean}[]}>} */
+  const groups = new Map();
+  for await (const { at, result } of results(repo, { partial: true })) for (const step of namedSteps(result.steps)) {
+    const files = filesOf(result, step), seconds = wholeRun(step), { component, kind, command, cores, memoryGb } = step, machine = machineKey(result.machine);
+    if (step.place !== "vm" || files === null || !machine || seconds === null || step.code !== 0 || (now - at) / DAY_MS > days || typeof cores !== "number" || typeof memoryGb !== "number") continue;
+    const key = JSON.stringify([stepKey(step), files, cores, memoryGb, machine]), group = groups.get(key) ?? { name: { component, kind, command }, cores, memoryGb, machine, runs: [] };
+    groups.set(key, group);
+    group.runs.push({ seconds, disturbed: step.disturbed === true });
+  }
+  const ends = (/** @type {number[]} */ all) => ({ fastest: Math.min(...all), slowest: Math.max(...all) });
+  return [...groups.values()].filter((g) => g.runs.length > 1).map(({ name, runs, ...g }) => {
+    const all = runs.map((r) => r.seconds), quiet = runs.filter((r) => !r.disturbed).map((r) => r.seconds);
+    return { ...name, ...g, runs: runs.length, disturbed: runs.length - quiet.length, ...ends(all), median: median(all), quiet: quiet.length > 1 ? ends(quiet) : null };
+  }).sort((a, b) => b.slowest / Math.max(b.fastest, 0.1) - a.slowest / Math.max(a.fastest, 0.1));
 }
 
 /** `app test`, `repo gate`: on one line and not too long, whatever the file says. @param {{component: string|null, kind: string}} step */

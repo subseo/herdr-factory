@@ -12,6 +12,9 @@ import { namedSteps, usualTimes } from "./step-times.js";
 /** A step the job's check has to run. `usual`: seconds, null when nobody knows; `ran`: the smaller choice of its specs that did run.
  *  @typedef {{component: string|null, kind: "test"|"e2e", command: string, usual: number|null, ran?: {specs: number, of: number}}} Later */
 
+/** `share`: the cores of the pool for one of `maxParallel` tasks; `cores`: those a step gets; `counts`: the runs its usual time comes from.
+ *  @typedef {{share: number, cores: (step: Step) => number, counts: import("./step-times.js").Counts}} VmBudget */
+
 /** The steps that are red in the newest check of this prefix, by stepKey. Not one of which only a smaller choice ran: that choice runs again, and
  *  the whole step would not fit any better than before. @param {string} jobDir @param {string} prefix */
 async function redSteps(jobDir, prefix) {
@@ -30,18 +33,19 @@ const ruleOf = (config, { component, kind }) => component !== null && Object.has
  * or when nobody can read the plan. A step that is red in the newest check of the job or of this task runs too, unless it is `never` in a task's
  * check: somebody repairs it, and green without it would send the job into the same red check again.
  * @param {{repo: string, jobDir: string, task: string, config: import("./config.js").ProjectConfig, steps: Step[], reusable: (step: Step) => unknown,
- *   fewer: Map<string, (share: number) => Step|null>}} check `config`: REPO's, so no branch can change its own budget; `fewer`: of chooseTests
+ *   fewer: Map<string, (share: number) => Step|null>, vm?: VmBudget}} check `config`: REPO's, so no branch can change its own budget; `fewer`: of chooseTests;
+ *   `vm`: of a check in VMs, whose budget counts cores too
  * @returns {Promise<{steps: Step[], later: Later[]}>}
  */
-export async function taskBudget({ repo, jobDir, task, config, steps, reusable, fewer }) {
+export async function taskBudget({ repo, jobDir, task, config, steps, reusable, fewer, vm }) {
   const all = { steps, later: [] };
   if (config.taskBudget === 0) return all;
   try {
     if (parsePlanTasks(await readPlainText(join(jobDir, "plan.md")) ?? "").length < 2) return all;
   } catch { return all; }
-  const red = new Set([...await redSteps(jobDir, "check-"), ...await redSteps(jobDir, `check-${task}-`)]), usual = await usualTimes(repo);
+  const red = new Set([...await redSteps(jobDir, "check-"), ...await redSteps(jobDir, `check-${task}-`)]), usual = await usualTimes(repo, vm?.counts);
   const inTask = (/** @type {Step} */ step) => ruleOf(config, step);
-  return withinBudget(steps, { minutes: config.taskBudget, usual, inTask, free: (step) => !!reusable(step) || (red.has(stepKey(step)) && inTask(step) !== "never"),
+  return withinBudget(steps, { minutes: config.taskBudget * (vm?.share ?? 1), cores: vm?.cores, usual, inTask, free: (step) => !!reusable(step) || (red.has(stepKey(step)) && inTask(step) !== "never"),
     fewer: (step, seconds) => fewer.get(stepKey(step))?.(seconds / (usual.get(stepKey(step)) || 1)) ?? null });
 }
 
@@ -54,12 +58,12 @@ export const laterLines = (later, config) => later.map(({ component, kind, usual
 
 /**
  * @param {Step[]} steps
- * @param {{minutes: number, usual: Map<string, number>, inTask: (step: Step) => "always"|"never"|undefined, free: (step: Step) => boolean,
- *   fewer: (step: Step, seconds: number) => Step|null}} opts `minutes`: 0 is off; `usual`: seconds by stepKey; `free`: runs whatever it takes and
+ * @param {{minutes: number, cores?: (step: Step) => number, usual: Map<string, number>, inTask: (step: Step) => "always"|"never"|undefined, free: (step: Step) => boolean,
+ *   fewer: (step: Step, seconds: number) => Step|null}} opts `minutes`: of one core, 0 is off; `cores`: how many a step uses at once, 1 when left out; `usual`: seconds by stepKey; `free`: runs whatever it takes and
  *   uses no room; `fewer`: a smaller choice of a step's tests for the seconds that are left, null when there is none
  * @returns {{steps: Step[], later: Later[]}} both in the order of the check
  */
-export function withinBudget(steps, { minutes, usual, inTask, free, fewer }) {
+export function withinBudget(steps, { minutes, cores = () => 1, usual, inTask, free, fewer }) {
   if (minutes === 0) return { steps, later: [] };
   /** What becomes of the steps that do not simply run. @type {Map<Step, {step: Step|null, later: Later}>} */
   const left = new Map();
@@ -72,23 +76,23 @@ export function withinBudget(steps, { minutes, usual, inTask, free, fewer }) {
   /** Its usual time, or the share of it for a choice of its specs. @param {Step} step @param {number} whole */
   const share = ({ picked }, whole) => picked && picked.of > 0 ? whole * picked.specs / picked.of : whole;
   let room = minutes * 60;
-  /** @type {{step: Step, whole: number, seconds: number}[]} */
+  /** `seconds`: of all its cores together. @type {{step: Step, whole: number, seconds: number}[]} */
   const timed = [];
   for (const step of steps) {
     if ((step.kind !== "test" && step.kind !== "e2e") || free(step)) continue;
     const rule = inTask(step), whole = usual.get(stepKey(step));
     if (rule === "never") leave(step);
     // Without a time nobody knows that it is too long: it runs, and then there is one.
-    else if (rule !== "always" && whole !== undefined) timed.push({ step, whole, seconds: share(step, whole) });
+    else if (rule !== "always" && whole !== undefined) timed.push({ step, whole, seconds: share(step, whole) * cores(step) });
   }
   for (const { step, whole, seconds } of timed.sort((a, b) => a.seconds - b.seconds)) {
     if (seconds <= room) {
       room -= seconds;
       continue;
     }
-    const small = fewer(step, room);
+    const small = fewer(step, room / cores(step));
     leave(step, small);
-    if (small) room = Math.max(0, room - share(small, whole));
+    if (small) room = Math.max(0, room - share(small, whole) * cores(step));
   }
   return { steps: steps.flatMap((step) => { const l = left.get(step); return !l ? [step] : l.step ? [l.step] : []; }),
     later: steps.flatMap((step) => left.get(step)?.later ?? []) };

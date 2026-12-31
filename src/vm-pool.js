@@ -61,6 +61,15 @@ export function sizeOf(config, { component, kind }) {
   return (kind === "test" || kind === "e2e" ? own[kind] : undefined) ?? "medium";
 }
 
+/** The budget of a task's check in VMs: its share of the cores checks can have. @param {Ctx} ctx @param {import("./config.js").ProjectConfig} config REPO's @returns {Promise<import("./task-budget.js").VmBudget>} */
+export async function vmBudget(ctx, config) {
+  const share = await machineShare(ctx), machine = machineKey(ctx.machine()), cores = (/** @type {{component: string|null, kind: string}} */ step) => roomFor(sizeOf(config, step), share).cores;
+  return { share: share.cores / config.maxParallel, cores, counts: (step, result) => step.place === "vm" && step.disturbed !== true && step.cores === cores(step) && machineKey(result.machine) === machine };
+}
+
+/** Names a machine in a result, "" when it says none. @param {unknown} machine */
+export const machineKey = (machine) => { const { cpu, cores } = /** @type {{cpu?: unknown, cores?: unknown}} */ (machine ?? {}); return typeof cpu === "string" ? `${cpu} ${cores}` : ""; };
+
 /** @param {Pick<Ctx, "home">} ctx */
 const poolFile = (ctx) => join(vmHome(ctx), "pool.json");
 

@@ -8,7 +8,7 @@ import { checksLine, machineChecks, stepText, timeText } from "../running-checks
 import { holderLabel } from "../slots.js";
 import { repoRoot } from "../repo.js";
 import { duration } from "../step-queue.js";
-import { spentTime, stepName } from "../time-spent.js";
+import { sameRuns, spentTime, stepName } from "../time-spent.js";
 
 /** @typedef {import("../running-checks.js").Entry} Entry */
 
@@ -69,15 +69,26 @@ function spentLines({ days, checks, minutes, steps, again }) {
       + ` (most: ${stepName(again.steps[0])} ${min(again.steps[0].minutes)})`] : []];
 }
 
+const USAGE = "factory checks [--spent [days] | --same [days]]";
+
+/** @param {number} days @param {import("../time-spent.js").SameStep[]} same @returns {string[]} */
+const sameLines = (days, same) => !same.length ? [`the last ${days === 1 ? "day" : `${days} days`}: no step ran twice in VMs of one size on the same files`]
+  : ["steps that ran again on the same files, in the same size on the same machine:", ...columns(same.slice(0, MAX_STEPS).map((s) => [stepName(s), `${s.cores} cores, ${s.memoryGb} GB`, `${s.runs} runs`, some(s.disturbed, "disturbed"),
+    `fastest ${duration(s.fastest)}`, `median ${duration(s.median)}`, `slowest ${duration(s.slowest)}`, cut(oneLine(s.command), 2 * MAX_CELL)]))];
+
 register("checks", {
   summary: "What runs and waits in the slots of this machine (check steps, test runs, live runs), across projects, and what finished runs left running; --spent: where the check time of this project went in the last days (default 7); it changes nothing",
-  usage: "factory checks [--spent [days]]",
-  options: { spent: { type: "boolean" } },
+  usage: USAGE,
+  options: { spent: { type: "boolean" }, same: { type: "boolean" } },
   async run(ctx, { positionals, values }) {
-    if (positionals.length > (values.spent ? 1 : 0)) throw new FactoryError("usage: factory checks [--spent [days]]", 2);
-    if (values.spent) {
+    if (positionals.length > (values.spent || values.same ? 1 : 0) || (values.spent && values.same)) throw new FactoryError(`usage: ${USAGE}`, 2);
+    if (values.spent || values.same) {
       const days = positionals.length ? Number(positionals[0]) : DAYS;
       if (!Number.isInteger(days) || days < 1 || days > MAX_DAYS) throw new FactoryError(`days must be a whole number from 1 to ${MAX_DAYS}, e.g. factory checks --spent 3`, 2);
+      if (values.same) {
+        const same = await sameRuns(await repoRoot(ctx), { days, now: ctx.now().getTime() });
+        return { data: { days, steps: same }, text: sameLines(days, same).join("\n") };
+      }
       const spent = await spentTime(await repoRoot(ctx), { days, now: ctx.now().getTime() });
       return { data: spent, text: spentLines(spent).join("\n") };
     }

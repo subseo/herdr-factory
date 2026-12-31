@@ -72,14 +72,14 @@ export async function chooseSteps(ctx, { repo, dir, jobDir, job, taskId, small, 
 /**
  * What of them runs: without what the budget leaves for the job's check. Stops (exit 3) when main has changed a command that would run.
  * @template S @param {Ctx} ctx @param {Check} check
- * @param {{chosen: Step[], fewer: Map<string, (share: number) => Step|null>, all: boolean, repoConfig: ProjectConfig|null, defaults: ProjectConfig,
+ * @param {{chosen: Step[], fewer: Map<string, (share: number) => Step|null>, all: boolean, repoConfig: ProjectConfig|null, defaults: ProjectConfig, vm?: import("./task-budget.js").VmBudget,
  *   reusableOf: (steps: Step[]) => Promise<(step: Step) => S|undefined>}} opts `repoConfig`: REPO's; null: it cannot be read, then `defaults`
  */
-export async function settleSteps(ctx, { repo, dir, jobDir, job, taskId, small, full, command }, { chosen, fewer, all, repoConfig, defaults, reusableOf }) {
+export async function settleSteps(ctx, { repo, dir, jobDir, job, taskId, small, full, command }, { chosen, fewer, all, repoConfig, defaults, vm, reusableOf }) {
   const ofAll = await reusableOf(chosen);
   // The check of a small job's task is that of the job.
   const { steps, later } = !taskId || full || small || all ? { steps: chosen, later: [] }
-    : await taskBudget({ repo, jobDir: jobDir, task: taskId, config: repoConfig ?? defaults, steps: chosen, reusable: ofAll, fewer });
+    : await taskBudget({ repo, jobDir: jobDir, task: taskId, config: repoConfig ?? defaults, steps: chosen, reusable: ofAll, fewer, vm });
   // Which setup is needed, and which run of some UI tests counts, depends on what is left.
   const reusable = later.length ? await reusableOf(steps) : ofAll;
   // Without REPO's config factory job rebase fails too: a stop would send the agent into a dead end.

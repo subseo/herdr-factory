@@ -49,7 +49,8 @@ import { muchTemp } from "../step-times.js";
 /** A step of the result: one that ran has `queue` (null: it took no slot) and `waitedMs`, one from an earlier check `reused`.
  *  @typedef {Step & StepRun & {queue?: import("../config.js").Queue|null, waitedMs?: number, reused?: string, byKey?: true} & VmRun} StepResult */
 /** Only of a step in a VM. `layer`: the kind of layer its check started from, `base` its base, `system` what is in it (src/vm-layers.js); `changed`: the tracked files it wrote.
- *  @typedef {{place?: "vm", layer?: import("../vm-layers.js").Layer["kind"], base?: string, system?: string, size?: import("../config.js").Size, cores?: number, changed?: string[]}} VmRun */
+ *  @typedef {{place?: "vm", layer?: import("../vm-layers.js").Layer["kind"], base?: string, system?: string, size?: import("../config.js").Size, cores?: number, memoryGb?: number,
+ *    changed?: string[]} & import("../vm-limits.js").Use} VmRun */
 /** @typedef {import("../check-partial.js").Code} Code */
 /** @typedef {import("../rerun.js").SecondRun} SecondRun */
 /** @typedef {NonNullable<ReturnType<ReturnType<typeof uiRuns>["of"]>>} UiRun */

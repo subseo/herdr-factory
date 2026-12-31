@@ -6,6 +6,7 @@ import { exitText } from "./job-command.js";
 import { placeOf } from "./queues.js";
 import { RAM_FULL } from "./ram-temp.js";
 import { laterLines } from "./task-budget.js";
+import { limitText } from "./vm-limits.js";
 
 /** @typedef {import("./commands/check.js").StepResult} StepResult */
 
@@ -43,10 +44,11 @@ export function stepLines({ results, choices, later, config, tasksOf, notRun = [
     ...results.flatMap((r) => (!r.reused || r.cut) && choices.get(stepKey(r))?.lines || []).map((line) => `  ${line}`),
     ...laterLines(later, config),
     ...slowLines(results),
-    ...results.filter((r) => r.timedOut).map((r) => `  time limit: ${r.command} [${r.component ?? "repo"} ${r.kind}] stopped after ${placeOf(config, r).minutes} min: find out what hangs, do not just run it again${r.firstCode === undefined ? "" : ` (the first run failed with exit ${r.firstCode})`}`),
+    ...results.filter((r) => r.timedOut).map((r) => `  time limit: ${r.command} [${r.component ?? "repo"} ${r.kind}] stopped ${limitText(r, placeOf(config, r).minutes)}: find out what hangs, do not just run it again${r.firstCode === undefined ? "" : ` (the first run failed with exit ${r.firstCode})`}`),
     ...results.filter((r) => r.tooMuch).map((r) => `  too much output: ${r.command} [${r.component ?? "repo"} ${r.kind}] stopped after ${tooMuchText()}: find out what prints so much`),
     ...results.flatMap((r) => r.changed ? [`  changed ${someOf(r.changed, 5)}: ${r.command} [${r.component ?? "repo"} ${r.kind}] wrote tracked files, and the worktree does not have that – make the change there and commit it`] : []),
     ...notRun.map((r) => `  not run: ${oneLine(r.component ?? "repo")} ${r.kind}, because ${r.why}`),
+    ...results.filter((r) => r.code !== 0 && r.outOfMemory).map((r) => `  out of memory: ${r.command} [${r.component ?? "repo"} ${r.kind}] had ${r.memoryGb} GB in its VM: it needs a larger size`),
     ...failed.map((r) => `  failed: ${r.command} [${r.component ?? "repo"} ${r.kind}] exit ${r.code}`),
     ...results.flatMap((r) => { const tasks = tasksOf(r); return tasks ? [`  ${oneLine(String(r.component))} ${r.kind} is red; its files were changed by ${tasks.join(", ")}`] : []; }),
     ...results.some((r) => r.code !== 0 && r.ramFull && !r.movedToDisk) ? [`  ${RAM_FULL}`] : [],

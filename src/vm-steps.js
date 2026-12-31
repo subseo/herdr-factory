@@ -8,6 +8,7 @@ import { placeOf } from "./queues.js";
 import { runStep } from "./run-step.js";
 import { GUEST } from "./vm.js";
 import { setupKeys, vmRun } from "./vm-guest.js";
+import { longest } from "./vm-limits.js";
 import { SPARE_MINUTES, buildSteps, inVm, minutesOf, runBefore, staleSetups } from "./vm-run.js";
 import { keepLayer, layersOf, useLayer } from "./vm-layers.js";
 import { bringOut } from "./vm-out.js";
@@ -30,6 +31,9 @@ import { sizeOf, takeRoom } from "./vm-pool.js";
  */
 
 const isTest = (/** @type {{kind: string}} */ st) => st.kind === "test" || st.kind === "e2e";
+
+/** @param {Given} room */
+const roomOf = ({ size, cores, memoryGb }) => ({ size, cores, memoryGb });
 
 /** The time in which a check had no VM at all, only waited for one. */
 function waiting() {
@@ -95,8 +99,8 @@ export async function runInVms(ctx, plan) {
     try {
       // Setup always has the internet: it is what loads things.
       return await inVm(ctx, { id, layer: held.layer.name, room, minutes, vm, network: vm.network === "off" ? "public" : vm.network, code, log }, async (name) => {
-        const ran = await runBefore(ctx, { name, vm, main, code, log, keys, setups: held.layer.setups }, all, async (step, ended, last) => {
-          if (step.kind !== "setup" || asked.some((st) => st.component === step.component)) await finish({ ...step, ...about, ...ended, size: room.size, cores: room.cores });
+        const ran = await runBefore(ctx, { name, cores: room.cores, vm, main, code, log, keys, setups: held.layer.setups }, all, async (step, ended, last) => {
+          if (step.kind !== "setup" || asked.some((st) => st.component === step.component)) await finish({ ...step, ...about, ...ended, ...roomOf(room) });
           else if (ended.code !== 0) ctx.err(`the setup of ${oneLine(String(step.component))} is red in the VM (${last}): log ${log}`);
         });
         broken = ran.broken;
@@ -110,13 +114,13 @@ export async function runInVms(ctx, plan) {
   const runTest = async (step, nth, layer, part) => {
     let runs = 0, files = "";
     const { ui, second, whyWhole, glob } = plan.extras(step, () => files), { minutes } = placeOf(main, step);
-    const room = await wait.take(ctx, { size: sizeOf(main, step), owner: who(step, minutes), minutes: 2 * (minutes + SPARE_MINUTES) });
+    const room = await wait.take(ctx, { size: sizeOf(main, step), owner: who(step, minutes), minutes: 2 * (longest(minutes) + SPARE_MINUTES) });
     /** The folders of this machine the step's variables name, and their places in the VM. */
     const folders = [ui?.folder, second?.folder].flatMap((f) => f === undefined ? [] : [f]).map((here, i) => ({ here, name: `f${i}`, there: `${GUEST.out}/f${i}` }));
     const thereOf = (/** @type {string} */ value) => folders.reduce((v, f) => v === f.here || v.startsWith(`${f.here}/`) ? f.there + v.slice(f.here.length) : v, value);
     /** One run, in a VM of its own. @param {string} command @param {Record<string, string>} env */
-    const runOnce = (command, env) => inVm(ctx, { id, layer, room, minutes, vm, code, log: part, files: folders.map((f) => ({ from: f.here, to: f.there })) }, async (name) => {
-      const { last: _, ...ended } = await vmRun(ctx, name, command, { log: part, label: null, vm, timeoutMs: minutes * 60_000,
+    const runOnce = (command, env) => inVm(ctx, { id, layer, room, minutes: longest(minutes), vm, code, log: part, files: folders.map((f) => ({ from: f.here, to: f.there })) }, async (name) => {
+      const { last: _, ...ended } = await vmRun(ctx, name, command, { log: part, label: null, vm, limit: { cores: room.cores, minutes },
         env: Object.fromEntries(Object.entries(env).map(([key, value]) => [key, thereOf(value)])) });
       runs += 1;
       files = join(code.folder, `out-${nth}-${runs}`);
@@ -132,7 +136,7 @@ export async function runInVms(ctx, plan) {
     try {
       const { noList, ...ended } = await runStep(step, { logFile: part, runOnce, look: async () => "", nextRun: async () => {}, second, ui, whyWhole });
       const ran = noList ? { ...asWhole(step), ...(step.leftOut ? { leftOut: step.leftOut, cut: step.cut } : {}) } : step;
-      await finish({ ...ran, ...about, ...ended, size: room.size, cores: room.cores, waitedMs: room.waitedMs }, glob === null ? null : files);
+      await finish({ ...ran, ...about, ...ended, ...roomOf(room), waitedMs: room.waitedMs }, glob === null ? null : files);
     } finally { await room.release(); }
   };
 

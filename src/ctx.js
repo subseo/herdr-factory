@@ -38,6 +38,7 @@ import { findHerdrRun } from "./herdr-run.js";
  *   Asks one line in a terminal. null when stdin or stdout is not a TTY. Resolves null on
  *   end of input (Ctrl-D) or Ctrl-C, without writing anything.
  * @property {(ms: number) => Promise<void>} sleep  waits; tests replace it so they never wait
+ * @property {(ms: number, fn: () => unknown) => () => void} every  calls `fn` again and again until the returned function is called; it keeps no command alive
  * @property {() => Promise<number|null>} freeGb  the memory programs can still take on this machine, in GB; null when it is not known
  * @property {() => {cores: number, memoryGb: number, cpu: string, kvm: boolean}} machine  what this machine has; `cpu`: the name of
  *   its processor; `kvm`: can this user start VMs (only Linux can say no)
@@ -400,6 +401,10 @@ export function createCtx(overrides = {}) {
     err: (text) => { process.stderr.write(text + "\n"); },
     ask: process.stdin.isTTY && process.stdout.isTTY ? ask : null,
     sleep: async (ms) => { await wait(ms); },
+    every: (ms, fn) => {
+      const timer = setInterval(fn, ms).unref();
+      return () => clearInterval(timer);
+    },
     freeGb,
     machine,
     freeDiskGb,

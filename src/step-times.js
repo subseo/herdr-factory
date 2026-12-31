@@ -63,7 +63,7 @@ export const namedSteps = (list) => (Array.isArray(list) ? list : []).flatMap((e
 
 /** The steps in the results of all jobs, the newest result first. @param {string} repo */
 async function* resultSteps(repo) {
-  for await (const { result } of results(repo)) for (const step of namedSteps(result.steps)) yield { step };
+  for await (const { result } of results(repo)) for (const step of namedSteps(result.steps)) yield { step, result };
 }
 
 /**
@@ -80,16 +80,22 @@ export function wholeRun(step) {
   return typeof time === "number" && Number.isFinite(time) && time >= 0 ? time : null;
 }
 
+/** Which runs are measured together. @typedef {(step: Record<string, unknown> & {component: string|null, kind: string}, result: Record<string, unknown>) => boolean} Counts */
+/** On this machine itself: a run in a VM takes another time. @type {Counts} */
+const onHost = (step) => step.place !== "vm";
+/** In a VM, by itself. @type {Counts} */
+const inVm = (step) => step.place === "vm" && step.disturbed !== true;
+
 /**
  * The median seconds of the newest 20 whole runs of each step.
- * @param {string} repo @param {{green?: boolean}} [opts] `green`: without the runs over the time limit @returns {Promise<StepTime[]>}
+ * @param {string} repo @param {{green?: boolean, vm?: boolean, counts?: Counts}} [opts] `green`: without the runs over the time limit; `vm`: those in VMs @returns {Promise<StepTime[]>}
  */
-export async function stepTimes(repo, { green = false } = {}) {
+export async function stepTimes(repo, { green = false, vm = false, counts = vm ? inVm : onHost } = {}) {
   /** @type {Map<string, {component: string|null, kind: string, command: string, seconds: number[]}>} */
   const steps = new Map();
-  for await (const { step } of resultSteps(repo)) {
+  for await (const { step, result } of resultSteps(repo)) {
     const { component, kind, command } = step, time = wholeRun(step);
-    if (time === null || (green && step.code !== 0)) continue;
+    if (!counts(step, result) || time === null || (green && step.code !== 0)) continue;
     const key = stepKey(step), times = steps.get(key) ?? { component, kind, command, seconds: [] };
     steps.set(key, times);
     if (times.seconds.length < NEWEST) times.seconds.push(time);
@@ -100,9 +106,9 @@ export async function stepTimes(repo, { green = false } = {}) {
 /**
  * What each step usually takes, seconds by stepKey, for the budget of a task's check (task-budget.js). Runs over the time limit do not count
  * here: a busy machine makes a quick step time out, and then the task checks would leave it out.
- * @param {string} repo @returns {Promise<Map<string, number>>}
+ * @param {string} repo @param {Counts} [counts] in VMs: those of the same size on this machine @returns {Promise<Map<string, number>>}
  */
-export const usualTimes = async (repo) => new Map((await stepTimes(repo, { green: true })).map((t) => [stepKey(t), t.median]));
+export const usualTimes = async (repo, counts) => new Map((await stepTimes(repo, { green: true, ...(counts ? { counts } : {}) })).map((t) => [stepKey(t), t.median]));
 
 /**
  * The steps that needed much RAM for their temp files in one of their newest 20 runs (stepKey). Every run counts, also one on disk: so after 20

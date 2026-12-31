@@ -12,6 +12,7 @@ import { mergeLocalSettings, mergeSettings, withoutBand } from "../kit/settings.
 import { lockProjectFile, readProjectFile, writeProjectFile } from "../project-file.js";
 import { git, isTracked, repoRoot, untrack, worktreeBase } from "../repo.js";
 import { fillQueues, measuredSteps, missingQueues, queuesLine } from "../step-queue.js";
+import { fillSizes, measuredSizes, missingSizes, sizesData, sizesLine } from "../step-size.js";
 import { settingsHints } from "../user-settings.js";
 import { restartWatch } from "../watch-start.js";
 import { installMod } from "./mod.js";
@@ -169,21 +170,24 @@ function withoutMaxChecks(raw) {
 }
 
 /**
- * What factory update changes in project.json: the queue of each test and e2e step that has none and whose time is known, and an outdated
+ * What factory update changes in project.json: the queue and the VM size of each test and e2e step that has none and whose runs are known, and an outdated
  * maxChecks. A file with nothing to change is not rewritten. Not committed: it goes into the human's commit after the update.
- * @param {string} repo @param {boolean} dryRun
+ * @param {Ctx} ctx @param {string} repo @param {boolean} dryRun
  */
-async function updateProject(repo, dryRun) {
+async function updateProject(ctx, repo, dryRun) {
   const config = await loadConfig(repo);
   const file = await readProjectFile(repo);
   const maxChecks = config.maxChecks === undefined ? null : config.queues.long.slots;
   const raw = maxChecks === null ? file.raw : withoutMaxChecks(file.raw);
   const missing = missingQueues(raw, await measuredSteps(repo, config));
   fillQueues(raw, missing);
-  if (!dryRun && (missing.length || maxChecks !== null)) await writeProjectFile(repo, { ...file, raw });
+  const sizes = missingSizes(raw, await measuredSizes(ctx, repo, config));
+  fillSizes(raw, sizes);
+  if (!dryRun && (missing.length || sizes.length || maxChecks !== null)) await writeProjectFile(repo, { ...file, raw });
   return {
-    queues: missing.map((s) => ({ component: s.component, step: s.kind, queue: s.fits, seconds: s.median })), maxChecks,
+    queues: missing.map((s) => ({ component: s.component, step: s.kind, queue: s.fits, seconds: s.median })), sizes: sizesData(sizes), maxChecks,
     lines: [...(missing.length ? [`${dryRun ? "would write queues" : "queues written"} to factory/project.json: ${queuesLine(missing)}`] : []),
+      ...(sizes.length ? [`${dryRun ? "would write sizes" : "sizes written"} to factory/project.json: ${sizesLine(sizes)}`] : []),
       ...(maxChecks !== null ? [`${dryRun ? "would move maxChecks" : "maxChecks moved"} to queues.long.slots (${maxChecks})`] : [])],
   };
 }
@@ -271,7 +275,7 @@ export async function update(ctx, { templatesDir = TEMPLATES_DIR, force = false,
   await readProjectFile(repo);
   const kit = await applyKit(ctx, repo, { templatesDir, vars: templateVars(config, VERSION), force, dryRun });
   if (!dryRun) await writeSettings(ctx, repo);
-  const project = dryRun ? await updateProject(repo, true) : await lockProjectFile(repo, () => updateProject(repo, false));
+  const project = dryRun ? await updateProject(ctx, repo, true) : await lockProjectFile(repo, () => updateProject(ctx, repo, false));
   const band = dryRun ? { warnings: [], off: false } : await installKitBand(ctx, repo, kit);
   const tracked = dryRun ? [] : await trackedWarning(ctx, repo);
   const watch = dryRun ? null : await restartWatch(ctx, repo);
@@ -280,7 +284,7 @@ export async function update(ctx, { templatesDir = TEMPLATES_DIR, force = false,
   // (With a band warning nothing was installed, so the warning line stands alone.)
   const bandChanged = !dryRun && [...kit.created, ...kit.updated, ...kit.removed].some((p) => p.startsWith(BAND_DIR));
   const installed = `band: installed (this checkout)${bandChanged ? "; type /reload-plugins in Claude sessions running in this repo" : ""}`;
-  return { code: kit.conflicts.length ? 3 : 0, data: { repo, kit, queues: project.queues, maxChecks: project.maxChecks, band: { ...band, changed: bandChanged }, watch },
+  return { code: kit.conflicts.length ? 3 : 0, data: { repo, kit, queues: project.queues, sizes: project.sizes, maxChecks: project.maxChecks, band: { ...band, changed: bandChanged }, watch },
     text: [`Factory ${VERSION}${dryRun ? " (dry run)" : ""}`, ...(lines.length ? lines : ["everything is current"]),
       ...(dryRun ? [] : [band.warnings.length ? `warning: ${band.warnings[0]}` : band.off ? BAND_OFF : installed, ...tracked]),
       ...(watch?.restarted ? ["watch: restarted"] : watch?.warning ? [`warning: ${watch.warning}`] : [])].join("\n") };

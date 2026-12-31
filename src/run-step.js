@@ -6,7 +6,7 @@ import { appendFile } from "node:fs/promises";
 /** @typedef {import("./rerun.js").SecondRun} SecondRun */
 /** @typedef {NonNullable<ReturnType<ReturnType<typeof import("./ui-run.js").uiRuns>["of"]>>} UiRun */
 /** @typedef {import("./ram-temp.js").StepTemp} StepTemp */
-/** @typedef {{code: number, seconds: number, timedOut?: true, tooMuch?: true}} Ended */
+/** In a VM also what it used. @typedef {{code: number, seconds: number, timedOut?: true, tooMuch?: true} & import("./vm-limits.js").Use} Ended */
 
 /**
  * Runs a step with its second run. A red test or e2e step runs once more right away, with the full time limit again: a flake need not cost a

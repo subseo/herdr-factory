@@ -40,6 +40,8 @@ export function fakeCtx({ cwd, home = cwd, env = {}, responses = {}, now, answer
     cwd, home, env,
     now: now ?? (() => new Date("2026-12-10T12:00:00Z")),
     sleep: async (ms) => { slept.push(ms); },
+    // Nobody looks again unless a test says so.
+    every: () => () => {},
     // Never the real /proc/meminfo: a test must not depend on the machine's memory.
     freeGb: async () => typeof freeGb === "function" ? freeGb() : freeGb,
     // Never the real machine: what a check chooses depends on it.

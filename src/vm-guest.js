@@ -8,6 +8,7 @@ import { oneLine } from "./files.js";
 import { loggedRun } from "./job-command.js";
 import { STEP_ENV } from "./prepare.js";
 import { GUEST, VM_USER, createVm, runInVm } from "./vm.js";
+import { limitText, withLimits } from "./vm-limits.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./config.js").VmSettings} VmSettings */
@@ -31,16 +32,19 @@ export const guestEnv = (ctx, vm) => ({ HOME: GUEST.home, ...STEP_ENV, FACTORY_R
 
 /**
  * Runs a command in a VM with its output and its end in the log. @param {Ctx} ctx @param {string} name @param {string} command
- * @param {{log: string, label: string|null, vm: VmSettings, root?: boolean} & Omit<NonNullable<Parameters<typeof runInVm>[3]>, "root"|"logFile">} opts `label`: "core setup"; null: the log names the command already
+ * @param {{log: string, label: string|null, vm: VmSettings, root?: boolean, limit?: Parameters<typeof withLimits>[2]} & Omit<NonNullable<Parameters<typeof runInVm>[3]>, "root"|"logFile">} opts `label`: "core setup"; null: the log names the command already; `limit`: its room and time (src/vm-limits.js), and the result says what it used
  */
-export async function vmRun(ctx, name, command, { log, label, vm, root = vm.user === "root", env, ...opts }) {
+export async function vmRun(ctx, name, command, { log, label, vm, root = vm.user === "root", env, limit, ...opts }) {
   if (label !== null) await appendFile(log, `\n$ ${command}  [${label}]\n`);
   let last = "";
-  const ended = await loggedRun(ctx, command, { cwd: GUEST.work, logFile: log, env: { ...guestEnv(ctx, vm), ...env }, ...opts }, async (c, o) => {
+  const run = (/** @type {object} */ limits = {}) => loggedRun(ctx, command, { cwd: GUEST.work, logFile: log, env: { ...guestEnv(ctx, vm), ...env }, ...opts, ...limits }, async (c, o) => {
     const r = await runInVm(ctx, name, c, { ...o, root });
     last = oneLine((r.stderr.trim() || r.stdout.trim()).split("\n").at(-1) ?? "").slice(0, 300);
     return r;
   });
+  /** @type {Awaited<ReturnType<typeof run>> & import("./vm-limits.js").Use} */
+  const ended = limit ? await withLimits(ctx, name, limit, run) : await run();
+  if (ended.limit) await appendFile(log, `# time limit: ended ${limitText({ limit: ended.limit, cores: limit?.cores }, limit?.minutes ?? 0)}\n`);
   return { ...ended, last };
 }
 

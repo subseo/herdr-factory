@@ -38,7 +38,7 @@ export async function commandInVms(ctx, { repo, config, main, vm, code, changed,
     try {
       const at = { id, room, vm, code, log };
       if (steps.length) next = await inVm(ctx, { ...at, layer: held.layer.name, minutes: before, network: vm.network === "off" ? "public" : vm.network }, async (name) => {
-        const { whole, setups } = await runBefore(ctx, { name, vm, main, code, log, keys, setups: held.layer.setups }, steps, async (step, ended) => {
+        const { whole, setups } = await runBefore(ctx, { name, cores: room.cores, vm, main, code, log, keys, setups: held.layer.setups }, steps, async (step, ended) => {
           // The command says itself what is wrong: with a red build it is most likely red too, and that may be what is asked for.
           if (ended.code !== 0) ctx.err(`${oneLine(String(step.component))} ${step.kind} is red before the command runs (exit ${ended.code}): log ${log}`);
         });
@@ -48,7 +48,7 @@ export async function commandInVms(ctx, { repo, config, main, vm, code, changed,
       /** @type {string|null} */
       let brought = null;
       const ran = await runRepeated({ log, minutes, repeat, keepGoing }, ({ n, left, isLast }) => inVm(ctx, { ...at, layer: next.layer.name, minutes }, async (name) => {
-        const { last: _, ...ended } = await vmRun(ctx, name, command, { log, label: null, vm, timeoutMs: left });
+        const { last: _, ...ended } = await vmRun(ctx, name, command, { log, label: null, vm, limit: { cores: room.cores, minutes, clockMs: left } });
         if (bring.length && isLast(ended)) {
           brought = join(code.folder, `out-${n}`);
           const missing = await bringOut(ctx, name, brought, { glob: null, paths: bring });

@@ -10,6 +10,7 @@ import { shWord } from "./send.js";
 import { GUEST, VM_USER, newVmName, removeVm, runInVm } from "./vm.js";
 import { bringIn, changedInVm } from "./vm-code.js";
 import { openVm, vmRun } from "./vm-guest.js";
+import { longest } from "./vm-limits.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./affected.js").Step} Step */
@@ -58,22 +59,22 @@ export const staleSetups = (config, has, keys) => Object.entries(config.componen
 export const buildSteps = (config, components) => [...new Set(components)].flatMap((component) => component === null ? []
   : buildsOf(config.components[component]).map((command) => ({ component, kind: /** @type {const} */ ("build"), command })));
 
-/** How long these steps may take together. @param {ProjectConfig} main @param {Step[]} steps */
-export const minutesOf = (main, steps) => steps.reduce((n, st) => n + placeOf(main, st).minutes, 0);
+/** How long these steps may take together, on the clock. @param {ProjectConfig} main @param {Step[]} steps */
+export const minutesOf = (main, steps) => steps.reduce((n, st) => n + longest(placeOf(main, st).minutes), 0);
 
 /** How a step before the tests ended. `changed`: the tracked files it wrote.
- *  @typedef {{code: number, seconds: number, timedOut?: true, tooMuch?: true, changed?: string[]}} Before */
+ *  @typedef {{code: number, seconds: number, timedOut?: true, tooMuch?: true, changed?: string[]} & import("./vm-limits.js").Use} Before */
 
 /**
  * Runs setup, gate and build steps one after the other in one VM. A step that writes tracked files is red: the worktree does not have what it wrote,
  * so the VM gets the worktree's code back.
- * @param {Ctx} ctx @param {{name: string, vm: VmSettings, main: ProjectConfig, code: CodeState, log: string, keys: Record<string, string>, setups: Record<string, string>}} at
+ * @param {Ctx} ctx @param {{name: string, cores: number, vm: VmSettings, main: ProjectConfig, code: CodeState, log: string, keys: Record<string, string>, setups: Record<string, string>}} at
  *   `keys`: setupKeys of the code; `setups`: those of the layer the VM came from
  * @param {Step[]} steps @param {(step: Step, ended: Before, last: string) => Promise<void>} done
  * @returns {Promise<{whole: boolean, broken: Map<string, string>, setups: Record<string, string>}>} `whole`: the disk can be a layer for later runs;
  *   `broken`: why the tests of a component cannot run
  */
-export async function runBefore(ctx, { name, vm, main, code, log, keys, setups }, steps, done) {
+export async function runBefore(ctx, { name, cores, vm, main, code, log, keys, setups }, steps, done) {
   const has = { ...setups };
   /** @type {Map<string, string>} */
   const broken = new Map();
@@ -81,7 +82,7 @@ export async function runBefore(ctx, { name, vm, main, code, log, keys, setups }
   for (const step of steps) {
     const component = String(step.component);
     if (step.kind === "build" && broken.has(component)) continue;
-    const { last, ...ended } = await vmRun(ctx, name, step.command, { log, label: `${step.component ?? "repo"} ${step.kind}`, vm, timeoutMs: placeOf(main, step).minutes * 60_000 });
+    const { last, ...ended } = await vmRun(ctx, name, step.command, { log, label: `${step.component ?? "repo"} ${step.kind}`, vm, limit: { cores, minutes: placeOf(main, step).minutes } });
     const changed = await changedInVm(ctx, name);
     if (changed.length) {
       await appendFile(log, `# it changed ${someOf(changed, 20)}: taken back in the VM\n`);

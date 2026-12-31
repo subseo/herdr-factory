@@ -1,5 +1,5 @@
 // factory config: the human changes a setting in factory/project.json with one click in the band: the parallel-job limit, the
-// queue of a step, or whether a red e2e step runs only what failed again. Each call rewrites only that value and commits only that
+// queue or the VM size of a step, or whether a red e2e step runs only what failed again. Each call rewrites only that value and commits only that
 // file. Manager only: these are the human's decisions. The manager runs `--queue auto` by itself when factory doctor names it: it only fills in what is missing.
 import { register } from "../cli.js";
 import { FactoryError } from "../errors.js";
@@ -8,14 +8,16 @@ import { lastFailed } from "../last-failed.js";
 import { assertManager } from "../manager.js";
 import { addKey, commitProjectChange } from "../project-file.js";
 import { repoRoot } from "../repo.js";
+import { fillSizes, measuredSizes, missingSizes, setSize, sizesData, sizesLine } from "../step-size.js";
 import { fillQueues, measuredSteps, MIN_RUNS, missingQueues, queuesLine, setQueue } from "../step-queue.js";
 
 /** @typedef {import("../ctx.js").Ctx} Ctx */
 /** @typedef {import("../config.js").ProjectConfig} ProjectConfig */
 /** @typedef {import("../config.js").Queue} Queue */
+/** @typedef {import("../config.js").Size} Size */
 /** @typedef {Promise<import("../cli.js").CommandResult>} Result */
 
-const USAGE = "factory config --max-parallel <n> | --queue auto | --queue <component>.<test|e2e>=<short|mid|long> | --rerun <component>.e2e=<on|off>";
+const USAGE = "factory config --max-parallel <n> | --queue auto | --queue <component>.<test|e2e>=<short|mid|long> | --size auto | --size <component>.<test|e2e>=<small|medium|large> | --rerun <component>.e2e=<on|off>";
 const usage = () => new FactoryError(`usage: ${USAGE}`, 2);
 const short = (/** @type {string} */ commit) => commit.slice(0, 7);
 
@@ -63,6 +65,40 @@ async function allQueues(ctx, repo) {
     text: commit ? `queues written to factory/project.json (${short(commit)}): ${queuesLine(missing)}` : `no step without a queue has ${MIN_RUNS} measured runs: nothing changed` };
 }
 
+/** @param {ProjectConfig} config */
+function assertVm(config) {
+  if (!config.vm) throw new FactoryError("factory/project.json has no vm: sizes are for checks in microVMs", 2);
+}
+
+/** @param {Ctx} ctx @param {string} repo @param {string} component @param {"test"|"e2e"} kind @param {Size} size @returns {Result} */
+async function oneSize(ctx, repo, component, kind, size) {
+  const { commit } = await commitProjectChange(ctx, repo, (raw, config) => {
+    assertVm(config);
+    assertStep(config, component, kind);
+    // As with a queue: a value in the file is the human's.
+    if (raw.components[component].size?.[kind] === size) return null;
+    setSize(raw, { component, kind }, size);
+    return `size ${oneLine(component)} ${kind} ${size}`;
+  });
+  const name = `${oneLine(component)} ${kind}`;
+  return { data: { component, step: kind, size, commit },
+    text: commit ? `${name} runs in a ${size} VM now (${short(commit)})` : `${name} already runs in a ${size} VM: nothing changed` };
+}
+
+/** @param {Ctx} ctx @param {string} repo @returns {Result} */
+async function allSizes(ctx, repo) {
+  /** @type {import("../step-size.js").StepSize[]} */
+  let missing = [];
+  const { commit } = await commitProjectChange(ctx, repo, async (raw, config) => {
+    assertVm(config);
+    missing = missingSizes(raw, await measuredSizes(ctx, repo, config));
+    fillSizes(raw, missing);
+    return missing.length ? "sizes from measured runs" : null;
+  });
+  return { data: { sizes: sizesData(missing), commit },
+    text: commit ? `sizes written to factory/project.json (${short(commit)}): ${sizesLine(missing)}` : `no step without a size has ${MIN_RUNS} measured runs, and none is short of memory: nothing changed` };
+}
+
 /**
  * A check during a job repeats only the red tests by itself (withReruns in last-failed.js): off writes `null`, on takes that away again.
  * @param {Ctx} ctx @param {string} repo @param {string} component @param {boolean} on @returns {Result}
@@ -94,11 +130,11 @@ async function rerun(ctx, repo, component, on) {
 }
 
 register("config", {
-  summary: "Change maxParallel, the queue of a check step or the rerun of an e2e step in factory/project.json and commit that one file (manager only)",
+  summary: "Change maxParallel, the queue or the VM size of a check step or the rerun of an e2e step in factory/project.json and commit that one file (manager only)",
   usage: USAGE,
-  options: { "max-parallel": { type: "string" }, queue: { type: "string" }, rerun: { type: "string" } },
+  options: { "max-parallel": { type: "string" }, queue: { type: "string" }, size: { type: "string" }, rerun: { type: "string" } },
   async run(ctx, { values }) {
-    const given = Object.entries(values).filter(([key, v]) => ["max-parallel", "queue", "rerun"].includes(key) && v !== undefined);
+    const given = Object.entries(values).filter(([key, v]) => ["max-parallel", "queue", "size", "rerun"].includes(key) && v !== undefined);
     if (given.length !== 1) throw usage();
     const [option, value] = /** @type {[string, string]} */ (given[0]);
     /** @type {(repo: string) => Result} */
@@ -111,6 +147,10 @@ register("config", {
       const m = /^(.+)\.e2e=(on|off)$/.exec(value);
       if (!m) throw usage();
       change = (repo) => rerun(ctx, repo, m[1], m[2] === "on");
+    } else if (option === "size") {
+      const m = /^(.+)\.(test|e2e)=(small|medium|large)$/.exec(value);
+      if (value !== "auto" && !m) throw usage();
+      change = (repo) => m ? oneSize(ctx, repo, m[1], /** @type {"test"|"e2e"} */ (m[2]), /** @type {Size} */ (m[3])) : allSizes(ctx, repo);
     } else if (value === "auto") change = (repo) => allQueues(ctx, repo);
     else {
       const m = /^(.+)\.(test|e2e)=(short|mid|long)$/.exec(value);
