@@ -42,3 +42,4 @@ import "./app.js";
 import "./config.js";
 import "./band.js";
 import "./watch.js";
+import "./runner.js";

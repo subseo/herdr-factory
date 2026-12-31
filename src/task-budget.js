@@ -1,8 +1,10 @@
 // The budget of a task's check: which of its test steps run now, and which are left for the job's check. By the usual time of each step, the
 // quick ones first. A left-out step is always named: green without it says nothing about it.
+import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { stepKey } from "./affected.js";
 import { numbers, readResult } from "./check-partial.js";
+import { runnerFound } from "./runner-state.js";
 import { oneLine, readPlainText } from "./files.js";
 import { parsePlanTasks } from "./plan.js";
 import { duration } from "./step-queue.js";
@@ -21,6 +23,18 @@ async function redSteps(jobDir, prefix) {
   const n = (await numbers(jobDir, prefix)).at(-1), result = n === undefined ? null : await readResult(join(jobDir, `${prefix}${n}.json`));
   const later = new Set(namedSteps(result?.later).map(stepKey));
   return namedSteps(result?.steps).filter((st) => st.code !== 0 && !later.has(stepKey(st))).map(stepKey);
+}
+
+/** What the runner found red, unless the job's own check has run it since. @param {string} jobDir */
+async function redInRunner(jobDir) {
+  const at = async (/** @type {string} */ prefix) => {
+    const n = (await numbers(jobDir, prefix)).at(-1), file = join(jobDir, `${prefix}${n}.json`);
+    return n === undefined ? null : { result: await readResult(file), time: await lstat(file).then((s) => s.mtimeMs, () => 0) };
+  };
+  const own = await at("check-"), last = await at("check-runner-");
+  if (!last) return [];
+  const since = own && own.time > last.time ? new Set(namedSteps(own.result?.steps).map(stepKey)) : new Set();
+  return [...await runnerFound(jobDir)].flatMap(([key, { red }]) => red && !since.has(key) ? [key] : []);
 }
 
 /** What the config says about this step in a task's check. The component may be one that only a branch has.
@@ -43,7 +57,7 @@ export async function taskBudget({ repo, jobDir, task, config, steps, reusable, 
   try {
     if (parsePlanTasks(await readPlainText(join(jobDir, "plan.md")) ?? "").length < 2) return all;
   } catch { return all; }
-  const red = new Set([...await redSteps(jobDir, "check-"), ...await redSteps(jobDir, `check-${task}-`)]), usual = await usualTimes(repo, vm?.counts);
+  const red = new Set([...await redSteps(jobDir, "check-"), ...await redSteps(jobDir, `check-${task}-`), ...await redInRunner(jobDir)]), usual = await usualTimes(repo, vm?.counts);
   const inTask = (/** @type {Step} */ step) => ruleOf(config, step);
   return withinBudget(steps, { minutes: config.taskBudget * (vm?.share ?? 1), cores: vm?.cores, usual, inTask, free: (step) => !!reusable(step) || (red.has(stepKey(step)) && inTask(step) !== "never"),
     fewer: (step, seconds) => fewer.get(stepKey(step))?.(seconds / (usual.get(stepKey(step)) || 1)) ?? null });

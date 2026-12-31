@@ -15,7 +15,7 @@ import { mainSha } from "./repo.js";
 import { VM_PREFIX, createVm, listLayers, newVmName, removeLayer, removeVm, runInVm, saveLayer, sweepVms, vmHome } from "./vm.js";
 import { bringIn, snapshotCode, sweepCode } from "./vm-code.js";
 import { installTools, setupKeys, vmRun } from "./vm-guest.js";
-import { takeRoom } from "./vm-pool.js";
+import { GaveWay, takeRoom } from "./vm-pool.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./config.js").VmSettings} VmSettings */
@@ -23,15 +23,15 @@ import { takeRoom } from "./vm-pool.js";
 /**
  * `base`: the base it goes back to (its own name for a base); `system`: names the image and `vm.setup`; `locks`: only of a base, names main's lockfiles;
  * `main`: the commit of main a base has; `setups`: a key per component whose setup it has (setupKeys); `usedKb`: how full its disk is;
- * `tree`: the code it was built for.
+ * `tree`: the code it was built for; `made`: when, epoch ms.
  * @typedef {{name: string, kind: "base"|"job"|"task", base: string, system: string, locks?: string, main?: string, job?: string, task?: string|null, tree?: string,
- *   setups: Record<string, string>, usedKb: number}} Layer
+ *   setups: Record<string, string>, usedKb: number, made?: number}} Layer
  */
 /** `ready`: its snapshot is whole; `old`: there is a newer one. @typedef {Layer & {ready: boolean, old?: true, usedAt: number, users: {token: string, id: any, at: number}[]}} Item */
 /** @typedef {{repo: string, items: Item[], building: {key: string, id: any}|null}} State */
 /** A layer that stays until `release`. @typedef {{layer: Layer, release: () => Promise<void>}} Held */
-/** `job`, `task`, `rank`, `since`: whose check it is, for the line at the pool (src/vm-pool.js).
- *  @typedef {{repo: string, config: ProjectConfig, vm: VmSettings, job: string, task: string|null, full: boolean, log: string, rank?: number, since?: number}} Wish */
+/** `job`, `task`, `rank`, `since`: whose check it is, for the line at the pool (src/vm-pool.js); `signal`: ends the build of a base (GaveWay).
+ *  @typedef {{repo: string, config: ProjectConfig, vm: VmSettings, job: string, task: string|null, full: boolean, log: string, rank?: number, since?: number, signal?: AbortSignal}} Wish */
 
 const LOCKFILES = /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|go\.sum|poetry\.lock|uv\.lock|gradle\.lockfile|requirements[\w.-]*\.txt|Gemfile\.lock|composer\.lock)$/;
 /** Less free disk than this: first the unused layers go, then checks stop. */
@@ -80,7 +80,7 @@ function isOver(item, all) {
   if (item.users.length) return false;
   if (!item.ready || item.old) return true;
   if (item.kind !== "base") return false;
-  return all.some((o) => o !== item && o.kind === "base" && o.ready && !o.old && o.system === item.system && o.usedAt > item.usedAt && o.locks !== item.locks)
+  return all.some((o) => o !== item && o.kind === "base" && o.ready && !o.old && o.system === item.system && o.usedAt > item.usedAt)
     ? !all.some((o) => o !== item && o.base === item.name) : Date.now() - item.usedAt > IDLE_MS;
 }
 
@@ -118,7 +118,7 @@ async function save(ctx, repo, vmName, about, passing = false) {
   const df = await runInVm(ctx, vmName, "sync; df -Pk /", { root: true, cwd: "/" }), usedKb = Number(df.stdout.trim().split("\n").at(-1)?.split(/\s+/)[2]) || 0;
   const held = await inState(ctx, repo, (state) => {
     /** @type {Item} */
-    const item = { ...about, name, base: about.base ?? name, usedKb, ready: false, usedAt: Date.now(), users: [] };
+    const item = { ...about, name, base: about.base ?? name, usedKb, made: Date.now(), ready: false, usedAt: Date.now(), users: [] };
     state.items.push(item);
     return hold(ctx, repo, item);
   });
@@ -203,13 +203,14 @@ export async function useBase(ctx, wish, { fresh = false } = {}) {
 }
 
 /** @param {Ctx} ctx @param {Omit<Wish, "full">} wish @param {{system: string, locks: string, main: string}} about @returns {Promise<Held>} */
-async function buildBase(ctx, { repo, vm, config: jobConfig, job, task, log, rank = 2, since = Date.now() }, { system, locks, main }) {
+async function buildBase(ctx, { repo, vm, config: jobConfig, job, task, log, rank = 2, since = Date.now(), signal }, { system, locks, main }) {
   // What it warms up is main's.
   const config = await mainConfigAt(ctx, repo, main) ?? jobConfig, minutes = 180;
   ctx.err(`building the base of this project's VMs (${oneLine(vm.image)}): this takes a few minutes, once`);
-  const room = await takeRoom(ctx, { size: vm.buildSize, minutes, owner: { project: real(repo), job, task, rank, since,
+  const room = await takeRoom(ctx, { size: vm.buildSize, minutes, signal, owner: { project: real(repo), job, task, rank, since,
     work: { run: log.replace(/\.log$/, ""), step: { component: null, kind: "vm base", command: "factory vm build" }, minutes } } });
-  const name = newVmName(layersOf(ctx, repo).id);
+  const name = newVmName(layersOf(ctx, repo).id), endWhen = signal && new Promise((resolve) => { signal.addEventListener("abort", resolve, { once: true }); });
+  const goOn = () => { if (signal?.aborted) throw new GaveWay(); };
   const code = await snapshotCode(ctx, repo, { branch: config.mainBranch, mainBranch: config.mainBranch, commit: main }).catch(async (e) => {
     await room.release();
     throw e;
@@ -223,14 +224,19 @@ async function buildBase(ctx, { repo, vm, config: jobConfig, job, task, log, ran
     /** @type {Record<string, string>} */
     const setups = {};
     for (const [component, { setup, ...c }] of Object.entries(config.components)) {
-      const red = setup !== null && (await vmRun(ctx, name, setup, { log, label: `${component} setup`, vm, timeoutMs: BUILD_MS })).code !== 0;
+      goOn();
+      const red = setup !== null && (await vmRun(ctx, name, setup, { log, label: `${component} setup`, vm, timeoutMs: BUILD_MS, endWhen })).code !== 0;
+      goOn();
       if (red) {
         // A check runs it itself then, and says so.
         ctx.err(`the setup of ${oneLine(component)} is red on ${oneLine(config.mainBranch)} in the VM: log ${log}`);
         continue;
       }
       if (setup !== null) setups[component] = keys[component];
-      for (const build of buildsOf(c)) await vmRun(ctx, name, build, { log, label: `${component} build`, vm, timeoutMs: BUILD_MS });
+      for (const build of buildsOf(c)) {
+        await vmRun(ctx, name, build, { log, label: `${component} build`, vm, timeoutMs: BUILD_MS, endWhen });
+        goOn();
+      }
     }
     return await save(ctx, repo, name, { kind: "base", system, locks, main, setups });
   } finally {

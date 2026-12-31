@@ -19,8 +19,8 @@ const ABSURD = 1e6;
 /** So long may a name from a result file get. */
 const MAX_NAME = 60;
 
-/** The job's own checks, also --full ones and those that were stopped; the others are of a task. */
-const OWN = /^(?:partial-)?check-\d+\.json$/;
+/** The job's own checks, also --full ones, those that were stopped and the runner's; the others are of a task. */
+const OWN = /^(?:partial-)?check-(?:runner-)?\d+\.json$/;
 
 /** To one decimal. @param {number} seconds */
 const minutesOf = (seconds) => Math.round(seconds / 6) / 10;

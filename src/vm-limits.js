@@ -2,6 +2,7 @@
 // machine, its memory without what is only cached files, and whether something was killed because there was none left. So a busy machine neither
 // ends a run nor makes it look slow: it counts what the run used, not how long it took.
 import { runInVm } from "./vm.js";
+import { GaveWay } from "./vm-pool.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** What a VM has used since its start: `cpu`, `steal`: seconds of all cores, `steal`: waiting for a core of this machine; `kills`: for want of memory.
@@ -51,10 +52,10 @@ export const longest = (minutes) => minutes * CLOCK_FACTOR;
 
 /**
  * Looks at a VM while something runs in it. @template {{code: number, timedOut?: true}} T @param {Ctx} ctx @param {string} name
- * @param {{cores: number, minutes: number, clockMs?: number}} room `minutes`: of all its cores; `clockMs`: another limit on the clock
+ * @param {{cores: number, minutes: number, clockMs?: number, signal?: AbortSignal}} room `minutes`: of all its cores; `clockMs`: another limit on the clock; `signal`: ends the run (GaveWay)
  * @param {(limits: {timeoutMs: number, endWhen: Promise<void>}) => Promise<T>} run its `code` is 125 when `endWhen` ended it @returns {Promise<T & Use>}
  */
-export async function withLimits(ctx, name, { cores, minutes, clockMs = longest(minutes) * 60_000 }, run) {
+export async function withLimits(ctx, name, { cores, minutes, clockMs = longest(minutes) * 60_000, signal }, run) {
   /** @type {Sample[]} */
   const samples = [];
   const look = async () => {
@@ -66,6 +67,8 @@ export async function withLimits(ctx, name, { cores, minutes, clockMs = longest(
   /** @type {() => void} */
   let end = () => {};
   const endWhen = /** @type {Promise<void>} */ (new Promise((resolve) => { end = resolve; }));
+  signal?.addEventListener("abort", end, { once: true });
+  if (signal?.aborted) throw new GaveWay();
   await look();
   const stop = ctx.every(LOOK_MS, async () => {
     if (looking || limit) return;
@@ -78,6 +81,7 @@ export async function withLimits(ctx, name, { cores, minutes, clockMs = longest(
   /** @type {T} */
   let ended;
   try { ended = await run({ timeoutMs: clockMs, endWhen }); } finally { stop(); }
+  if (signal?.aborted) throw new GaveWay();
   await look();
   const why = ended.timedOut ? "clock" : ended.code === 125 ? limit : null;
   return { ...ended, ...(why ? { code: 124, timedOut: true, limit: why } : {}), ...useOf(samples) };

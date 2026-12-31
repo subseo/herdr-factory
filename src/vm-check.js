@@ -6,6 +6,7 @@ import { asWhole, inComponent, stepKey } from "./affected.js";
 import { ownStart } from "./based-on.js";
 import { checkOutputs, lastFullCheck, reserveLog, writePartial, writeResult } from "./check-partial.js";
 import { reusableSteps } from "./check-reuse.js";
+import { waitForRunner } from "./runner-state.js";
 import { copyScreenshots, foundShots, reviewerShots } from "./check-shots.js";
 import { chooseSteps, settleSteps } from "./check-steps.js";
 import { firstLine, stepLines, stillLater } from "./check-text.js";
@@ -21,20 +22,27 @@ import { uiRuns } from "./ui-run.js";
 import { vmReady } from "./vm.js";
 import { readCode } from "./vm-code.js";
 import { sweepLayers, systemKey } from "./vm-layers.js";
-import { vmBudget } from "./vm-pool.js";
+import { RUNNER_RANK, vmBudget } from "./vm-pool.js";
 import { runInVms } from "./vm-steps.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./commands/check.js").StepResult} StepResult */
 /** @typedef {import("./check-steps.js").Check} Check */
 
+/** @typedef {import("./runner-state.js").OnFiles} OnFiles */
+/** `wants`: which of the steps nobody has run yet; `signal`: ends the check (GaveWay); `begins`, `ended`: told what runs, and of each that is done.
+ *  @typedef {{wants: (step: OnFiles) => boolean, signal: AbortSignal, begins: (system: string, steps: OnFiles[]) => Promise<void>, ended: (step: OnFiles) => Promise<void>}} Background */
+
+/** @param {Pick<import("./affected.js").Step, "component"|"kind"|"command">} step @param {Record<string, string>} keys of the components' files @returns {OnFiles} */
+const onFiles = (step, keys) => ({ key: stepKey(step), files: step.component === null ? "" : keys[step.component] ?? "" });
+
 /**
  * @param {Ctx} ctx
- * @param {Omit<Check, "config"> & {vm: import("./config.js").VmSettings, main: import("./config.js").ProjectConfig|null, board: import("./board.js").Board, prefix: string, since: number, all: boolean}} opts
- *   `main`: REPO's config; `since`: when the check began, its place in line
- * @returns {Promise<{code: number, data: object, text: string}>}
+ * @param {Omit<Check, "config"> & {vm: import("./config.js").VmSettings, main: import("./config.js").ProjectConfig|null, board: import("./board.js").Board, prefix: string, since: number, all: boolean, runner?: Background}} opts
+ *   `main`: REPO's config; `since`: when the check began, its place in line; `runner`: it is a check of the runner
+ * @returns {Promise<{code: number, data: object, text: string}|null>} null: the runner has nothing to run here
  */
-export async function checkInVms(ctx, { vm, main: readable, board, prefix, since, all, ...about }) {
+export async function checkInVms(ctx, { vm, main: readable, board, prefix, since, all, runner, ...about }) {
   const { repo, dir, jobDir, job, taskId, full, command } = about, id = job.id;
   await vmReady(ctx);
   await sweepLayers(ctx, repo);
@@ -50,15 +58,21 @@ export async function checkInVms(ctx, { vm, main: readable, board, prefix, since
     const keys = keysOf(config, await code.files());
     const settled = await settleSteps(ctx, check, { chosen: chosen.chosen, fewer: chosen.fewer, all, repoConfig: readable, defaults: repoConfig, vm: await vmBudget(ctx, repoConfig),
       reusableOf: (steps) => reusableSteps(jobDir, { steps, full, dir, treeId: code.tree, keys: full ? {} : keys, task: taskId, system }) });
-    return { config, ...chosen, ...settled, keys, clean, tree: await fingerprint(ctx, dir), dirty: clean ? [] : (await dirtyFiles(ctx, dir)).filter((f) => !outputs.has(f)) };
+    const steps = runner ? settled.steps.filter((st) => (st.kind === "test" || st.kind === "e2e") && !settled.reusable(st) && runner.wants(onFiles(st, keys))) : settled.steps;
+    return { config, ...chosen, ...settled, steps, keys, clean, tree: await fingerprint(ctx, dir), dirty: clean ? [] : (await dirtyFiles(ctx, dir)).filter((f) => !outputs.has(f)) };
   });
   try {
-    const { config, components, picked, choices, players, whyWhole, steps, later, reusable, keys, clean, tree, dirty } = read, { head } = code;
+    const { config, components, picked, choices, players, whyWhole, steps, later, keys, clean, tree, dirty } = read, { head } = code;
+    if (runner && (!steps.length || !clean)) return null;
+    let { reusable } = read;
+    // What the runner is at would run twice. A --full check takes nothing of its results.
+    if (!runner && !full && await waitForRunner(ctx, repo, { job: id, system, steps: steps.filter((st) => !reusable(st)).map((st) => onFiles(st, keys)) }))
+      reusable = await reusableSteps(jobDir, { steps, full, dir, treeId: code.tree, keys, task: taskId, system });
     await mkdir(jobDir, { recursive: true });
     const { n, log, run } = await reserveLog(jobDir, prefix), ofCode = { treeId: code.tree, componentKeys: keys };
     await appendFile(log, `# ${command} at ${head}\n`);
     const ui = uiRuns({ repo, jobDir, check: `${prefix}${n}`, head, players, choices, ofJob: !taskId });
-    const seconds = secondRuns(ctx, join(jobDir, `rerun-${prefix}${n}`)), pictures = reviewerShots(ctx, jobDir, taskId, seconds);
+    const seconds = secondRuns(ctx, join(jobDir, `rerun-${prefix}${n}`)), pictures = reviewerShots(ctx, jobDir, runner ? "runner" : taskId, seconds);
     const keepOrTell = async (/** @type {Promise<void>|undefined} */ work) => {
       await work?.catch((e) => ctx.err(`what the UI tests used could not be kept (${/** @type {Error} */ (e).message.split("\n")[0]})`));
     };
@@ -103,11 +117,12 @@ export async function checkInVms(ctx, { vm, main: readable, board, prefix, since
     };
     /** @type {object[]} */
     const finished = [];
-    const owner = { job: id, task: taskId ?? null, project: await realpath(repo).catch(() => repo), rank: slotRank(board, job, ctx.now()), since };
+    const owner = { job: id, task: taskId ?? null, project: await realpath(repo).catch(() => repo), rank: runner ? RUNNER_RANK : slotRank(board, job, ctx.now()), since };
     /** @type {Awaited<ReturnType<typeof runInVms>>} */
     let ran = { results: new Map(), notRun: [], waitedMs: 0 };
     try {
-      if (toRun.length) ran = await runInVms(ctx, { repo, config, main: repoConfig, vm, code, full, steps: toRun, owner, log, run, extras, done: async (result, files) => {
+      await runner?.begins(system, toRun.map((st) => onFiles(st, keys)));
+      if (toRun.length) ran = await runInVms(ctx, { repo, config, main: repoConfig, vm, code, full, steps: toRun, owner, log, run, extras, signal: runner?.signal, done: async (result, files) => {
         await keepOrTell(parts.get(stepKey(result))?.done(result));
         if (files !== null && config.screenshots) {
           left.set(stepKey(result), files);
@@ -115,6 +130,7 @@ export async function checkInVms(ctx, { vm, main: readable, board, prefix, since
         }
         finished.push({ ...result, ...ofCode, shots: pictures.now().shots });
         await writePartial(jobDir, prefix, { n, dir, left: [], steps: finished });
+        await runner?.ended(onFiles(result, keys));
       } });
     } finally {
       await seconds.remove();

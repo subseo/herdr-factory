@@ -84,7 +84,8 @@ register("check", {
     const prefix = taskId ? `check-${taskId}-` : "check-";
     const command = `factory check ${id}${taskId ? ` --task ${taskId}` : ""}${full ? " --full" : ""}${values.all ? " --all" : ""}`;
     const main = await readRepoConfig(ctx, repo, "this check"), vm = jobVm(main, await loadJobConfig(repo, dir));
-    if (vm) return checkInVms(ctx, { repo, dir, jobDir: jp.dir, job, taskId, small, full, vm, main, board, prefix, since, all: !!values.all, command });
+    // Only the runner gets null.
+    if (vm) return /** @type {import("../cli.js").CommandResult} */ (await checkInVms(ctx, { repo, dir, jobDir: jp.dir, job, taskId, small, full, vm, main, board, prefix, since, all: !!values.all, command }));
     const temp = await useTemp(ctx, repo, job, taskId && !small ? taskPart(taskId) : JOB_PART);
     await warmBuild(ctx, repo, jp.worktree, dir);
     // The code the check is about, read before anything else of it: every step must run on this commit (see lookAgain below).

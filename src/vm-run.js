@@ -68,13 +68,13 @@ export const minutesOf = (main, steps) => steps.reduce((n, st) => n + longest(pl
 /**
  * Runs setup, gate and build steps one after the other in one VM. A step that writes tracked files is red: the worktree does not have what it wrote,
  * so the VM gets the worktree's code back.
- * @param {Ctx} ctx @param {{name: string, cores: number, vm: VmSettings, main: ProjectConfig, code: CodeState, log: string, keys: Record<string, string>, setups: Record<string, string>}} at
+ * @param {Ctx} ctx @param {{name: string, cores: number, vm: VmSettings, main: ProjectConfig, code: CodeState, log: string, keys: Record<string, string>, setups: Record<string, string>, signal?: AbortSignal}} at
  *   `keys`: setupKeys of the code; `setups`: those of the layer the VM came from
  * @param {Step[]} steps @param {(step: Step, ended: Before, last: string) => Promise<void>} done
  * @returns {Promise<{whole: boolean, broken: Map<string, string>, setups: Record<string, string>}>} `whole`: the disk can be a layer for later runs;
  *   `broken`: why the tests of a component cannot run
  */
-export async function runBefore(ctx, { name, cores, vm, main, code, log, keys, setups }, steps, done) {
+export async function runBefore(ctx, { name, cores, vm, main, code, log, keys, setups, signal }, steps, done) {
   const has = { ...setups };
   /** @type {Map<string, string>} */
   const broken = new Map();
@@ -82,7 +82,7 @@ export async function runBefore(ctx, { name, cores, vm, main, code, log, keys, s
   for (const step of steps) {
     const component = String(step.component);
     if (step.kind === "build" && broken.has(component)) continue;
-    const { last, ...ended } = await vmRun(ctx, name, step.command, { log, label: `${step.component ?? "repo"} ${step.kind}`, vm, limit: { cores, minutes: placeOf(main, step).minutes } });
+    const { last, ...ended } = await vmRun(ctx, name, step.command, { log, label: `${step.component ?? "repo"} ${step.kind}`, vm, limit: { cores, minutes: placeOf(main, step).minutes, signal } });
     const changed = await changedInVm(ctx, name);
     if (changed.length) {
       await appendFile(log, `# it changed ${someOf(changed, 20)}: taken back in the VM\n`);

@@ -29,6 +29,8 @@ export const SIZES = { small: { cores: 2, memoryGb: 4 }, medium: { cores: 4, mem
 const QUICK = SIZES.small;
 /** A smaller share is too small to keep something back: there `factory test` is only first in line. */
 const KEEPS_FROM = { cores: 8, memoryGb: 16 };
+/** The rank of the runner (src/runner.js): last in line, and it gives back what it has when others wait. */
+export const RUNNER_RANK = 4;
 const POLL_MS = 2000;
 /** A waiter nobody can judge (in a sandbox) that has not looked for so long is gone. */
 const UNSEEN_MS = 2 * 60_000;
@@ -59,6 +61,11 @@ export function sizeOf(config, { component, kind }) {
   if (kind === "build") return config.vm?.buildSize ?? "large";
   const own = component !== null && Object.hasOwn(config.components, component) ? config.components[component].size : {};
   return (kind === "test" || kind === "e2e" ? own[kind] : undefined) ?? "medium";
+}
+
+/** The runner has ended what it was at, because a check waits for the room. */
+export class GaveWay extends Error {
+  constructor() { super("it gave its room to a check that waits"); }
 }
 
 /** The budget of a task's check in VMs: its share of the cores checks can have. @param {Ctx} ctx @param {import("./config.js").ProjectConfig} config REPO's @returns {Promise<import("./task-budget.js").VmBudget>} */
@@ -108,12 +115,12 @@ function inOrder({ holders, waiters }) {
 /**
  * Waits until there is room for a VM and takes it. The memory must also be free on the machine now, unless no VM runs: agents and the human's
  * programs may keep it for good.
- * @param {Ctx} ctx @param {{size: Size, owner: Owner, minutes?: number, quick?: boolean, orSmall?: boolean, onWait?: (holders: Holder[]) => void}} wish
+ * @param {Ctx} ctx @param {{size: Size, owner: Owner, minutes?: number, quick?: boolean, orSmall?: boolean, signal?: AbortSignal, onWait?: (holders: Holder[]) => void}} wish
  *   `minutes`: the longest life of the VM; `quick`: a single test, first in line and with a place of its own; `orSmall`: a small VM now is better
- *   than a larger one later; `onWait`: told once, when it has to wait
+ *   than a larger one later; `signal`: its end ends the wait (GaveWay); `onWait`: told once, when it has to wait
  * @returns {Promise<Given>}
  */
-export async function takeRoom(ctx, { size, owner, minutes = 24 * 60, quick = false, orSmall = false, onWait }) {
+export async function takeRoom(ctx, { size, owner, minutes = 24 * 60, quick = false, orSmall = false, signal, onWait }) {
   const share = await machineShare(ctx), token = randomBytes(8).toString("hex"), queued = Date.now();
   const sizes = orSmall && size !== "small" ? [size, /** @type {const} */ ("small")] : [size];
   const { project, job, task, rank, since, work = null } = owner;
@@ -122,6 +129,7 @@ export async function takeRoom(ctx, { size, owner, minutes = 24 * 60, quick = fa
   let told = false;
   try {
     for (;;) {
+      if (signal?.aborted) throw new GaveWay();
       const free = await ctx.freeGb();
       const got = await inPool(ctx, (pool) => {
         const at = pool.waiters.find((w) => w.token === token);

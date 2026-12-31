@@ -21,6 +21,7 @@ import { assertStatusReadable, clearPendingReport, readLeadTasks, setLeadTask, w
 import { codexRole, jobPreset, usesCodex } from "../presets.js";
 import { assertNotPaused } from "../restart.js";
 import { RED_TESTS } from "../red-tests.js";
+import { runnerAfterTask } from "../runner.js";
 import { redAfterMerge, seenBy } from "../ui-run.js";
 import { cleanedLine, cleanTask, keptLines } from "../old-data.js";
 import { ACCEPTANCE, blobsAt, changedTestFiles, isTestTask, notStarted, readAcceptance, readAcs, textsAt, uncovered } from "../test-tasks.js";
@@ -319,7 +320,7 @@ register("task merge", {
     // Last: the task is merged, whatever happens to its old files.
     const { cleaned, kept, failed } = await cleanTask(ctx, repo, job, task.id, { worktree: tp.worktree, seed: config.seed })
       .then((r) => ({ ...r, failed: null }), (e) => ({ cleaned: [], kept: [], failed: `${task.id} not cleaned: ${e instanceof Error ? e.message : String(e)}` }));
-    const warning = [undelivered, failed].filter(Boolean).join("; ");
+    const warning = [undelivered, failed, await runnerAfterTask(ctx, repo, jp.dir)].filter(Boolean).join("; ");
     return { data: { merged: true, sha, files: changed, accepted, ...(cleaned.length ? { cleaned } : {}), ...(kept.length ? { kept } : {}), ...(uiTests.length ? { uiTests } : {}), ...(warning ? { warning } : {}) },
       text: [`merged ${task.id} into ${job.branch} (${sha.slice(0, 7)})`, ...acceptedLines(accepted), ...uiTests, ...cleanedLine(cleaned), ...keptLines(kept),
         ...(warning ? [`warning: ${warning}`] : [])].join("\n") };

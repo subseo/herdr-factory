@@ -13,7 +13,7 @@ import { withLock } from "./lock.js";
 export const RED_TESTS = "red-tests.json";
 
 /** A task, or a check of the job: agents read it in other tasks' checks. */
-const SINCE = /^(?:t\d+(?:-[a-z0-9]+)*|check-\d+)$/;
+const SINCE = /^(?:t\d+(?:-[a-z0-9]+)*|check-(?:runner-)?\d+)$/;
 /** @param {unknown} v @returns {v is RedTest} */
 const isRed = (v) => isObject(v) && typeof v.id === "string" && isName(v) && typeof v.since === "string" && SINCE.test(v.since) && v.since.length <= 20;
 

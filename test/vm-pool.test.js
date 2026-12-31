@@ -84,13 +84,15 @@ test("AC6 pool: nobody overtakes the first in line, however small", async () => 
 });
 
 test("AC6 pool: merging first, then the project that holds less, then the older check, the runner last", async () => {
-  const { take } = setup();
+  const { take, ctx } = setup();
   const full = [await take("a", "large", { project: "/a" }), await take("a", "medium", { project: "/a" }), await take("b", "small", { project: "/b" })];
   /** @type {string[]} */
   const order = [];
   const wait = (/** @type {string} */ name, /** @type {object} */ more) => take(name, "large", more).then(async (r) => { order.push(name); await r.release(); });
   const all = [wait("runner", { project: "/c", rank: 4, since: 0 }), wait("a-old", { project: "/a", since: 1 }), wait("b-new", { project: "/b", since: 9 }), wait("b-old", { project: "/b", since: 5 }),
     wait("merging", { project: "/a", rank: 1, since: 99 })];
+  // All of them have to be in line before the first one can go.
+  while ((await poolState(ctx)).waiting.length < all.length) await new Promise((r) => { setTimeout(r, 5); });
   assert.equal(await state(Promise.race(all)), false);
   await full[0].release();
   await Promise.all(all);

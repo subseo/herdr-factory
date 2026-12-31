@@ -25,9 +25,9 @@ import { sizeOf, takeRoom } from "./vm-pool.js";
 /** A test step that did not run, and why. @typedef {{component: string|null, kind: string, command: string, why: string}} NotRun */
 /**
  * `config`: the checked code's; `main`: REPO's, which says how long and in which size; `steps`: those to run, each setup and test step once; `run`: the
- * log's path without `.log`; `extras`: of a test step, asked once; its `files` names the folder with what the last run left; `done`: told of each result, one after the other; `files`: the folder with what the step left, null: none.
+ * log's path without `.log`; `extras`: of a test step, asked once; its `files` names the folder with what the last run left; `signal`: ends all of it (GaveWay); `done`: told of each result, one after the other; `files`: the folder with what the step left, null: none.
  * @typedef {{repo: string, config: ProjectConfig, main: ProjectConfig, vm: import("./config.js").VmSettings, code: import("./vm-code.js").CodeState, full: boolean, steps: Step[],
- *   owner: import("./vm-pool.js").Owner, log: string, run: string, extras: (step: Step, files: () => string) => Extras, done: (result: StepResult, files: string|null) => Promise<void>}} Plan
+ *   owner: import("./vm-pool.js").Owner, log: string, run: string, extras: (step: Step, files: () => string) => Extras, done: (result: StepResult, files: string|null) => Promise<void>, signal?: AbortSignal}} Plan
  */
 
 const isTest = (/** @type {{kind: string}} */ st) => st.kind === "test" || st.kind === "e2e";
@@ -72,11 +72,11 @@ function inTurn() {
  * @returns {Promise<{results: Map<string, StepResult>, notRun: NotRun[], waitedMs: number}>} `results`: by stepKey, with those of the builds
  */
 export async function runInVms(ctx, plan) {
-  const { repo, config, main, vm, code, full, steps, owner, log, run } = plan;
+  const { repo, config, main, vm, code, full, steps, owner, log, run, signal } = plan;
   const wait = waiting(), oneByOne = inTurn(), id = layersOf(ctx, repo).id;
   /** @param {Pick<Step, "component"|"kind"|"command">} step @param {number} minutes */
   const who = (step, minutes) => ({ ...owner, work: { run, step: { component: step.component, kind: step.kind, command: step.command }, minutes } });
-  const held = await useLayer(ctx, { repo, config, vm, job: owner.job, task: owner.task, full, log, rank: owner.rank, since: owner.since });
+  const held = await useLayer(ctx, { repo, config, vm, job: owner.job, task: owner.task, full, log, rank: owner.rank, since: owner.since, signal });
   const about = { place: /** @type {const} */ ("vm"), layer: held.layer.kind, base: held.layer.base, system: held.layer.system, queue: null };
   /** @type {Map<string, StepResult>} */
   const results = new Map();
@@ -95,11 +95,11 @@ export async function runInVms(ctx, plan) {
     const all = [...setups, ...gates, ...buildSteps(config, steps.filter(isTest).map((st) => st.component))];
     if (!all.length) return held;
     const minutes = minutesOf(main, all);
-    const room = await wait.take(ctx, { size: sizeOf(main, { component: null, kind: "build" }), owner: who(all[0], minutes), minutes: minutes + SPARE_MINUTES });
+    const room = await wait.take(ctx, { size: sizeOf(main, { component: null, kind: "build" }), owner: who(all[0], minutes), minutes: minutes + SPARE_MINUTES, signal });
     try {
       // Setup always has the internet: it is what loads things.
       return await inVm(ctx, { id, layer: held.layer.name, room, minutes, vm, network: vm.network === "off" ? "public" : vm.network, code, log }, async (name) => {
-        const ran = await runBefore(ctx, { name, cores: room.cores, vm, main, code, log, keys, setups: held.layer.setups }, all, async (step, ended, last) => {
+        const ran = await runBefore(ctx, { name, cores: room.cores, vm, main, code, log, keys, setups: held.layer.setups, signal }, all, async (step, ended, last) => {
           if (step.kind !== "setup" || asked.some((st) => st.component === step.component)) await finish({ ...step, ...about, ...ended, ...roomOf(room) });
           else if (ended.code !== 0) ctx.err(`the setup of ${oneLine(String(step.component))} is red in the VM (${last}): log ${log}`);
         });
@@ -114,13 +114,13 @@ export async function runInVms(ctx, plan) {
   const runTest = async (step, nth, layer, part) => {
     let runs = 0, files = "";
     const { ui, second, whyWhole, glob } = plan.extras(step, () => files), { minutes } = placeOf(main, step);
-    const room = await wait.take(ctx, { size: sizeOf(main, step), owner: who(step, minutes), minutes: 2 * (longest(minutes) + SPARE_MINUTES) });
+    const room = await wait.take(ctx, { size: sizeOf(main, step), owner: who(step, minutes), minutes: 2 * (longest(minutes) + SPARE_MINUTES), signal });
     /** The folders of this machine the step's variables name, and their places in the VM. */
     const folders = [ui?.folder, second?.folder].flatMap((f) => f === undefined ? [] : [f]).map((here, i) => ({ here, name: `f${i}`, there: `${GUEST.out}/f${i}` }));
     const thereOf = (/** @type {string} */ value) => folders.reduce((v, f) => v === f.here || v.startsWith(`${f.here}/`) ? f.there + v.slice(f.here.length) : v, value);
     /** One run, in a VM of its own. @param {string} command @param {Record<string, string>} env */
     const runOnce = (command, env) => inVm(ctx, { id, layer, room, minutes: longest(minutes), vm, code, log: part, files: folders.map((f) => ({ from: f.here, to: f.there })) }, async (name) => {
-      const { last: _, ...ended } = await vmRun(ctx, name, command, { log: part, label: null, vm, limit: { cores: room.cores, minutes },
+      const { last: _, ...ended } = await vmRun(ctx, name, command, { log: part, label: null, vm, limit: { cores: room.cores, minutes, signal },
         env: Object.fromEntries(Object.entries(env).map(([key, value]) => [key, thereOf(value)])) });
       runs += 1;
       files = join(code.folder, `out-${nth}-${runs}`);

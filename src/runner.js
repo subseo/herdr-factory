@@ -1,0 +1,185 @@
+// The runner: what the checks of a job's tasks left out runs in the background for the job branch as it is now, while the lead goes on. It is a program,
+// not a model, one per repo, in a terminal of its own; it starts with `factory task merge` and ends when nothing is left. It is a check like any other
+// (src/vm-check.js), only last in line, and it gives its room back as soon as another check waits for one.
+import { realpath } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { stepKey } from "./affected.js";
+import { mergeOpen } from "./based-on.js";
+import { readBoard } from "./board.js";
+import { numbers, readResult } from "./check-partial.js";
+import { jobVm, loadConfig, loadJobConfig } from "./config.js";
+import { exists, oneLine, someOf } from "./files.js";
+import { hcRun } from "./herdr.js";
+import { ownId } from "./process-id.js";
+import { projectCode } from "./project-code.js";
+import { jobPaths, mainSha, worktreeBase } from "./repo.js";
+import { AT_REST, pausedJobs, tellLead } from "./restart.js";
+import { LOOK_MS, RUNNER, inState, lives, runnerFound, stateFile } from "./runner-state.js";
+import { stepName } from "./time-spent.js";
+import { namedSteps } from "./step-times.js";
+import { mergedTasks } from "./ui-run.js";
+import { checkInVms } from "./vm-check.js";
+import { allLayers, systemKey, useBase } from "./vm-layers.js";
+import { GaveWay, RUNNER_RANK, poolState } from "./vm-pool.js";
+
+/** @typedef {import("./ctx.js").Ctx} Ctx */
+/** @typedef {import("./board.js").Job} Job */
+/** @typedef {import("./runner-state.js").OnFiles} OnFiles */
+/** A base is made anew for a newer main only after this time: it takes minutes of many cores. */
+const BASE_AGE_MS = 4 * 60 * 60_000;
+
+/** What the newest checks of a job's merged tasks left out, by stepKey. Any agent can write those files: they only name steps, what runs is what the
+ *  config says. @param {string} jobDir @returns {Promise<Set<string>>} */
+async function leftOut(jobDir) {
+  /** @type {Set<string>} */
+  const left = new Set();
+  for (const task of await mergedTasks(jobDir)) {
+    const n = (await numbers(jobDir, `check-${task}-`)).at(-1), result = n === undefined ? null : await readResult(join(jobDir, `check-${task}-${n}.json`));
+    for (const step of namedSteps(result?.later)) left.add(stepKey(step));
+  }
+  return left;
+}
+
+/** Starts the runner in the background unless it runs; one that runs looks once more before it ends. Never throws: the job's own check runs
+ *  everything too. @param {Ctx} ctx @param {string} repo @returns {Promise<string|null>} a warning */
+export async function startRunner(ctx, repo) {
+  try {
+    const runs = await inState(ctx, repo, (state) => {
+      state.asked += 1;
+      return lives(state);
+    });
+    if (!runs) await hcRun(ctx, { name: `runner-${await projectCode(ctx, repo)}`, cwd: repo, noParent: true, rm: true, argv: ["factory", "runner"] });
+    return null;
+  } catch (e) {
+    // hc names are unique: another start may have won the race for it.
+    if (await inState(ctx, repo, lives).catch(() => false)) return null;
+    return `the runner did not start (${oneLine(e instanceof Error ? e.message : String(e))}): the job's own check runs what the tasks left out`;
+  }
+}
+
+/** After a task's merge: is there something for the runner? @param {Ctx} ctx @param {string} repo @param {string} jobDir @returns {Promise<string|null>} a warning */
+export async function runnerAfterTask(ctx, repo, jobDir) {
+  const config = await loadConfig(repo).catch(() => null);
+  return config?.vm && (await leftOut(jobDir)).size ? startRunner(ctx, repo) : null;
+}
+
+/** The base to make anew: main has moved, and the last one is not too young. @param {Ctx} ctx @param {string} repo @param {import("./config.js").ProjectConfig|null} config REPO's */
+async function isBaseDue(ctx, repo, config) {
+  if (!config?.vm) return false;
+  const system = systemKey(config.vm), base = (await allLayers(ctx, repo)).findLast((l) => l.kind === "base" && l.ready && !l.old && l.system === system);
+  // Without one nobody has run a check in VMs yet: the first of them makes it.
+  return base !== undefined && base.main !== await mainSha(ctx, repo, config.mainBranch) && Date.now() - (base.made ?? 0) > BASE_AGE_MS;
+}
+
+/** After a job's merge: main has moved. @param {Ctx} ctx @param {string} repo @returns {Promise<string|null>} a warning */
+export const runnerAfterJob = async (ctx, repo) => await isBaseDue(ctx, repo, await loadConfig(repo).catch(() => null)) ? startRunner(ctx, repo) : null;
+
+/** @typedef {{job: string, name: string, ok: boolean, red: string[]}} Ran */
+
+/** Tells the lead what is red now and was not before. @param {Ctx} ctx @param {string} repo @param {string} id @param {any} data the check's @param {Map<string, {red: boolean}>} before */
+async function tellRed(ctx, repo, id, data, before) {
+  const red = [...data.steps.filter((/** @type {any} */ st) => st.code !== 0 && (st.kind === "test" || st.kind === "e2e")), ...data.notRun ?? []].filter((st) => !before.get(stepKey(st))?.red);
+  if (!red.length) return;
+  const of = (/** @type {any} */ st) => `${stepName(st)}${st.why ? ` (did not run: ${oneLine(st.why)})` : ""}${Array.isArray(st.tasks) ? `, changed by ${someOf(st.tasks, 5)}` : ""}`;
+  const warning = await tellLead(ctx, repo, id, `Runner: red on the job branch at ${String(data.head).slice(0, 7)}: ${red.map(of).join("; ")}. The task checks had left ${red.length === 1 ? "it" : "them"} out. `
+    + `Log: ${data.log}. Give it to the developer of that task or a fix task before factory gate; go on with the other tasks meanwhile.`);
+  if (warning) ctx.err(warning);
+}
+
+/**
+ * Runs what there is to do until nothing is left. @param {Ctx} ctx @param {string} repo
+ * @returns {Promise<{already: true}|{ran: Ran[]}>} `already`: another one runs
+ */
+export async function runRunner(ctx, repo) {
+  const claimed = await inState(ctx, repo, (state) => {
+    if (lives(state)) return false;
+    Object.assign(state, { id: ownId(), seen: Date.now(), job: null, system: null, running: [], wanted: false });
+    return true;
+  });
+  if (!claimed) return { already: true };
+  const project = await realpath(repo).catch(() => repo);
+  /** @type {Ran[]} */
+  const ran = [];
+  /** What has run in this life, whatever the files say: nothing runs for ever. @type {Set<string>} */
+  const done = new Set();
+  /** @type {Set<string>} */
+  const failed = new Set();
+  let way = new AbortController();
+  const stop = ctx.every(LOOK_MS, async () => {
+    const { running, waiting } = await poolState(ctx).catch(() => ({ running: [], waiting: [] }));
+    const isNeeded = running.some((h) => h.rank === RUNNER_RANK && h.project === project) && waiting.some((w) => w.rank !== RUNNER_RANK);
+    const wanted = await inState(ctx, repo, (state) => {
+      state.seen = Date.now();
+      return state.wanted;
+    }).catch(() => true);
+    if (isNeeded && !wanted) way.abort();
+  });
+
+  /** @param {Job} job @returns {Promise<boolean>} was there something to run */
+  const runJob = async (job) => {
+    const jp = jobPaths(repo, await worktreeBase(ctx, repo), job.id), left = await leftOut(jp.dir);
+    if (!left.size || !await exists(jp.worktree) || await mergeOpen(ctx, jp.worktree)) return false;
+    const main = await loadConfig(repo), vm = jobVm(main, await loadJobConfig(repo, jp.worktree));
+    if (!vm) return false;
+    const before = await runnerFound(jp.dir), key = (/** @type {OnFiles} */ s) => JSON.stringify([job.id, s.key, s.files]);
+    const signal = way.signal, result = await checkInVms(ctx, { repo, dir: jp.worktree, jobDir: jp.dir, job, small: false, full: false, vm, main, board: await readBoard(repo), prefix: RUNNER, since: Date.now(), all: true,
+      command: "factory runner", runner: { signal,
+        wants: (s) => left.has(s.key) && !done.has(key(s)) && !(before.get(s.key)?.red && before.get(s.key)?.files === s.files),
+        begins: (system, running) => inState(ctx, repo, (state) => { Object.assign(state, { job: job.id, system, running, wanted: false }); }),
+        ended: (s) => {
+          done.add(key(s));
+          return inState(ctx, repo, (state) => { state.running = state.running.filter((r) => r.key !== s.key); });
+        } } });
+    if (!result) return false;
+    const data = /** @type {any} */ (result.data), red = data.steps.filter((/** @type {any} */ st) => st.code !== 0).map(stepName);
+    ctx.err(result.text);
+    ran.push({ job: job.id, name: `${RUNNER}${data.n}`, ok: data.ok, red });
+    await tellRed(ctx, repo, job.id, data, before);
+    return true;
+  };
+
+  /** One thing to do. @returns {Promise<boolean>} was there one */
+  const next = async () => {
+    const board = await readBoard(repo), paused = await pausedJobs(ctx, repo, board);
+    for (const job of board.jobs) {
+      if (AT_REST.has(job.stage) || paused.has(job.id) || failed.has(job.id)) continue;
+      try { if (await runJob(job)) return true; }
+      catch (e) {
+        if (e instanceof GaveWay) throw e;
+        failed.add(job.id);
+        ctx.err(`${job.id}: ${e instanceof Error ? e.message : e}`);
+      }
+    }
+    const config = await loadConfig(repo);
+    if (failed.has("base") || !config.vm || !await isBaseDue(ctx, repo, config)) return false;
+    try { await (await useBase(ctx, { repo, config, vm: config.vm, job: "runner", task: null, log: join(dirname(stateFile(ctx, repo)), "base.log"), rank: RUNNER_RANK, signal: way.signal }, { fresh: true })).release(); }
+    catch (e) {
+      if (e instanceof GaveWay) throw e;
+      ctx.err(`the base was not made anew: ${e instanceof Error ? e.message : e}`);
+    }
+    failed.add("base");
+    return true;
+  };
+
+  try {
+    for (;;) {
+      const asked = await inState(ctx, repo, (state) => state.asked);
+      way = new AbortController();
+      let did = true;
+      try { did = await next(); }
+      catch (e) {
+        if (!(e instanceof GaveWay)) throw e;
+        ctx.err("another check needs the room: starting again when there is some");
+      } finally { await inState(ctx, repo, (state) => { state.running = []; }); }
+      // Asked again meanwhile: whoever did that has started no other one.
+      if (!did && await inState(ctx, repo, (state) => {
+        if (state.asked !== asked) return false;
+        state.id = null;
+        return true;
+      })) return { ran };
+    }
+  } finally {
+    stop();
+    await inState(ctx, repo, (state) => { if (state.id?.pid === process.pid) state.id = null; });
+  }
+}

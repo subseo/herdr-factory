@@ -12,6 +12,7 @@ import { FINISH_MERGE, assertBaseMerged, mergeOpen } from "../based-on.js";
 import { findJob, readBoard, updateBoard } from "../board.js";
 import { checkChanges, unapproved } from "../check-changes.js";
 import { lastFullCheck } from "../check-partial.js";
+import { runnerAfterJob } from "../runner.js";
 import { loadConfig } from "../config.js";
 import { NOT_A_FOLDER, designDir, irregularDesignDir } from "../design.js";
 import { keepChosen } from "../design-chosen.js";
@@ -636,6 +637,8 @@ register("merge", {
     const cleanup = values.keep ? null : await cleanupJob(ctx, repo, id, { all: true }).catch((e) => { warn(e); return null; });
     const swept = await sweepBeside(ctx, repo, cleanup?.kept);
     warnings.push(...swept.warnings);
+    const noRunner = await runnerAfterJob(ctx, repo).catch((e) => { warn(e); return null; });
+    if (noRunner) warnings.push(noRunner);
 
     const { sha, followups, later, lessons } = merged;
     const text = [`merged ${id} into ${config.mainBranch} (${sha.slice(0, 7)}); ${followups} follow-ups wait for triage`
