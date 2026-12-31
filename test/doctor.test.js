@@ -862,3 +862,24 @@ test("doctor hints at folders of one machine in the committed settings.json", as
   writeFileSync(path, JSON.stringify({ ...s, permissions: { ...s.permissions, additionalDirectories: ["../docs", "~/x", "/home/old/app/factory"] } }));
   assert.match((await folders(repo, home)).hints, /folders of one machine \(\/home\/old\/app\/factory\)/);
 });
+
+test("pick doctor names long UI tests that every task check runs as a whole, and the job that changes it", async () => {
+  const PLAY = { "ui/package.json": JSON.stringify({ scripts: { e2e: "playwright test" }, devDependencies: { "@playwright/test": "^1.66.0" } }), "ui/playwright.config.ts": "export default {};\n" };
+  const e2e = "pnpm --dir ui e2e";
+  const hints = async (/** @type {number} */ seconds, /** @type {{runs?: number, ui?: object, map?: object}} */ { runs = 3, ui = {}, map } = {}) => {
+    const c = await timedRepo({ components: { ui: { paths: ["ui/**"], e2e, queue: { e2e: "long" }, ...ui } } }, times(runs, ran("ui", "e2e", /** @type {any} */ (ui).e2e ?? e2e, seconds)));
+    for (const [f, text] of Object.entries({ ...PLAY, ...(map ? { "factory/log/test-map-ui.json": JSON.stringify(map) } : {}) })) {
+      mkdirSync(join(c.cwd, f, ".."), { recursive: true });
+      writeFileSync(join(c.cwd, f), text);
+    }
+    git(c.cwd, "add", "ui");
+    git(c.cwd, "commit", "-q", "-m", "ui");
+    return (await timeHints(c)).filter((h) => h.includes("task check"));
+  };
+  const map = { component: "ui", command: e2e, head: "a", root: "ui/e2e", dirs: ["ui/e2e"], cut: false, files: [], specs: {}, tests: {}, red: [] };
+  assert.deepEqual(await hints(840), ["hint: ui e2e takes 14 min (median of 3 runs) in every task check. With this line in factory/backlog.md built, it runs only the tests a task can concern: "
+    + "- [ ] Every UI test calls testMap of factory/tools/test-map.mjs in a fixture, and their build has source maps"]);
+  for (const none of [await hints(179), await hints(840, { runs: 2 }), await hints(840, { map }), await hints(840, { ui: { pick: { e2e: false } } }), await hints(840, { ui: { e2e: "make e2e" } })])
+    assert.deepEqual(none, []);
+  assert.equal((await hints(840, { map: { ...map, command: "another one" } })).length, 1);
+});

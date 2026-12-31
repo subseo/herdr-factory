@@ -30,6 +30,7 @@ import { matchesAny } from "../glob.js";
 import { LATER, parseLater, sortFollowUps, trackedFiles, writeLater } from "../later.js";
 import { failureText, runSetups, settlePendingSetups } from "../prepare.js";
 import { ACCEPTANCE, nextAcceptance, testFileProblems } from "../test-tasks.js";
+import { keepMaps } from "../test-map.js";
 import { mergeMainInto } from "./job.js";
 
 const HISTORY = ["diagnosis.md", "spec.md", "spec-review.md", "plan.md", "findings.md", "decision.md", "follow-ups.md", "built.md", "lessons.md"];
@@ -602,6 +603,8 @@ register("merge", {
       const mergeCommit = inMain ? await mergeCommitOf(ctx, repo, tip) : null;
       return mergeCommit ? newDecisions(ctx, repo, `${mergeCommit}^1`, mergeCommit) : newDecisions(ctx, repo, mainBefore);
     })().catch((e) => { warn(e); return []; });
+    // Before the clean-up, which may take JOB's files, and before other jobs go on with it.
+    if (!await irregularJobDir(repo, id)) warnings.push(...await keepMaps(repo, jp.dir, tip).catch((e) => { warn(e); return []; }));
     // The jobs that waited for this one go on. Their branch gets main first, so the conflict does
     // not move to their own merge. A job without a worktree has nothing to merge into; a conflict
     // goes to the lead as a note, and a failed merge never keeps the job waiting.

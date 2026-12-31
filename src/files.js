@@ -5,6 +5,9 @@ import { dirname, join, relative, sep } from "node:path";
 import { randomBytes } from "node:crypto";
 import { FactoryError } from "./errors.js";
 
+/** @param {unknown} v @returns {v is string[]} */
+export const isStrings = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
+
 /** A plain JSON object, no array and no null. @param {any} v @returns {v is Record<string, any>} */
 export const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 

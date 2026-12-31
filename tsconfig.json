@@ -10,5 +10,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["bin/**/*.js", "src/**/*.js", "test/**/*.js", "scripts/pre-push.mjs", "scripts/release-notes.mjs", "templates/claude/hooks/**/*.mjs"]
+  "include": ["bin/**/*.js", "src/**/*.js", "test/**/*.js", "scripts/pre-push.mjs", "scripts/release-notes.mjs", "templates/claude/hooks/**/*.mjs", "templates/factory/tools/**/*.mjs"]
 }

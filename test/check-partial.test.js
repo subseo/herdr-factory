@@ -5,6 +5,7 @@ import { chmodSync, mkdtempSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkOutputs, greenSteps, lastFullCheck, partialFile, reserveLog } from "../src/check-partial.js";
+import { reusableSteps } from "../src/check-reuse.js";
 import { codeStamp } from "../src/code-state.js";
 import { fakeCtx } from "./helpers/fake-ctx.js";
 import { commit, git, makeRepo, writeFiles } from "./helpers/git-repo.js";
@@ -125,4 +126,19 @@ test("codeStamp: the user's diff settings do not count, also when their output i
     git(repo, "config", key, program);
     assert.deepEqual(await codeStamp(c, repo), plain, key);
   }
+});
+
+test("pick AC9 a step that ran only some tests counts for the same choice of the same task, for nothing else", async () => {
+  const code = { treeId: "tree", componentKeys: { core: "k" } }, plain = { component: "core", kind: /** @type {const} */ ("e2e"), command: "a" };
+  const cut = { ...plain, picked: { specs: 1, of: 9, why: "1 changed file" }, cut: { task: "t1", key: "x" } };
+  /** Is a green `ran` reused for `now`? @param {object} ran @param {any} now @param {object} [check] */
+  const reused = async (ran, now, check = {}) => (await reusableSteps(jobDir({ "check-t1-1.json": { dir: "/w", ...code, steps: [{ ...ran, code: 0 }] } }),
+    { steps: [now], full: false, dir: "/w", treeId: "tree", keys: { core: "k" }, task: "t1", ...check }))(now);
+  assert.equal((await reused(cut, cut))?.cut, true);
+  assert.equal((await reused(plain, cut))?.cut, false, "a whole run has them all");
+  for (const [now, check] of /** @type {[any, object][]} */ ([[{ ...cut, cut: { task: "t1", key: "y" } }, {}], [{ ...cut, cut: { task: "t2", key: "x" } }, { task: "t2" }], [cut, { task: "t2" }],
+    [plain, {}], [plain, { task: undefined }], [plain, { full: true, keys: {}, task: undefined }], [plain, { treeId: "other", task: undefined }]]))
+    assert.equal(await reused(cut, now, check), undefined, JSON.stringify([now, check]));
+  // Whatever is left of the marks: it is no whole run.
+  for (const mark of [{ picked: cut.picked }, { leftOut: [{ test: "a", since: "t1" }] }, { cut: cut.cut }, { cut: "x" }]) assert.equal(await reused({ ...plain, ...mark }, plain), undefined, JSON.stringify(mark));
 });

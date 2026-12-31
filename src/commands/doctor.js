@@ -21,6 +21,8 @@ import { shWord } from "../send.js";
 import { duration, measuredSteps, MIN_RUNS, missingQueues } from "../step-queue.js";
 import { tempHint } from "../temp-folder.js";
 import { readSettingsAndHints } from "../user-settings.js";
+import { playwrightRun } from "../last-failed.js";
+import { loadRecording, mapFile } from "../test-map.js";
 
 /** @typedef {{name: string, ok: boolean, hint: string}} Check */
 /** @typedef {import("../ctx.js").Ctx} Ctx */
@@ -40,15 +42,30 @@ function bigGuideHint(text) {
 const manifestHint = (/** @type {string[]} */ globs) => `hint: hotspots in factory/project.json lists ${globs.join(", ")}: `
   + "jobs wait for each other because of them, and git merges them almost always. Remove them unless your jobs often collide there";
 
+/**
+ * Hints at UI tests that belong in the long queue and that every task's check runs as a whole, because nobody knows yet what each of them uses.
+ * @param {import("../config.js").ProjectConfig} config @param {string} repo @param {import("../step-queue.js").MeasuredStep[]} steps @returns {Promise<string[]>}
+ */
+async function testMapHints(config, repo, steps) {
+  const hints = [];
+  for (const { component, kind, command, median, runs, fits } of steps) {
+    if (kind !== "e2e" || component === null || median === null || fits !== "long" || !config.components[component].pick.e2e) continue;
+    const map = mapFile(repo, component);
+    if (map === null || await loadRecording(map, { component, command }) || (await playwrightRun(repo, command)).why !== undefined) continue;
+    hints.push(`hint: ${oneLine(component)} e2e takes ${duration(median)} (median of ${runs} runs) in every task check. With this line in factory/backlog.md built, it runs only the tests a task can concern: `
+      + "- [ ] Every UI test calls testMap of factory/tools/test-map.mjs in a fixture, and their build has source maps");
+  }
+  return hints;
+}
+
 export const MAX_CHECKS_HINT = "hint: maxChecks in factory/project.json is outdated: factory update moves it to queues.long.slots";
 
 /**
  * Hints at steps of today's config whose measured time does not fit their queue: a test or e2e command in the wrong one, one line for
  * all that have none in the file, and a gate command that is too slow to be a gate (it has no queue worth changing: it belongs in the test).
- * @param {import("../config.js").ProjectConfig} config @param {string} repo @returns {Promise<string[]>}
+ * @param {import("../config.js").ProjectConfig} config @param {string} repo @param {import("../step-queue.js").MeasuredStep[]} steps @returns {Promise<string[]>}
  */
-async function stepTimeHints(config, repo) {
-  const steps = await measuredSteps(repo, config);
+async function stepTimeHints(config, repo, steps) {
   const missing = missingQueues(await readJson(join(repo, "factory/project.json"), {}), steps);
   const hints = !missing.length ? []
     : [`hint: ${missing.length === 1 ? "1 step has no queue yet and its time is" : `${missing.length} steps have no queue yet and their times are`} known: run factory config --queue auto`];
@@ -250,7 +267,10 @@ register("doctor", {
     const temp = tempHint(ctx.home);
     if (temp) hints.push(temp);
     hints.push(...bigGuideHint(await readPlainText(join(repo, "factory/architecture.md"))));
-    if (config) hints.push(...await stepTimeHints(config, repo));
+    if (config) {
+      const steps = await measuredSteps(repo, config);
+      hints.push(...await stepTimeHints(config, repo, steps), ...await testMapHints(config, repo, steps));
+    }
     // A hint: without the hook this repo's sessions only come back as shells after a reboot.
     if (user.resume === true && (!hasResumeHooks(settings) || !(await exists(join(repo, ".claude/hooks/factory-resume.mjs")))))
       hints.push(RESUME_HINT);

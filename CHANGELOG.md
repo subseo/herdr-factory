@@ -7,6 +7,29 @@ not written down (0.9.0 is everything up to 2026-12-15).
 After 0.44.0 every section has the same form, and the notes of the GitHub release are made from it: a
 summary, then what applies of Before you update, New, Changed, Fixed and Security.
 
+## 0.47.0 – 2026-12-31
+
+The check of a task runs only the UI tests its changes can concern, instead of all of them. You need one small change in your Playwright tests for it.
+
+### Before you update
+
+- `factory update` adds the folder `factory/tools/` to your project. Commit it like the other files of the kit.
+- Without the change in your tests everything stays as it is. To use it, call `testMap` of `factory/tools/test-map.mjs` in a fixture that every UI test has, and build the tested app with source
+  maps. The manual shows both under "Which UI tests a task check runs". `factory doctor` names the backlog line when your UI tests take over 3 minutes.
+
+### New
+
+- `factory check <job> --task <task>` runs the UI tests that used one of the changed files, new tests and those the task's plan line names. When it cannot tell, it runs all of them, and it says what it
+  chose: `ui e2e: 23 of 131 specs (2 changed files)`. The job's own check and `--full` always run every test. It works with Playwright and Chromium.
+- UI tests that another task left red are left out of a task's check, so a developer no longer looks for the cause of somebody else's red test. `factory task merge` keeps the list
+  (`red-tests.json` in the job's folder), and the job's own check still runs them.
+- `"pick": { "e2e": false }` in a component of `factory/project.json` turns both off.
+- `factory doctor` names Playwright steps over 3 minutes that every task's check runs as a whole.
+
+### Changed
+
+- The second run of a red Playwright step gets `--trace retain-on-failure`: a test that is red twice now has a trace, also when your config makes none.
+
 ## 0.46.0 – 2026-12-30
 
 Checks are faster on a busy machine: tests keep their temp files in RAM while they run.

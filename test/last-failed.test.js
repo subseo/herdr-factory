@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stepsFor, stepKey } from "../src/affected.js";
 import { validateConfig } from "../src/config.js";
-import { lastFailed, withReruns } from "../src/last-failed.js";
+import { lastFailed, playwrightRun, withReruns } from "../src/last-failed.js";
 import { writeFiles } from "./helpers/git-repo.js";
 
 const DEPS = { devDependencies: { "@playwright/test": "^1.66.0" } };
@@ -166,7 +166,7 @@ async function repeats(rerun, full, dir = folderWith({ "package.json": pkg("play
 }
 
 test("auto-rerun AC1 AC2 AC6 each step of a check gets its own command, the one that fits, or why the whole step runs again", async () => {
-  const fits = "pnpm e2e --last-failed", none = [undefined, undefined];
+  const fits = "pnpm e2e --last-failed --trace retain-on-failure", none = [undefined, undefined];
   for (const [rerun, inJob, full] of /** @type {[unknown, object, object][]} */ ([
     [undefined, { test: none, e2e: [fits, undefined] }, { test: none, e2e: [undefined, FULL] }],
     [{ e2e: "mine" }, { test: none, e2e: ["mine", undefined] }, { test: none, e2e: ["mine", FULL] }],
@@ -198,5 +198,31 @@ test("auto-rerun two components, one off: each e2e step is decided alone", async
   const ui = { paths: ["ui/**"], e2e: "pnpm e2e" };
   const config = validateConfig({ version: 1, components: { ui, web: { ...ui, paths: ["web/**"], rerun: { e2e: null } } } });
   const { steps } = await withReruns(folderWith({ "package.json": pkg("playwright test") }), config, stepsFor(config, ["ui", "web"], { full: false }), false);
-  assert.deepEqual(steps.map((st) => [st.component, st.rerun]), [["ui", "pnpm e2e --last-failed"], ["web", undefined]]);
+  assert.deepEqual(steps.map((st) => [st.component, st.rerun]), [["ui", "pnpm e2e --last-failed --trace retain-on-failure"], ["web", undefined]]);
+});
+
+test("pick options reach Playwright as the package manager hands them on; without a command that is known there is no way", async () => {
+  for (const [e2e, files, want] of /** @type {[string, Record<string, string>, string][]} */ ([
+    ["pnpm --dir ui e2e", { "ui/package.json": pkg("playwright test") }, "pnpm --dir ui e2e --a b"],
+    ["cd ui && npm run e2e", { "ui/package.json": pkg("playwright test") }, "cd ui && npm run e2e -- --a b"],
+    ["npm exec -- playwright test e2e/a", { "package.json": pkg({}) }, "npm exec -- playwright test e2e/a --a b"],
+  ])) {
+    const run = await playwrightRun(folderWith(files), e2e);
+    assert.equal(run.add?.("--a b"), want);
+    assert.deepEqual(run.packages, ["@playwright/test"]);
+  }
+  // A package of the workspace is this repo's own code: a spec that imports it must not count as one that does not.
+  const deps = { "@playwright/test": "^1.66.0", "@my/shared": "workspace:*", kit: "link:../kit", axe: "^4.0.0" };
+  assert.deepEqual((await playwrightRun(folderWith({ "package.json": JSON.stringify({ devDependencies: deps }) }), "pnpm exec playwright test")).packages, ["@playwright/test", "axe"]);
+  assert.deepEqual(await playwrightRun(folderWith({}), "make e2e"), { why: "only pnpm, npm and npx are known here" });
+});
+
+test("pick each Playwright step of a check is known, also in a --full check and with a rerun of its own or none", async () => {
+  const dir = folderWith({ "package.json": pkg("playwright test") }), ui = { paths: ["ui/**"], e2e: "pnpm e2e", test: "pnpm e2e" };
+  const config = validateConfig({ version: 1, components: { ui, web: { ...ui, rerun: { e2e: null } }, own: { ...ui, rerun: { e2e: "mine" } }, app: { ...ui, e2e: "make e2e" } } });
+  for (const full of [false, true]) {
+    const { players } = await withReruns(dir, config, stepsFor(config, ["ui", "web", "own", "app"], { full }), full);
+    assert.deepEqual([...players.keys()], ["ui", "web", "own"].map((component) => stepKey({ component, kind: "e2e", command: "pnpm e2e" })));
+    assert.equal([...players.values()][0].add("--trace on"), "pnpm e2e --trace on");
+  }
 });

@@ -42,7 +42,7 @@ test("the kit has the skill, every agent, README, review-format and .gitignore",
   for (const a of AGENTS) assert.ok(dests.includes(`.claude/agents/${a}.md`), a);
   for (const f of [".claude/skills/factory/SKILL.md", ".claude/skills/factory/names.txt", ".claude/skills/factory/intake.md", ".claude/skills/factory/setup.md",
     ...ON_DEMAND.map((f) => `.claude/skills/factory/${f}`), "factory/README.md",
-    "factory/review-format.md", "factory/.gitignore", "factory/.gitattributes"]) assert.ok(dests.includes(f), f);
+    "factory/review-format.md", "factory/tools/test-map.mjs", "factory/tools/test-map.d.mts", "factory/.gitignore", "factory/.gitattributes"]) assert.ok(dests.includes(f), f);
 });
 
 test("AC42 SKILL.md is at most 16000 characters and names each on-demand file with when to read it", () => {
@@ -356,6 +356,8 @@ test("the manager uses factory go, the spec check and the walking skeleton", () 
 
 test("the developer knows S jobs, bugfixes and the skeleton", () => {
   const d = all[".claude/agents/factory-developer.md"];
+  assert.ok(d.includes("`left out` were red before your task"));
+  assert.ok(all[".claude/agents/factory-lead.md"].replace(/\s+/g, " ").includes("never write such a list yourself. The job's own check runs every one. A task that repairs them has their test files in its line."));
   for (const s of ["job worktree", "bugfix", "skeleton", "factory/project.json"]) assert.ok(d.includes(s), s);
 });
 

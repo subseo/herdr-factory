@@ -8,7 +8,7 @@ import { main } from "../src/cli.js";
 import { withLock } from "../src/lock.js";
 import { commit, git, writeFiles } from "./helpers/git-repo.js";
 import { CONFIG, startedJob, lastJson } from "./helpers/job-setup.js";
-import { installPlaywright, PLAY_FILES, played } from "./helpers/playwright.js";
+import { installPlaywright, ONLY_ARGS, PLAY_FILES, played } from "./helpers/playwright.js";
 
 const GITIGNORE = { "factory/.gitignore": "jobs/\nboard.json\nlog/\n*.lock\n" };
 
@@ -1550,7 +1550,7 @@ test("auto-rerun AC5 merge: a test that is green only alone is green during the 
   rmSync(join(s.jobDir, "check-1.json"));
   installPlaywright(s.jobWt);
   assert.equal(await main(["check", "001-export"], s.ctx()), 0);
-  assert.deepEqual(played(s.jobWt), ["test", "test --last-failed"]);
+  assert.deepEqual(played(s.jobWt), ["test", ONLY_ARGS]);
   const refused = async () => {
     const c = s.ctx();
     assert.equal(await main(["merge", "001-export", "--json"], c), 3);
