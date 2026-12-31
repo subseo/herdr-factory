@@ -20,6 +20,7 @@ import { git, hasCommits, isTracked, repoRoot, untrack, worktreeBase, worktrees 
 import { shWord } from "../send.js";
 import { duration, measuredSteps, MIN_RUNS, missingQueues } from "../step-queue.js";
 import { tempHint } from "../temp-folder.js";
+import { spentHints } from "../time-spent.js";
 import { readSettingsAndHints } from "../user-settings.js";
 import { playwrightRun } from "../last-failed.js";
 import { loadRecording, mapFile } from "../test-map.js";
@@ -269,7 +270,7 @@ register("doctor", {
     hints.push(...bigGuideHint(await readPlainText(join(repo, "factory/architecture.md"))));
     if (config) {
       const steps = await measuredSteps(repo, config);
-      hints.push(...await stepTimeHints(config, repo, steps), ...await testMapHints(config, repo, steps));
+      hints.push(...await stepTimeHints(config, repo, steps), ...await testMapHints(config, repo, steps), ...await spentHints(repo, ctx.now().getTime()));
     }
     // A hint: without the hook this repo's sessions only come back as shells after a reboot.
     if (user.resume === true && (!hasResumeHooks(settings) || !(await exists(join(repo, ".claude/hooks/factory-resume.mjs")))))

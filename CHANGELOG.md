@@ -7,6 +7,20 @@ not written down (0.9.0 is everything up to 2026-12-15).
 After 0.44.0 every section has the same form, and the notes of the GitHub release are made from it: a
 summary, then what applies of Before you update, New, Changed, Fixed and Security.
 
+## 0.48.0 – 2026-12-31
+
+One command shows where the check time of a project went, and names a step that got much slower.
+
+### New
+
+- `factory checks --spent [days]` lists the check steps of the project by minutes, over all its jobs and for the last 7 days unless you give a number: runs, red, reused and picked ones, and the median.
+  Below it stand two findings: the minutes that ran again on files that were green before, and each step that takes at least twice as long as in the days before.
+- `factory doctor` shows the largest of these findings as a hint, from 30 minutes on.
+
+### Changed
+
+- `factory checks` with a word behind it that it does not know, like `factory checks shop`, now says how it is used; before, it ignored the word.
+
 ## 0.47.0 – 2026-12-31
 
 The check of a task runs only the UI tests its changes can concern, instead of all of them. You need one small change in your Playwright tests for it.

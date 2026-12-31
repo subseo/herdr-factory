@@ -11,7 +11,7 @@ import { LAST_RUNS, neededMuch } from "./ram-temp.js";
 /** How many of a step's newest runs count. */
 const NEWEST = 20;
 
-/** The files of this name in the folders, newest first. @param {string[]} dirs @param {RegExp} re @returns {Promise<string[]>} */
+/** The files of this name in the folders, newest first. @param {string[]} dirs @param {RegExp} re @returns {Promise<{path: string, at: number}[]>} `at`: epoch ms */
 async function newestFiles(dirs, re) {
   /** @type {{path: string, at: number}[]} */
   const files = [];
@@ -20,19 +20,20 @@ async function newestFiles(dirs, re) {
     const path = join(dir, name), at = await lstat(path).then((s) => s.mtimeMs, () => null);
     if (at !== null) files.push({ path, at });
   }
-  return files.sort((a, b) => b.at - a.at).map((f) => f.path);
+  return files.sort((a, b) => b.at - a.at);
 }
 
-/** The final results of jobs and tasks (partial-check-*.json is none), newest file first. @param {string} jobs @returns {Promise<string[]>} */
-async function resultFiles(jobs) {
+/** The final results of jobs and tasks, newest file first; `partial`: also those of checks that were stopped or still run.
+ *  @param {string} jobs @param {boolean} partial */
+async function resultFiles(jobs, partial) {
   if (!(await lstat(jobs).then((s) => s.isDirectory(), () => false))) return [];
   // isDirectory is false for a link: a linked JOB is not read.
   const dirs = (await readdir(jobs, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory()).map((e) => join(jobs, e.name));
-  return newestFiles(dirs, /^check-.*\.json$/);
+  return newestFiles(dirs, partial ? /^(?:partial-)?check-.*\.json$/ : /^check-.*\.json$/);
 }
 
 /** @param {number[]} values not empty */
-function median(values) {
+export function median(values) {
   const sorted = [...values].sort((a, b) => a - b), half = sorted.length >> 1;
   return sorted.length % 2 ? sorted[half] : (sorted[half - 1] + sorted[half]) / 2;
 }
@@ -41,35 +42,46 @@ function median(values) {
 const longest = (values) => values.every((v) => typeof v === "number") ? [...values].sort((a, b) => b - a)[0] : undefined;
 
 /** The steps in the results of all jobs, the newest result first. Any agent can write there: what is in a step is checked by who uses it.
- *  @param {string} repo @returns {AsyncGenerator<{component: string|null, kind: string, command: string} & Record<string, unknown>>} */
-async function* newestSteps(repo) {
+ *  @param {string} repo @param {{partial?: boolean}} [opts] as for resultFiles
+ *  @returns {AsyncGenerator<{path: string, at: number, result: Record<string, unknown>, step: {component: string|null, kind: string, command: string} & Record<string, unknown>}>} */
+export async function* resultSteps(repo, { partial = false } = {}) {
   // One file at a time: there are hundreds.
-  for (const path of await resultFiles(join(repo, "factory/jobs"))) {
+  for (const { path, at } of await resultFiles(join(repo, "factory/jobs"), partial)) {
     const result = await readResult(path);
-    for (const entry of Array.isArray(result?.steps) ? result.steps : []) {
+    if (!result) continue;
+    for (const entry of Array.isArray(result.steps) ? result.steps : []) {
       if (!entry || typeof entry !== "object") continue;
       const { component, kind, command, ...rest } = /** @type {Record<string, unknown>} */ (entry);
       if (typeof kind !== "string" || typeof command !== "string" || (component !== null && typeof component !== "string")) continue;
-      yield { ...rest, component, kind, command };
+      yield { path, at, result, step: { ...rest, component, kind, command } };
     }
   }
 }
 
 /**
- * The median seconds of the newest 20 runs of each step. Green runs and runs over the time limit count (a step that
+ * How long a whole run of a step took, null when this one says nothing about that. Green runs and runs over the time limit count (a step that
  * always times out is the slowest one), reused and other red ones do not. Of a step that ran twice, the last run counts; with
  * `rerun` the longer one: the other may be only the tests that failed, and the step's queue has to fit the whole suite. So a run of only some
  * tests does not count at all.
+ * @param {Record<string, unknown>} step @returns {number|null}
+ */
+export function wholeRun(step) {
+  const { code, timedOut, reused, runs, seconds, rerun } = step;
+  if (reused || isCut(step) || (code !== 0 && timedOut !== true)) return null;
+  const time = !Array.isArray(runs) ? seconds : rerun ? longest(runs) : runs.at(-1);
+  return typeof time === "number" && Number.isFinite(time) ? time : null;
+}
+
+/**
+ * The median seconds of the newest 20 whole runs of each step.
  * @param {string} repo @returns {Promise<StepTime[]>}
  */
 export async function stepTimes(repo) {
   /** @type {Map<string, {component: string|null, kind: string, command: string, seconds: number[]}>} */
   const steps = new Map();
-  for await (const step of newestSteps(repo)) {
-    const { component, kind, command, code, timedOut, reused, runs, seconds, rerun } = step;
-    if (reused || isCut(step) || (code !== 0 && timedOut !== true)) continue;
-    const time = !Array.isArray(runs) ? seconds : rerun ? longest(runs) : runs.at(-1);
-    if (typeof time !== "number" || !Number.isFinite(time)) continue;
+  for await (const { step } of resultSteps(repo)) {
+    const { component, kind, command } = step, time = wholeRun(step);
+    if (time === null) continue;
     const key = stepKey(step), times = steps.get(key) ?? { component, kind, command, seconds: [] };
     steps.set(key, times);
     if (times.seconds.length < NEWEST) times.seconds.push(time);
@@ -87,7 +99,7 @@ export async function muchTemp(repo) {
   const seen = new Map();
   /** @type {Set<string>} */
   const much = new Set();
-  for await (const step of newestSteps(repo)) {
+  for await (const { step } of resultSteps(repo)) {
     if (step.reused || (isCut(step) && !neededMuch(step))) continue;
     const key = stepKey(step), n = (seen.get(key) ?? 0) + 1;
     seen.set(key, n);
@@ -99,7 +111,7 @@ export async function muchTemp(repo) {
 /** The same for a command of factory test: its last results in this job. @param {string} jobDir @param {string} command */
 export async function testNeededMuch(jobDir, command) {
   const results = [];
-  for (const path of await newestFiles([jobDir], /^test-.*\.json$/)) {
+  for (const { path } of await newestFiles([jobDir], /^test-.*\.json$/)) {
     const result = await readResult(path);
     if (result?.command === command) results.push(result);
   }

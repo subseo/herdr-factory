@@ -2253,3 +2253,13 @@ Tests, die schon vor dem Task rot waren: Jeder Developer suchte die Ursache neu.
 - **Während eines Jobs werden Aufzeichnungen zusammengelegt, nie ersetzt.** Zu viele Dateien an einem Test heißen nur, dass er einmal zu oft läuft.
 - **Der Recorder gehört zum Kit, der Aufruf dem Projekt.** Die CLI kann keine Fixture in fremde Tests schreiben. `factory doctor` nennt darum die Zeile fürs Backlog, sobald die UI-Tests lange dauern.
 - **Traces nur im zweiten Lauf.** Im ersten bremsen sie jeden Test, gebraucht werden sie nur für einen, der zweimal rot ist.
+
+## Wofür die Check-Zeit draufgeht (0.48.0, 2026-12-31)
+
+Anlass: Die Analysen Ende Dezember brauchten eigene Skripte. Dass Tests seit 0.40.0 auf der Platte viel länger dauerten, fiel erst nach Tagen auf.
+
+- **`factory checks --spent` statt eines neuen Befehls.** Es ist dieselbe Frage, nur im Rückblick. Es liest die Ergebnisdateien, die es schon gibt, und schreibt keine neuen.
+- **`--full`-Checks stehen bei „ran again unchanged“ extra.** Sie wiederholen absichtlich alles: In einem echten Projekt waren das 401 von 440 Minuten. Für `factory doctor` zählen sie darum nicht.
+- **„Slower than before“ vergleicht gleich lange Zeiträume.** Erst ab 3 Läufen auf beiden Seiten, dem Doppelten und 10 verlorenen Minuten. Sonst wäre ein Formatter ein Fund, der statt 0,1 nun 0,2 s braucht.
+- **Die Zeit eines Laufs ist die seiner Datei.** Eine Startzeit steht nicht im Ergebnis. Zwei Checks, die sich überschneiden, können darum als Wiederholung zählen, obwohl der zweite nichts wiederverwenden konnte.
+- **`factory doctor` nennt nur den größten Fund.** Eine lange Liste liest niemand; alles andere zeigt der Befehl.

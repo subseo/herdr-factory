@@ -53,7 +53,7 @@ src/*.js             config (project.json schema), board (with its lock), backlo
                      the finished steps a check keeps (check-partial.js), the code a check saw (code-state.js), which
                      finished steps count for it (check-reuse.js), the rerun of only what failed (rerun.js), the UI tests of a task's check (ui-run.js; its rules in
                      pick-tests.js, what each test used in test-map.js, who imports a file in spec-imports.js, the red ones in red-tests.js),
-                     measured step times and temp sizes (step-times.js), the queue that fits them (step-queue.js), a test step's temp folder in RAM (ram-temp.js), changing project.json with one
+                     measured step times and temp sizes (step-times.js), where the check time went (time-spent.js), the queue that fits them (step-queue.js), a test step's temp folder in RAM (ram-temp.js), changing project.json with one
                      commit (project-file.js), what repeats a red step in a check (last-failed.js),
                      the user settings file (~/.config/factory/settings.json), presets
                      (presets.json), pi and pi's trust.json, Codex's trust and its TOML (codex-trust.js, toml.js), the agent launcher (harness.js),
