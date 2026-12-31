@@ -6,9 +6,14 @@ import { isObject, isStrings } from "./files.js";
 
 /** @typedef {"short"|"mid"|"long"} Queue */
 /** @typedef {{test?: string|null, e2e?: string|null}} Rerun per step the command that runs only what failed; null: off, the whole step runs again */
-/** @typedef {{paths: string[], setup: string|null, gate: string[], test: string|null, e2e: string|null,
- *   queue: {gate: Queue, test: Queue, e2e: Queue}, rerun: Rerun|null, pick: {e2e: boolean}, inTask: InTask}} Component `queue`: where each kind of step waits;
- *   `pick`: does the check of a task run only the tests its changes can concern (src/ui-run.js) */
+/** @typedef {{paths: string[], setup: string|null, build: string|null, gate: string[], test: string|null, e2e: string|null,
+ *   queue: {gate: Queue, test: Queue, e2e: Queue}, size: {test?: Size, e2e?: Size}, rerun: Rerun|null, pick: {e2e: boolean}, inTask: InTask}} Component
+ *   `queue`: where each kind of step waits; `build`: compiles the tests without running them, `size`: how large the VM of a step is (both only with
+ *   `vm`); `pick`: does the check of a task run only the tests its changes can concern (src/ui-run.js) */
+/** How large a VM is (src/vm-pool.js has the cores and the memory). @typedef {"small"|"medium"|"large"} Size */
+/** The VMs the checks run in. `setup`: installs the tools, as root, once per base; `start`: runs in the background of each VM, a layer holds no processes;
+ *  `network`: public is the internet without the local network; `env`: the variables of this machine a step gets, by name.
+ *  @typedef {{image: string, setup: string[], start: string[], network: "public"|"all"|"off", user: "factory"|"root", env: string[], diskGb: number, buildSize: Size}} VmSettings */
 /** What the check of a task does with a step, whatever its budget says (src/task-budget.js). @typedef {{test?: "always"|"never", e2e?: "always"|"never"}} InTask */
 /** @typedef {{always?: boolean, paths?: string[]}} ReviewerRule */
 /** @typedef {{dir: string, lock: string|null}} SeedEntry */
@@ -22,6 +27,8 @@ import { isObject, isStrings } from "./files.js";
  * @property {boolean} tempInRam test steps have their temp folder in RAM when the machine has room (src/ram-temp.js)
  * @property {number} minFreeGb a mid or long step waits for this much free memory while another one runs; 0: no such wait
  * @property {number} taskBudget minutes of test steps in the check of a task, the others are left for the job's check; 0: no such budget
+ * @property {VmSettings|null} vm null: the checks run on this machine
+ * @property {{vm: boolean}} live does factory live run in a VM too
  * @property {number} maxLive app runs (live environments) at once on this machine
  * @property {Record<string, Component>} components
  * @property {string[]} gate
@@ -46,6 +53,10 @@ export const DEFAULT_QUEUES = { short: { slots: 4, minutes: 10 }, mid: { slots: 
 
 /** The queue of a component's step when the file names none. @type {Component["queue"]} */
 export const DEFAULT_STEP_QUEUE = { gate: "short", test: "long", e2e: "long" };
+
+/** @type {Size[]} */
+export const SIZE_KEYS = ["small", "medium", "large"];
+const NETWORKS = ["public", "all", "off"];
 
 /** In the order the panel shows them. */
 export const REVIEWER_KEYS = ["security", "ux", "ui", "code", "architecture"];
@@ -95,6 +106,49 @@ export const LANE_KEYS = ["docs", "migrations", "perf"];
 export const DEFAULT_LANES = { docs: { paths: ["**/*.md", "**/*.mdx", "docs/**"] },
   migrations: { paths: ["**/migrations/**", "**/*.sql"] }, perf: { paths: [] } };
 
+/** The `vm` of the file with its defaults; null when it has none. @param {any} raw parsed JSON @param {(path: string, msg: string) => void} bad @returns {VmSettings|null} */
+function vmSettings(raw, bad) {
+  if (raw == null) return null;
+  if (!isObject(raw)) { bad("vm", "must be an object"); return null; }
+  const { image, setup = [], start = [], network = "public", user = "factory", env = [], diskGb = 40, buildSize = "large", ...rest } = /** @type {Record<string, any>} */ (raw);
+  for (const key of Object.keys(rest)) bad(`vm.${key}`, "unknown key (use image, setup, start, network, user, env, diskGb, buildSize)");
+  // It becomes a word of a command line: never an option.
+  if (typeof image !== "string" || !/^\w[\w./:@-]*$/.test(image)) bad("vm.image", "must be the name of an image, such as fedora:43");
+  if (!isStrings(setup)) bad("vm.setup", "must be an array of strings");
+  if (!isStrings(start)) bad("vm.start", "must be an array of strings");
+  if (!NETWORKS.includes(network)) bad("vm.network", `must be one of ${NETWORKS.join(", ")}`);
+  if (user !== "factory" && user !== "root") bad("vm.user", "must be factory or root");
+  if (!isStrings(env) || !env.every((name) => /^[A-Za-z_]\w*$/.test(name))) bad("vm.env", "must be an array of names of variables");
+  if (!Number.isInteger(diskGb) || diskGb < 10) bad("vm.diskGb", "must be an integer ≥ 10");
+  if (!SIZE_KEYS.includes(buildSize)) bad("vm.buildSize", `must be one of ${SIZE_KEYS.join(", ")}`);
+  return { image, setup, start, network, user, env, diskGb, buildSize };
+}
+
+/** One cargo command that runs tests, and nothing else on its line. */
+const CARGO_TEST = /^((?:cd [\w./-]+ && )?cargo (?:\+[\w.-]+ )?test\b[^;&|<>`$()\n]*)$/;
+/**
+ * What compiles a component's tests without running them: its `build`, else the plain `cargo test` of a step with `--no-run`.
+ * @param {Pick<Component, "build"|"test"|"e2e">} component @returns {string[]}
+ */
+export function buildsOf({ build, test, e2e }) {
+  if (build) return [build];
+  const derived = [test, e2e].flatMap((command) => {
+    const [, all] = CARGO_TEST.exec(command?.trim() ?? "") ?? [], own = all?.split(/ -- | --$/)[0].trim();
+    return own && !/ --(?:no-run|doc)\b/.test(own) ? [`${own} --no-run`] : [];
+  });
+  return [...new Set(derived)];
+}
+
+/**
+ * The VMs of a job's checks: what is in them comes with the job's code, as its commands do, and needs the human's OK (weakenedChecks). What they
+ * reach of this machine and its network is main's alone.
+ * @param {ProjectConfig|null} main @param {ProjectConfig} job @returns {VmSettings|null}
+ */
+export function jobVm(main, job) {
+  if (!job.vm) return null;
+  const { network, user, env } = main?.vm ?? { network: /** @type {const} */ ("public"), user: /** @type {const} */ ("factory"), env: [] };
+  return { ...job.vm, network, user, env };
+}
 
 /** @param {unknown} raw @returns {ProjectConfig} */
 export function validateConfig(raw) {
@@ -137,6 +191,11 @@ export function validateConfig(raw) {
   const taskBudget = r.taskBudget ?? 5;
   if (!Number.isFinite(taskBudget) || taskBudget < 0) bad("taskBudget", "must be a number ≥ 0");
 
+  const vm = vmSettings(r.vm, bad);
+  const live = { vm: r.live?.vm ?? false };
+  if (r.live != null && !isObject(r.live)) bad("live", "must be an object");
+  else if (typeof live.vm !== "boolean") bad("live.vm", "must be true or false");
+
   /** @type {Record<string, Component>} */
   const components = {};
   if (r.components !== undefined && !isObject(r.components)) bad("components", "must be an object");
@@ -144,7 +203,7 @@ export function validateConfig(raw) {
     const at = `components.${name}`;
     if (!isObject(c)) { bad(at, "must be an object"); continue; }
     if (!isStrings(c.paths) || c.paths.length === 0) bad(`${at}.paths`, "must be a non-empty array of strings");
-    for (const key of ["setup", "test", "e2e"])
+    for (const key of ["setup", "build", "test", "e2e"])
       if (c[key] != null && typeof c[key] !== "string") bad(`${at}.${key}`, "must be a string or null");
     if (c.gate !== undefined && !isStrings(c.gate)) bad(`${at}.gate`, "must be an array of strings");
     const queue = { ...DEFAULT_STEP_QUEUE };
@@ -181,7 +240,16 @@ export function validateConfig(raw) {
       else if (value !== "always" && value !== "never") bad(`${at}.inTask.${step}`, "must be always or never");
       else inTask[step] = value;
     }
-    components[name] = { paths: c.paths, setup: c.setup ?? null, gate: c.gate ?? [], test: c.test ?? null, e2e: c.e2e ?? null, queue,
+    /** @type {Component["size"]} */
+    const size = {};
+    if (c.size != null && !isObject(c.size)) bad(`${at}.size`, "must be an object");
+    else for (const [step, value] of Object.entries(c.size ?? {})) {
+      const to = SIZE_KEYS.find((k) => k === value);
+      if (step !== "test" && step !== "e2e") bad(`${at}.size.${step}`, "unknown step (use test, e2e)");
+      else if (!to) bad(`${at}.size.${step}`, `must be one of ${SIZE_KEYS.join(", ")}`);
+      else size[step] = to;
+    }
+    components[name] = { paths: c.paths, setup: c.setup ?? null, build: c.build ?? null, size, gate: c.gate ?? [], test: c.test ?? null, e2e: c.e2e ?? null, queue,
       rerun: Object.keys(rerun).length ? rerun : null, pick, inTask };
   }
 
@@ -244,7 +312,7 @@ export function validateConfig(raw) {
 
   if (problems.length) throw new FactoryError(`factory/project.json has problems:\n  ${problems.join("\n  ")}`);
   // any: seed entries were checked above (dir, lock).
-  return { version: 1, mainBranch, maxParallel, ...(maxChecks !== undefined ? { maxChecks } : {}), queues, minFreeGb, tempInRam, taskBudget, maxLive, components, gate, ignore, reviewers,
+  return { version: 1, mainBranch, maxParallel, ...(maxChecks !== undefined ? { maxChecks } : {}), queues, minFreeGb, tempInRam, taskBudget, vm, live, maxLive, components, gate, ignore, reviewers,
     seed: seed.map((/** @type {any} */ s) => ({ dir: s.dir, lock: s.lock ?? null })), screenshots, models, effort, hotspots, lanes, design, ...(app ? { app } : {}) };
 }
 
@@ -272,6 +340,8 @@ export function weakenedChecks(main, job) {
     // check but any shell run before the checks, so every setup change is the human's.
     for (const key of /** @type {const} */ (["setup", "test", "e2e"]))
       if ((key === "setup" || c[key]) && c[key] !== j[key]) out.push(`components.${name}.${key}`);
+    // It runs before the tests, as setup does.
+    if (c.build !== j.build) out.push(`components.${name}.build`);
     // A rerun command decides whether a red step turns green during the job: a job must not bring its own. Without one only the command factory
     // works out itself can run. Main's `null` (off) is the human's: the merge would carry its removal to main.
     const isOnAgain = c.rerun?.e2e === null && j.e2e !== null && j.rerun?.e2e === undefined;
@@ -279,6 +349,11 @@ export function weakenedChecks(main, job) {
     if (missing(c.gate, j.gate)) out.push(`components.${name}.gate`);
     if (missing(c.paths, j.paths)) out.push(`components.${name}.paths`);
   }
+  // What is in the VMs decides what a green step means. network, user and env count only from main (jobVm).
+  if (main.vm && !job.vm) out.push("vm removed");
+  else if (!main.vm && job.vm) out.push("vm");
+  else for (const key of /** @type {const} */ (["image", "setup", "start", "diskGb"]))
+    if (JSON.stringify(main.vm?.[key]) !== JSON.stringify(job.vm?.[key])) out.push(`vm.${key}`);
   if (main.mainBranch !== job.mainBranch) out.push("mainBranch");
   // The start command runs on the human's machine at a manual check: any new or changed one is theirs to approve.
   if (job.app && job.app.start !== main.app?.start) out.push("app.start");

@@ -15,7 +15,7 @@ import { git } from "./repo.js";
 /** @typedef {import("./config.js").ProjectConfig} ProjectConfig */
 /** @typedef {import("./affected.js").Step} Step */
 
-const FIELDS = ["setup", "test", "e2e", "gate", "paths", "rerun"];
+const FIELDS = ["setup", "build", "test", "e2e", "gate", "paths", "rerun"];
 
 /** A value as the human reads it: JSON, "none" when absent. @param {unknown} v */
 const shown = (v) => v === undefined || v === null ? "none" : JSON.stringify(v);
