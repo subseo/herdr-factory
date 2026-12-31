@@ -44,7 +44,7 @@ const manifestHint = (/** @type {string[]} */ globs) => `hint: hotspots in facto
   + "jobs wait for each other because of them, and git merges them almost always. Remove them unless your jobs often collide there";
 
 /**
- * Hints at UI tests that belong in the long queue and that every task's check runs as a whole, because nobody knows yet what each of them uses.
+ * Hints at UI tests that belong in the long queue and that every task's check runs as a whole or leaves out as a whole, because nobody knows yet what each of them uses.
  * @param {import("../config.js").ProjectConfig} config @param {string} repo @param {import("../step-queue.js").MeasuredStep[]} steps @returns {Promise<string[]>}
  */
 async function testMapHints(config, repo, steps) {
@@ -53,7 +53,11 @@ async function testMapHints(config, repo, steps) {
     if (kind !== "e2e" || component === null || median === null || fits !== "long" || !config.components[component].pick.e2e) continue;
     const map = mapFile(repo, component);
     if (map === null || await loadRecording(map, { component, command }) || (await playwrightRun(repo, command)).why !== undefined) continue;
-    hints.push(`hint: ${oneLine(component)} e2e takes ${duration(median)} (median of ${runs} runs) in every task check. With this line in factory/backlog.md built, it runs only the tests a task can concern: `
+    // By its rule and its budget (src/task-budget.js); for a hint the median with the runs over the limit is good enough.
+    const rule = config.components[component].inTask.e2e, tooLong = config.taskBudget > 0 && median > config.taskBudget * 60;
+    if (rule === "never") continue;
+    const where = tooLong && rule !== "always" ? "and is left out of every task check, because it is over the budget" : "in every task check";
+    hints.push(`hint: ${oneLine(component)} e2e takes ${duration(median)} (median of ${runs} runs) ${where}. With this line in factory/backlog.md built, it runs only the tests a task can concern: `
       + "- [ ] Every UI test calls testMap of factory/tools/test-map.mjs in a fixture, and their build has source maps");
   }
   return hints;

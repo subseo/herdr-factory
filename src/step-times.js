@@ -44,21 +44,26 @@ export function median(values) {
 /** The largest of the numbers; undefined when there is none, or something else among them. @param {unknown[]} values */
 const longest = (values) => values.every((v) => typeof v === "number") ? [...values].sort((a, b) => b - a)[0] : undefined;
 
-/** The steps in the results of all jobs, the newest result first. Any agent can write there: what is in a step is checked by who uses it.
- *  @param {string} repo @param {{partial?: boolean}} [opts] as for resultFiles
- *  @returns {AsyncGenerator<{path: string, at: number, result: Record<string, unknown>, step: {component: string|null, kind: string, command: string} & Record<string, unknown>}>} */
-export async function* resultSteps(repo, { partial = false } = {}) {
+/** The results of all jobs, the newest first. Any agent can write there: what is in one is checked by who uses it.
+ *  @param {string} repo @param {{partial?: boolean}} [opts] as for resultFiles @returns {AsyncGenerator<{path: string, at: number, result: Record<string, unknown>}>} */
+export async function* results(repo, { partial = false } = {}) {
   // One file at a time: there are hundreds.
   for (const { path, at } of await resultFiles(join(repo, "factory/jobs"), partial)) {
     const result = await readResult(path);
-    if (!result) continue;
-    for (const entry of Array.isArray(result.steps) ? result.steps : []) {
-      if (!entry || typeof entry !== "object") continue;
-      const { component, kind, command, ...rest } = /** @type {Record<string, unknown>} */ (entry);
-      if (typeof kind !== "string" || typeof command !== "string" || (component !== null && typeof component !== "string")) continue;
-      yield { path, at, result, step: { ...rest, component, kind, command } };
-    }
+    if (result) yield { path, at, result };
   }
+}
+
+/** The entries of a list in a result that name a step. @param {unknown} list @returns {({component: string|null, kind: string, command: string} & Record<string, unknown>)[]} */
+export const namedSteps = (list) => (Array.isArray(list) ? list : []).flatMap((entry) => {
+  if (!entry || typeof entry !== "object") return [];
+  const { component, kind, command, ...rest } = /** @type {Record<string, unknown>} */ (entry);
+  return typeof kind !== "string" || typeof command !== "string" || (component !== null && typeof component !== "string") ? [] : [{ ...rest, component, kind, command }];
+});
+
+/** The steps in the results of all jobs, the newest result first. @param {string} repo */
+async function* resultSteps(repo) {
+  for await (const { result } of results(repo)) for (const step of namedSteps(result.steps)) yield { step };
 }
 
 /**

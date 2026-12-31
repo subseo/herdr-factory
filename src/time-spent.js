@@ -1,12 +1,14 @@
 // Where the check time of a repo went, from the result files in factory/jobs: the steps by minutes, and what ran again on files that were
 // green before. For factory checks --spent and the hint of factory doctor. It only reads.
+import { basename, dirname } from "node:path";
 import { isCut, stepKey } from "./affected.js";
 import { codeOf } from "./check-partial.js";
 import { cut as short, isObject, oneLine } from "./files.js";
-import { median, resultSteps, wholeRun } from "./step-times.js";
+import { median, namedSteps, results, wholeRun } from "./step-times.js";
 
 /** @typedef {{component: string|null, kind: string, command: string}} StepName */
-/** `minutes`: of all runs; `picked`: the runs of only some tests; `median`: seconds of the whole runs that were green or hit the time limit. @typedef {StepName & {minutes: number, runs: number, red: number, reused: number, picked: number, median: number|null}} SpentStep */
+/** `minutes`: of all runs; `picked`: the runs of only some tests; `later`: the task checks that left it out (task-budget.js), `redLater`: how often the
+ *  job's own check found it red right after that; `median`: seconds of the whole runs that were green or hit the time limit. @typedef {StepName & {minutes: number, runs: number, red: number, reused: number, picked: number, later: number, redLater: number, median: number|null}} SpentStep */
 /** `full`: those of `minutes` in --full checks, which repeat everything on purpose. @typedef {{minutes: number, full: number}} Again */
 /** @typedef {{days: number, checks: number, minutes: number, steps: SpentStep[], again: Again & {steps: (StepName & Again)[]}}} Spent */
 
@@ -15,6 +17,9 @@ const DAY_MS = 24 * 60 * 60_000;
 const ABSURD = 1e6;
 /** So long may a name from a result file get. */
 const MAX_NAME = 60;
+
+/** The job's own checks, also --full ones and those that were stopped; the others are of a task. */
+const OWN = /^(?:partial-)?check-\d+\.json$/;
 
 /** To one decimal. @param {number} seconds */
 const minutesOf = (seconds) => Math.round(seconds / 6) / 10;
@@ -34,27 +39,40 @@ function filesOf(result, step) {
  */
 export async function spentTime(repo, { days, now }) {
   const all = [];
-  for await (const { at, path, result, step } of resultSteps(repo, { partial: true })) {
-    const { component, kind, command, seconds, code } = step;
+  for await (const { at, path, result } of results(repo, { partial: true })) for (const [left, step] of [
+    ...namedSteps(result.steps).map((st) => /** @type {const} */ ([false, st])), ...namedSteps(result.later).map((st) => /** @type {const} */ ([true, st]))]) {
+    const { component, kind, command, code } = step, seconds = left ? 0 : step.seconds;
     if (typeof seconds !== "number" || !(seconds >= 0 && seconds < ABSURD)) continue;
-    all.push({ name: { component, kind, command }, key: stepKey(step), path, age: (now - at) / DAY_MS, seconds, green: code === 0,
+    all.push({ name: { component, kind, command }, key: stepKey(step), path, age: (now - at) / DAY_MS, seconds, green: code === 0, left,
+      own: OWN.test(basename(path)), ended: step.timedOut === true || step.tooMuch === true,
       // Not one that got green by repeating only what failed (as in check-reuse.js).
       all: code === 0 && !step.reused && !isCut(step) && (step.rerun === undefined || step.whole === true), reused: Boolean(step.reused), cut: isCut(step),
       whole: wholeRun(step), full: result.full === true, files: filesOf(result, step) });
   }
-  /** @type {Map<string, {name: StepName, seconds: number, runs: number, red: number, reused: number, picked: number, again: number, full: number, whole: number[]}>} */
+  /** @type {Map<string, {name: StepName, seconds: number, runs: number, red: number, reused: number, picked: number, later: number, redLater: number, again: number, full: number, whole: number[]}>} */
   const steps = new Map();
   /** The steps with the files they were green on. @type {Set<string>} */
   const green = new Set();
   const checks = new Set();
+  /** What a task's check left out and no own check of the job has run since: by job and step. @type {Set<string>} */
+  const open = new Set();
   // Oldest first: green before counts only what came before.
   for (const { name, key, path, age, seconds, reused, cut, whole, full, files, ...run } of all.reverse()) {
-    const state = files === null ? null : JSON.stringify([key, files]), known = state !== null && green.has(state);
+    const ofJob = JSON.stringify([dirname(path), key]);
+    if (run.left) open.add(ofJob);
+    // A run over its limit found nothing: the next one does.
+    const redLater = !run.left && run.own && !run.ended && open.delete(ofJob) && !run.green;
+    const state = run.left || files === null ? null : JSON.stringify([key, files]), known = state !== null && green.has(state);
     if (state !== null && run.all) green.add(state);
     if (age > days) continue;
-    const s = steps.get(key) ?? { name, seconds: 0, runs: 0, red: 0, reused: 0, picked: 0, again: 0, full: 0, whole: [] };
+    const s = steps.get(key) ?? { name, seconds: 0, runs: 0, red: 0, reused: 0, picked: 0, later: 0, redLater: 0, again: 0, full: 0, whole: [] };
     steps.set(key, s);
     checks.add(path);
+    if (run.left) {
+      s.later++;
+      continue;
+    }
+    if (redLater) s.redLater++;
     if (reused) {
       s.reused++;
       continue;
@@ -71,7 +89,7 @@ export async function spentTime(repo, { days, now }) {
   const most = (/** @type {{minutes: number}} */ a, /** @type {{minutes: number}} */ b) => b.minutes - a.minutes;
   return {
     days, checks: checks.size, minutes: sum("seconds"),
-    steps: list.map((s) => ({ ...s.name, minutes: minutesOf(s.seconds), runs: s.runs, red: s.red, reused: s.reused, picked: s.picked, median: s.whole.length ? median(s.whole) : null })).sort(most),
+    steps: list.map((s) => ({ ...s.name, minutes: minutesOf(s.seconds), runs: s.runs, red: s.red, reused: s.reused, picked: s.picked, later: s.later, redLater: s.redLater, median: s.whole.length ? median(s.whole) : null })).sort(most),
     again: { minutes: sum("again"), full: sum("full"), steps: list.filter((s) => s.again).map((s) => ({ ...s.name, minutes: minutesOf(s.again), full: minutesOf(s.full) })).sort(most) },
   };
 }

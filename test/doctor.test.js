@@ -877,8 +877,11 @@ test("pick doctor names long UI tests that every task check runs as a whole, and
     return (await timeHints(c)).filter((h) => h.includes("task check"));
   };
   const map = { component: "ui", command: e2e, head: "a", root: "ui/e2e", dirs: ["ui/e2e"], cut: false, files: [], specs: {}, tests: {}, red: [] };
-  assert.deepEqual(await hints(840), ["hint: ui e2e takes 14 min (median of 3 runs) in every task check. With this line in factory/backlog.md built, it runs only the tests a task can concern: "
+  assert.deepEqual(await hints(240), ["hint: ui e2e takes 4 min (median of 3 runs) in every task check. With this line in factory/backlog.md built, it runs only the tests a task can concern: "
     + "- [ ] Every UI test calls testMap of factory/tools/test-map.mjs in a fixture, and their build has source maps"]);
+  assert.match((await hints(840))[0], /^hint: ui e2e takes 14 min \(median of 3 runs\) and is left out of every task check, because it is over the budget\. With this line/);
+  assert.match((await hints(840, { ui: { inTask: { e2e: "always" } } }))[0], /\) in every task check\. /);
+  assert.deepEqual(await hints(840, { ui: { inTask: { e2e: "never" } } }), []);
   for (const none of [await hints(179), await hints(840, { runs: 2 }), await hints(840, { map }), await hints(840, { ui: { pick: { e2e: false } } }), await hints(840, { ui: { e2e: "make e2e" } })])
     assert.deepEqual(none, []);
   assert.equal((await hints(840, { map: { ...map, command: "another one" } })).length, 1);

@@ -18,11 +18,11 @@ const emptyRepo = () => mkdtempSync(join(tmpdir(), "fx-spent-"));
 const step = (seconds, more = {}) => ({ component: "app", kind: "test", command: "cargo test", code: 0, seconds, ...more });
 const gate = { component: null, kind: "gate", command: "make lint" };
 let files = 0;
-/** Writes a result that is `days` old. @param {string} repo @param {number} days @param {object[]|string} steps @param {{job?: string, name?: string, key?: string, tree?: string, full?: boolean}} [more] */
-function result(repo, days, steps, { job = "001", name = `check-${++files}.json`, key, tree, full = false } = {}) {
+/** Writes a result that is `days` old. @param {string} repo @param {number} days @param {object[]|string} steps @param {{job?: string, name?: string, key?: string, tree?: string, full?: boolean, later?: any}} [more] */
+function result(repo, days, steps, { job = "001", name = `check-${++files}.json`, key, tree, full = false, later } = {}) {
   const dir = join(repo, "factory/jobs", job), at = (NOW - days * DAY) / 1000;
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, name), typeof steps === "string" ? steps : JSON.stringify({ full, steps, ...(tree ? { treeId: tree } : {}), ...(key ? { treeId: tree ?? "t", componentKeys: { app: key } } : {}) }));
+  writeFileSync(join(dir, name), typeof steps === "string" ? steps : JSON.stringify({ full, steps, ...(later === undefined ? {} : { later }), ...(tree ? { treeId: tree } : {}), ...(key ? { treeId: tree ?? "t", componentKeys: { app: key } } : {}) }));
   utimesSync(join(dir, name), at, at);
 }
 const spent = (/** @type {string} */ repo, days = 7) => spentTime(repo, { days, now: NOW });
@@ -39,8 +39,8 @@ test("spent AC15 the steps by minutes: runs, red, reused and picked ones, and th
   const r = await spent(repo);
   assert.deepEqual([r.days, r.checks, r.minutes], [7, 5, 40.5]);
   assert.deepEqual(r.steps, [
-    { component: "app", kind: "test", command: "cargo test", minutes: 40, runs: 5, red: 1, reused: 0, picked: 1, median: 600 },
-    { ...gate, minutes: 0.5, runs: 1, red: 0, reused: 1, picked: 0, median: 30 }]);
+    { component: "app", kind: "test", command: "cargo test", minutes: 40, runs: 5, red: 1, reused: 0, picked: 1, later: 0, redLater: 0, median: 600 },
+    { ...gate, minutes: 0.5, runs: 1, red: 0, reused: 1, picked: 0, later: 0, redLater: 0, median: 30 }]);
   assert.equal((await spent(repo, 2)).steps[0].minutes, 15);
   // A step that was only reused took no time, but it is there.
   const only = emptyRepo();
@@ -119,6 +119,39 @@ test("spent AC15 factory checks --spent prints the steps and what ran again unch
   const json = await checks(repo, "--spent", "3", "--json");
   assert.deepEqual([lastJson(json.c).days, lastJson(json.c).steps[0].command], [3, "cargo test"]);
   assert.equal((await checks(await makeRepo("none", { "a.txt": "a" }), "--spent")).text, "the last 7 days: no check has a result");
+});
+
+const LEFT = { component: "app", kind: "test", command: "cargo test", usual: 840 };
+
+test("budget --spent counts how often task checks left a step out, and how often the job's next own run of it was red", async () => {
+  const repo = await makeRepo("later", { "a.txt": "a" });
+  const E2E = { component: "ui", kind: "e2e", command: "e2e", usual: 400, ran: { specs: 1, of: 9 } };
+  result(repo, 6, [], { name: "check-t1-a-1.json", later: [LEFT] });
+  result(repo, 5, [step(30, gate)], { name: "check-t2-b-1.json", later: [LEFT, E2E] });
+  // Another job left nothing out.
+  result(repo, 4.5, [step(60, { code: 1 })], { job: "002" });
+  // Over its limit: that says nothing about a fault, the next run counts.
+  result(repo, 4.2, [step(60, { code: 124, timedOut: true })]);
+  result(repo, 4, [step(60, { code: 1 })]);
+  // Red again, but that is the same fault.
+  result(repo, 3, [step(60, { code: 1 })]);
+  result(repo, 2, [step(60)]);
+  // Left out and then green: no fault.
+  result(repo, 1.5, [], { name: "check-t1-a-2.json", later: [LEFT] });
+  result(repo, 1, [step(60)]);
+  const r = await spent(repo);
+  assert.deepEqual(r.steps.map((s) => [s.component, s.later, s.redLater, s.runs]).sort(), [["app", 3, 1, 6], [null, 0, 0, 1], ["ui", 1, 0, 0]].sort());
+  assert.equal(r.checks, 9);
+  assert.match((await checks(repo, "--spent")).text, /^app test .* 3 left out, 1 red later .*cargo test$/m);
+  // Left out before these days, found in them.
+  assert.deepEqual((await spent(repo, 4.1)).steps.filter((s) => s.component === "app").map((s) => [s.later, s.redLater]), [[1, 1]]);
+});
+
+test("budget --spent skips a list of left-out steps that is none", async () => {
+  const repo = emptyRepo();
+  for (const [i, later] of ["x", {}, [null, 3, { kind: "test" }, { ...LEFT, command: 7 }, { ...LEFT, component: 3 }]].entries()) result(repo, 1, [step(60)], { name: `check-t1-a-${i + 1}.json`, later });
+  const r = await spent(repo);
+  assert.deepEqual(r.steps.map((s) => [s.component, s.later, s.runs]), [["app", 0, 3]]);
 });
 
 test("spent only the longest steps get a line, and a name or a command is one plain line", async () => {
