@@ -70,6 +70,8 @@ export async function installTools(ctx, name, vm, log) {
     const r = await vmRun(ctx, name, command, { log, label: "vm setup", vm, root: true, cwd, timeoutMs: SETUP_MS });
     if (r.code !== 0) throw new FactoryError(`vm.setup failed (${r.timedOut ? "over 60 min" : `exit ${r.code}`}): ${r.last} – log: ${log}`, 3);
   }
+  // They run as root, but with the home of the steps' user: what they left there is theirs.
+  if (vm.setup.length) await runInVm(ctx, name, `chown -R ${VM_USER.uid} ${GUEST.home}`, { root: true, cwd, logFile: log });
   if ((await runInVm(ctx, name, "git --version", { root: true, cwd })).code !== 0) throw new FactoryError("there is no git in the VM: add its installation to vm.setup in factory/project.json", 3);
   await startServices(ctx, name, vm, log);
 }

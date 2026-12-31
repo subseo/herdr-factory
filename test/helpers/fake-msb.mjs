@@ -93,6 +93,8 @@ if (first === "exec") {
   mkdirSync(env.HOME, { recursive: true });
   for (const pair of opts["-e"] ?? []) env[pair.slice(0, pair.indexOf("="))] = here(pair.slice(pair.indexOf("=") + 1));
   const words = command.map(here);
+  // Its commands run on this machine: nothing here may load or install something.
+  if (/\b(curl|wget|apt-get|dnf|npx|npm install)\b/.test(command.join(" "))) end(1, "error: the fake installs nothing");
   // A login shell would read this machine's profile.
   if (words[0] === "sh" && words[1] === "-lc") words[1] = "-c";
   const child = spawn(words[0], words.slice(1), { cwd: here((opts["-w"] ?? [root])[0]), env, stdio: "inherit" });

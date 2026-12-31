@@ -23,7 +23,7 @@ export const isManager = (ctx, board) => !ctx.env.HC_TERMINAL_ID || ctx.env.HC_T
  * Exit 3 unless this terminal may run a manager command. Reads the board without its lock, so a
  * held lock never delays the refusal.
  * @param {Ctx} ctx @param {string} repo
- * @param {"factory approve"|"factory cleanup --old"|"factory job start"|"factory rework"|"factory hold"|"factory prepare"|"factory answer"|"factory ask -"|"factory app"|"factory config"|"factory capability approve"|"factory findings with decisions"|"factory panel"|"factory night"|"factory codex-off"|"factory triage later"|"factory settings --project"} cmd
+ * @param {"factory approve"|"factory cleanup --old"|"factory job start"|"factory rework"|"factory hold"|"factory prepare"|"factory answer"|"factory ask -"|"factory app"|"factory config"|"factory vm"|"factory capability approve"|"factory findings with decisions"|"factory panel"|"factory night"|"factory codex-off"|"factory triage later"|"factory settings --project"} cmd
  * @returns {Promise<void>}
  */
 export async function assertManager(ctx, repo, cmd) {

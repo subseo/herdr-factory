@@ -69,6 +69,8 @@ export function fakeCtx({ cwd, home = cwd, env = {}, responses = {}, now, answer
       calls.push({ cmd, args, cwd: opts.cwd });
       if (gitVersion !== undefined && cmd === "git" && args.length === 1 && args[0] === "--version")
         return { code: 0, stdout: gitVersion + "\n", stderr: "" };
+      // Never the real one of this machine: only the fake that vm-setup.js puts first on PATH.
+      if (cmd === "msb" && !process.env.FAKE_MSB) return { code: 127, stdout: "", stderr: "msb: not found" };
       if (!FAKED.has(cmd)) return real.run(cmd, args, opts);
       const answer = responses[cmd]?.[args[0]];
       if (typeof answer === "function") return answer(args);

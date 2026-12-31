@@ -28,6 +28,7 @@ import { isObject, isStrings } from "./files.js";
  * @property {number} minFreeGb a mid or long step waits for this much free memory while another one runs; 0: no such wait
  * @property {number} taskBudget minutes of test steps in the check of a task, the others are left for the job's check; 0: no such budget
  * @property {VmSettings|null} vm null: the checks run on this machine
+ * @property {VmSettings|null} vmOff the same with `on: false`: only `factory vm` reads it, the checks run on this machine
  * @property {{vm: boolean}} live does factory live run in a VM too
  * @property {number} maxLive app runs (live environments) at once on this machine
  * @property {Record<string, Component>} components
@@ -110,8 +111,8 @@ export const DEFAULT_LANES = { docs: { paths: ["**/*.md", "**/*.mdx", "docs/**"]
 function vmSettings(raw, bad) {
   if (raw == null) return null;
   if (!isObject(raw)) { bad("vm", "must be an object"); return null; }
-  const { image, setup = [], start = [], network = "public", user = "factory", env = [], diskGb = 40, buildSize = "large", ...rest } = /** @type {Record<string, any>} */ (raw);
-  for (const key of Object.keys(rest)) bad(`vm.${key}`, "unknown key (use image, setup, start, network, user, env, diskGb, buildSize)");
+  const { image, setup = [], start = [], network = "public", user = "factory", env = [], diskGb = 40, buildSize = "large", on = true, ...rest } = /** @type {Record<string, any>} */ (raw);
+  for (const key of Object.keys(rest)) bad(`vm.${key}`, "unknown key (use on, image, setup, start, network, user, env, diskGb, buildSize)");
   // It becomes a word of a command line: never an option.
   if (typeof image !== "string" || !/^\w[\w./:@-]*$/.test(image)) bad("vm.image", "must be the name of an image, such as fedora:43");
   if (!isStrings(setup)) bad("vm.setup", "must be an array of strings");
@@ -121,6 +122,7 @@ function vmSettings(raw, bad) {
   if (!isStrings(env) || !env.every((name) => /^[A-Za-z_]\w*$/.test(name))) bad("vm.env", "must be an array of names of variables");
   if (!Number.isInteger(diskGb) || diskGb < 10) bad("vm.diskGb", "must be an integer ≥ 10");
   if (!SIZE_KEYS.includes(buildSize)) bad("vm.buildSize", `must be one of ${SIZE_KEYS.join(", ")}`);
+  if (typeof on !== "boolean") bad("vm.on", "must be true or false");
   return { image, setup, start, network, user, env, diskGb, buildSize };
 }
 
@@ -191,7 +193,7 @@ export function validateConfig(raw) {
   const taskBudget = r.taskBudget ?? 5;
   if (!Number.isFinite(taskBudget) || taskBudget < 0) bad("taskBudget", "must be a number ≥ 0");
 
-  const vm = vmSettings(r.vm, bad);
+  const allVm = vmSettings(r.vm, bad), vm = r.vm?.on === false ? null : allVm, vmOff = vm ? null : allVm;
   const live = { vm: r.live?.vm ?? false };
   if (r.live != null && !isObject(r.live)) bad("live", "must be an object");
   else if (typeof live.vm !== "boolean") bad("live.vm", "must be true or false");
@@ -312,7 +314,7 @@ export function validateConfig(raw) {
 
   if (problems.length) throw new FactoryError(`factory/project.json has problems:\n  ${problems.join("\n  ")}`);
   // any: seed entries were checked above (dir, lock).
-  return { version: 1, mainBranch, maxParallel, ...(maxChecks !== undefined ? { maxChecks } : {}), queues, minFreeGb, tempInRam, taskBudget, vm, live, maxLive, components, gate, ignore, reviewers,
+  return { version: 1, mainBranch, maxParallel, ...(maxChecks !== undefined ? { maxChecks } : {}), queues, minFreeGb, tempInRam, taskBudget, vm, vmOff, live, maxLive, components, gate, ignore, reviewers,
     seed: seed.map((/** @type {any} */ s) => ({ dir: s.dir, lock: s.lock ?? null })), screenshots, models, effort, hotspots, lanes, design, ...(app ? { app } : {}) };
 }
 

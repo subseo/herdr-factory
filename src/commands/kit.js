@@ -12,6 +12,8 @@ import { mergeLocalSettings, mergeSettings, withoutBand } from "../kit/settings.
 import { lockProjectFile, readProjectFile, writeProjectFile } from "../project-file.js";
 import { git, isTracked, repoRoot, untrack, worktreeBase } from "../repo.js";
 import { fillQueues, measuredSteps, missingQueues, queuesLine } from "../step-queue.js";
+import { vmFor } from "../detect/vm.js";
+import { vmReady } from "../vm.js";
 import { fillSizes, measuredSizes, missingSizes, sizesData, sizesLine } from "../step-size.js";
 import { settingsHints } from "../user-settings.js";
 import { restartWatch } from "../watch-start.js";
@@ -228,7 +230,11 @@ export async function init(ctx, { templatesDir = TEMPLATES_DIR, mod = true } = {
     ({ config, notes } = await detect(ctx, repo));
     // Without the default queues: a value in the file counts as the human's, and factory update fills only what is missing.
     const components = Object.fromEntries(Object.entries(config.components).map(([name, c]) => [name, { ...c, queue: undefined }]));
-    await writeJsonAtomic(configPath, { ...config, components });
+    // Where VMs can run the checks are meant to: written, but off until factory vm try is green.
+    const vm = await vmReady(ctx).then(() => true, () => false) && Object.keys(components).length ? await vmFor(ctx, repo, config) : null;
+    const { vmOff: _, ...settings } = config;
+    await writeJsonAtomic(configPath, { ...settings, components, vm: vm?.vm });
+    notes.push(...vm ? [...vm.notes, "vm in factory/project.json is still off: after the first commit run factory vm try, then factory vm on"] : []);
   }
   const vars = templateVars(config, VERSION);
   const kit = await applyKit(ctx, repo, { templatesDir, vars });
