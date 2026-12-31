@@ -72,7 +72,11 @@ const blobSha = (text) => createHash("sha1").update(`blob ${Buffer.byteLength(te
  */
 export async function componentKeys(ctx, config, dir) {
   const map = await blobs(ctx, dir).catch(() => null);
-  if (!map) return {};
+  return map ? keysOf(config, map) : {};
+}
+
+/** componentKeys of files that are known already. @param {ProjectConfig} config @param {Map<string, string>} map path → blob sha @returns {Record<string, string>} */
+export function keysOf(config, map) {
   const names = Object.keys(config.components);
   /** @type {Record<string, string[]>} */
   const lines = Object.fromEntries(names.map((n) => [n, []]));

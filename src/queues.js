@@ -24,13 +24,14 @@ export async function readRepoConfig(ctx, repo, who) {
 export const POOLS = { short: "check-short", mid: "check-mid", long: "check" };
 
 /**
- * `queue` null: the step takes no slot (setup; it has the time limit of mid). A step without a
+ * `queue` null: the step takes no slot (setup, with the time limit of mid, and build, with that of long). A step without a
  * component is the repo's gate. A component the config does not have gets the default queues.
  * @param {ProjectConfig} config @param {{component: string|null, kind: string}} step
  * @returns {{queue: Queue|null, slots: number, minutes: number}}
  */
 export function placeOf(config, { component, kind }) {
   if (kind === "setup") return { queue: null, slots: 0, minutes: config.queues.mid.minutes };
+  if (kind === "build") return { queue: null, slots: 0, minutes: config.queues.long.minutes };
   /** @type {Queue} */
   let queue = "short";
   if (component !== null) {

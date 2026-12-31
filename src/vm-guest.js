@@ -31,10 +31,10 @@ export const guestEnv = (ctx, vm) => ({ HOME: GUEST.home, ...STEP_ENV, FACTORY_R
 
 /**
  * Runs a command in a VM with its output and its end in the log. @param {Ctx} ctx @param {string} name @param {string} command
- * @param {{log: string, label: string, vm: VmSettings, root?: boolean} & Omit<NonNullable<Parameters<typeof runInVm>[3]>, "root"|"logFile">} opts `label`: "core setup"
+ * @param {{log: string, label: string|null, vm: VmSettings, root?: boolean} & Omit<NonNullable<Parameters<typeof runInVm>[3]>, "root"|"logFile">} opts `label`: "core setup"; null: the log names the command already
  */
 export async function vmRun(ctx, name, command, { log, label, vm, root = vm.user === "root", env, ...opts }) {
-  await appendFile(log, `\n$ ${command}  [${label}]\n`);
+  if (label !== null) await appendFile(log, `\n$ ${command}  [${label}]\n`);
   let last = "";
   const ended = await loggedRun(ctx, command, { cwd: GUEST.work, logFile: log, env: { ...guestEnv(ctx, vm), ...env }, ...opts }, async (c, o) => {
     const r = await runInVm(ctx, name, c, { ...o, root });

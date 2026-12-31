@@ -1,0 +1,94 @@
+// factory check in a project with `vm`: every step runs in a microVM (test/helpers/fake-msb.mjs plays them), nothing on this machine.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { main } from "../src/cli.js";
+import { commit, git, writeFiles } from "./helpers/git-repo.js";
+import { CONFIG } from "./helpers/job-setup.js";
+import { VM, core, msb, step, vmJob } from "./helpers/vm-job.js";
+
+const LOCK = "package-lock.json";
+
+test("AC1 AC2 a check in VMs: the steps see the worktree as it is, and leave nothing here", async () => {
+  const look = "cat src/new.ts src/types.ts && test ! -e src/gone.ts && test ! -e ignored.log && git status --porcelain && git log -1 --format=%s && git rev-parse main && echo x > left.txt && echo y > src/types2.log";
+  const s = await vmJob({ ...core({ test: look, gate: ["echo gate"], build: "mkdir -p built && echo b > built/x" }), gate: ["echo repo"] }, { files: { "src/gone.ts": "g\n" } });
+  writeFiles(s.jobWt, { "src/new.ts": "new\n", "src/types.ts": "edited\n", "ignored.log": "i\n" });
+  git(s.jobWt, "rm", "-q", "src/gone.ts");
+  const before = git(s.repo, "count-objects");
+  const { r, log } = await s.check();
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.steps.map((/** @type {any} */ x) => [x.kind, x.code, x.place, x.layer]), [["gate", 0, "vm", "base"], ["gate", 0, "vm", "base"], ["build", 0, "vm", "base"], ["test", 0, "vm", "base"]]);
+  assert.match(log(), /new\nedited\n/);
+  assert.match(log(), /M src\/types.ts/);
+  assert.ok(log().includes(git(s.repo, "rev-parse", "main").trim()));
+  assert.deepEqual([r.clean, r.head], [false, git(s.jobWt, "rev-parse", "HEAD").trim()]);
+  assert.equal(git(s.repo, "count-objects"), before, "no object in the repo");
+  assert.equal(existsSync(join(s.jobWt, "left.txt")), false);
+  assert.equal(existsSync(join(s.jobWt, "ignored.log")), true);
+});
+
+test("AC3 AC15b --full runs from the base; no test finds what another one left, and --full takes no result from a job's layer", async () => {
+  const s = await vmJob(core({ gate: ["test ! -e was.log && echo g > was.log"], test: "test ! -e t.log && test ! -e /fx/out/x && echo t > t.log && echo x > /fx/out/x", build: "echo b >> built.log" }));
+  assert.equal(step((await s.check()).r, "test").layer, "base");
+  commit(s.jobWt, { "src/types.ts": "c\n" });
+  const own = await s.check([], 1);
+  assert.deepEqual([step(own.r, "gate").layer, step(own.r, "gate").code, step(own.r, "test").code], ["job", 1, 0], "the job's layer has what its build VM left");
+  const full = await s.check(["--full"]);
+  assert.deepEqual(full.r.steps.map((/** @type {any} */ x) => [x.kind, x.layer, x.reused]), [["gate", "base", undefined], ["build", "base", undefined], ["test", "base", undefined]]);
+  commit(s.jobWt, { "README.md": "x\n" });
+});
+
+test("AC15b a green step from the base counts again on the same code, also for --full; one of the host never", async () => {
+  const s = await vmJob(core({}));
+  const [first] = [(await s.check()).r], again = (await s.check(["--full"])).r;
+  assert.deepEqual([step(again, "test").reused, again.clean], [`check-${first.n}`, true]);
+  assert.match(await s.text(["--full"]), /already checked/);
+  const file = join(s.jobDir, `check-${first.n}.json`), was = JSON.parse(readFileSync(file, "utf8"));
+  for (const n of [first.n, again.n]) {
+    delete was.steps[0].place;
+    writeFileSync(join(s.jobDir, `check-${n}.json`), JSON.stringify({ ...was, n }));
+  }
+  assert.equal(step((await s.check(["--full"])).r, "test").reused, undefined);
+});
+
+test("AC7 test steps run side by side when there is room, else one after the other: the same result and log", async () => {
+  const wait = (/** @type {string} */ me) => `echo ${me}-begins; echo ${me}-ends`;
+  const config = { ...CONFIG, vm: VM, components: { a: { paths: ["src/**"], test: wait("a"), e2e: "echo e-begins; echo e-ends" }, b: { paths: ["src/**"], test: wait("b") } } };
+  /** @type {any[]} */
+  const seen = [];
+  for (const machine of [{ cores: 24, memoryGb: 62 }, { cores: 2, memoryGb: 4 }]) {
+    const s = await vmJob(config, { machine }), { r, log } = await s.check();
+    seen.push([r.steps.map((/** @type {any} */ x) => [x.component, x.kind, x.code]), log().replace(/\d+(\.\d+)?s/g, "Ns").replace(/^# factory check.*$/m, "").match(/^\S+-(begins|ends)$/gm)]);
+  }
+  assert.deepEqual(seen[0], seen[1]);
+  assert.deepEqual(seen[0], [[["a", "test", 0], ["a", "e2e", 0], ["b", "test", 0]], ["a-begins", "a-ends", "e-begins", "e-ends", "b-begins", "b-ends"]]);
+});
+
+test("AC7 two test VMs are there at the same time", async () => {
+  // Each waits for the other's VM.
+  const both = `i=0; while [ "$(ls ${msb.state}/vms | wc -l)" -lt 2 ]; do i=$((i+1)); [ $i -lt 200 ] || exit 9; sleep 0.05; done; sleep 0.3`;
+  const s = await vmJob({ ...CONFIG, vm: VM, components: { a: { paths: ["src/**"], test: both }, b: { paths: ["src/**"], test: `${both} ` } } });
+  assert.equal((await s.check()).r.ok, true);
+});
+
+test("AC4 setup runs only when its lockfile changed, and is in the layer after that", async () => {
+  const s = await vmJob({ ...CONFIG, vm: VM, components: { core: { paths: ["src/**", LOCK], setup: `cat ${LOCK} >> installed.log`, test: "cat installed.log" } } }, { files: { [LOCK]: "one\n" } });
+  assert.equal(step((await s.check()).r, "setup").reused, "the layer");
+  commit(s.jobWt, { [LOCK]: "two\n" });
+  const second = await s.check();
+  assert.deepEqual([step(second.r, "setup").reused, step(second.r, "setup").code], [undefined, 0]);
+  assert.match(second.log(), /one\ntwo\n/);
+  commit(s.jobWt, { "src/types.ts": "d\n" });
+  const third = await s.check();
+  assert.deepEqual([step(third.r, "setup").reused, step(third.r, "test").layer], ["the layer", "job"]);
+});
+
+test("AC2 edits during the check change nothing about it", async () => {
+  const s = await vmJob(core({ test: "cat src/types.ts" }));
+  commit(s.jobWt, { "factory/project.json": JSON.stringify(core({ gate: [`echo later > '${join(s.jobWt, "src/types.ts")}'`], test: "cat src/types.ts" })) });
+  const { r, log } = await s.check();
+  assert.deepEqual([r.ok, r.clean], [true, true]);
+  assert.match(log(), /\[core test\]\nb\n/);
+  assert.equal(readFileSync(join(s.jobWt, "src/types.ts"), "utf8"), "later\n");
+});

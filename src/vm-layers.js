@@ -51,7 +51,7 @@ export function layersOf(ctx, repo) {
 }
 
 /** What decides which system is in a VM. The rest of `vm` counts at each start. @param {VmSettings} vm */
-const systemKey = ({ image, setup, diskGb }) => hash([1, image, setup, diskGb]);
+export const systemKey = ({ image, setup, diskGb }) => hash([1, image, setup, diskGb]);
 
 /** @param {{id: any, at: number}} user */
 const isUsing = ({ id, at }) => !(isGone(id) ?? Date.now() - at > UNKNOWN_MS);
@@ -110,9 +110,9 @@ function hold(ctx, repo, item) {
 
 /**
  * Saves a VM as a layer and holds it. It is in the list before the snapshot is made, so one that is killed meanwhile leaves nothing unknown.
- * @param {Ctx} ctx @param {string} repo @param {string} vmName @param {Omit<Layer, "name"|"usedKb"|"base"> & {base?: string}} about @returns {Promise<Held>}
+ * @param {Ctx} ctx @param {string} repo @param {string} vmName @param {Omit<Layer, "name"|"usedKb"|"base"> & {base?: string}} about @param {boolean} [passing] @returns {Promise<Held>}
  */
-async function save(ctx, repo, vmName, about) {
+async function save(ctx, repo, vmName, about, passing = false) {
   const name = `${VM_PREFIX}${layersOf(ctx, repo).id}-l${randomBytes(5).toString("hex")}`;
   const df = await runInVm(ctx, vmName, "sync; df -Pk /", { root: true, cwd: "/" }), usedKb = Number(df.stdout.trim().split("\n").at(-1)?.split(/\s+/)[2]) || 0;
   const held = await inState(ctx, repo, (state) => {
@@ -128,17 +128,18 @@ async function save(ctx, repo, vmName, about) {
   }
   await inState(ctx, repo, (state) => {
     for (const i of state.items) {
-      if (i.name === name) i.ready = true;
-      else if (about.kind !== "base" && i.kind === about.kind && i.job === about.job && (i.task ?? null) === (about.task ?? null)) i.old = true;
+      if (i.name === name) Object.assign(i, { ready: true }, passing ? { old: true } : {});
+      else if (!passing && about.kind !== "base" && i.kind === about.kind && i.job === about.job && (i.task ?? null) === (about.task ?? null)) i.old = true;
     }
   });
   return held;
 }
 
 /** The layer of a job or task after its build. @param {Ctx} ctx
- *  @param {{repo: string, from: Layer, vmName: string, job: string, task: string|null, setups: Record<string, string>}} built @returns {Promise<Held>} */
-export async function keepLayer(ctx, { repo, from, vmName, job, task, setups }) {
-  const held = await save(ctx, repo, vmName, { kind: task === null ? "job" : "task", base: from.base, system: from.system, job, task, setups });
+ *  @param {{repo: string, from: Layer, vmName: string, job: string, task: string|null, setups: Record<string, string>, passing?: boolean}} built
+ *   `passing`: only for the tests of this check, nobody else starts from it @returns {Promise<Held>} */
+export async function keepLayer(ctx, { repo, from, vmName, job, task, setups, passing = false }) {
+  const held = await save(ctx, repo, vmName, { kind: task === null ? "job" : "task", base: from.base, system: from.system, job, task, setups }, passing);
   await collect(ctx, repo);
   return held;
 }

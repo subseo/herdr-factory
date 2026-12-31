@@ -14,8 +14,8 @@ import { GUEST, runInVm, vmHome } from "./vm.js";
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /**
  * `state`: a commit with everything in the worktree, `head`: the worktree's own; the same one when nothing is uncommitted (`clean`). `tree`: names the
- * content. `src`, `objects`: the folders the VM reads. `files`: path → blob. `dispose`: removes what was written for it.
- * @typedef {{src: string, objects: string, state: string, head: string, main: string, tree: string, clean: boolean, branch: string, mainBranch: string,
+ * content. `folder`: the check's own, which goes with `dispose`; `src`, `objects`: the folders the VM reads. `files`: path → blob. `dispose`: removes what was written for it.
+ * @typedef {{folder: string, src: string, objects: string, state: string, head: string, main: string, tree: string, clean: boolean, branch: string, mainBranch: string,
  *   git: (args: string[]) => Promise<string>, files: () => Promise<Map<string, string>>, dispose: () => Promise<void>}} CodeState
  */
 
@@ -70,7 +70,7 @@ export async function snapshotCode(ctx, dir, { branch, mainBranch, commit }) {
     for (const [name, sha] of Object.entries({ state, head, main })) await writeFile(join(src, "refs/heads", name), `${sha}\n`);
     // As the VM sees it; on this machine every call gets the folder by its environment.
     await writeFile(join(src, "objects/info/alternates"), `${GUEST.objects}\n`);
-    return { src, objects, state, head, main, tree, clean: state === head, branch, mainBranch, git: inSrc, dispose,
+    return { folder, src, objects, state, head, main, tree, clean: state === head, branch, mainBranch, git: inSrc, dispose,
       files: async () => new Map((await inSrc(["ls-tree", "-r", "-z", "--full-tree", state])).split("\0").filter(Boolean).map((line) => {
         const tab = line.indexOf("\t");
         return [line.slice(tab + 1), line.slice(0, tab).split(" ")[2]];

@@ -18,6 +18,7 @@ import { blockedAt, copyPlainFile, filesBelow, readPlainText, someOf } from "./f
  * What a step with `rerun` needs for its two runs. `env`: for both of them.
  * @typedef {object} SecondRun
  * @property {Record<string, string>} env
+ * @property {string} folder  the folder of the list
  * @property {(look: Look) => Promise<void>} open  right before the first run: makes the empty folder
  * @property {(code: number) => Promise<string|null>} unusable  after a first run that was red with `code`: why its list cannot be used, whatever
  *   the code is now. Sets its screenshots aside
@@ -110,6 +111,7 @@ export function secondRuns(ctx, start) {
         return changed.length || !same ? `${changed.length ? someOf(changed, 3) : "tracked files"} changed during the first run` : null;
       };
       return {
+        folder: list,
         env: { FACTORY_RERUN_DIR: list, PLAYWRIGHT_LAST_RUN_OUTPUT_FILE: playwright },
         open: async (look) => {
           await rm(dir, { recursive: true, force: true });

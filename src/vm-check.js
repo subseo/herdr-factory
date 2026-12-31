@@ -1,0 +1,165 @@
+// factory check in microVMs, for a project with `vm`. The check is about the worktree as it is at its start, copied into a git tree of its own
+// (src/vm-code.js): what somebody edits meanwhile changes nothing about it, and no step writes into the worktree.
+import { appendFile, mkdir, realpath } from "node:fs/promises";
+import { join } from "node:path";
+import { asWhole, inComponent, stepKey } from "./affected.js";
+import { ownStart } from "./based-on.js";
+import { checkOutputs, lastFullCheck, reserveLog, writePartial, writeResult } from "./check-partial.js";
+import { reusableSteps } from "./check-reuse.js";
+import { copyScreenshots, foundShots, reviewerShots } from "./check-shots.js";
+import { chooseSteps, settleSteps } from "./check-steps.js";
+import { firstLine, stepLines, stillLater } from "./check-text.js";
+import { CLEAN_TREE, fingerprint } from "./code-state.js";
+import { keysOf } from "./component-keys.js";
+import { loadJobConfig, validateConfig } from "./config.js";
+import { FactoryError } from "./errors.js";
+import { someOf } from "./files.js";
+import { slotRank } from "./night.js";
+import { dirtyFiles, git, headSha } from "./repo.js";
+import { secondRuns } from "./rerun.js";
+import { tasksBehind } from "./task-changes.js";
+import { uiRuns } from "./ui-run.js";
+import { vmReady } from "./vm.js";
+import { snapshotCode } from "./vm-code.js";
+import { sweepLayers, systemKey } from "./vm-layers.js";
+import { runInVms } from "./vm-steps.js";
+
+/** @typedef {import("./ctx.js").Ctx} Ctx */
+/** @typedef {import("./commands/check.js").StepResult} StepResult */
+/** @typedef {import("./check-steps.js").Check} Check */
+
+/** How often the code is read again when it changes at the same moment. */
+const LOOKS = 3;
+
+/**
+ * Reads the code and what a check needs to know of the worktree beside it, both of the same moment.
+ * @template T @param {Ctx} ctx @param {string} dir @param {{branch: string, mainBranch: string}} names
+ * @param {(code: import("./vm-code.js").CodeState) => Promise<T>} read @returns {Promise<{code: import("./vm-code.js").CodeState, read: T}>}
+ */
+async function readCode(ctx, dir, names, read) {
+  for (let look = 1; ; look++) {
+    const code = await snapshotCode(ctx, dir, names);
+    let same = false;
+    try {
+      const got = await read(code), after = await snapshotCode(ctx, dir, names);
+      same = after.tree === code.tree && after.head === code.head;
+      await after.dispose();
+      if (same) return { code, read: got };
+    } finally { if (!same) await code.dispose(); }
+    if (look === LOOKS) throw new FactoryError("the worktree changes all the time: run the check again when nobody writes there", 3);
+  }
+}
+
+/**
+ * @param {Ctx} ctx
+ * @param {Omit<Check, "config"> & {vm: import("./config.js").VmSettings, main: import("./config.js").ProjectConfig|null, board: import("./board.js").Board, prefix: string, since: number, all: boolean}} opts
+ *   `main`: REPO's config; `since`: when the check began, its place in line
+ * @returns {Promise<{code: number, data: object, text: string}>}
+ */
+export async function checkInVms(ctx, { vm, main: readable, board, prefix, since, all, ...about }) {
+  const { repo, dir, jobDir, job, taskId, full, command } = about, id = job.id;
+  await vmReady(ctx);
+  await sweepLayers(ctx, repo);
+  const repoConfig = readable ?? validateConfig({ version: 1 }), system = systemKey(vm);
+  const last = full ? await lastFullCheck(jobDir, prefix) : null, now = await headSha(ctx, dir);
+  if (last?.ok && last.place === "vm" && last.clean === true && last.head === now && last.system === system && last.tree === await fingerprint(ctx, dir))
+    return { code: 0, data: { skipped: `already checked at ${now.slice(0, 7)} (${prefix}${last.n}.json)`, head: now, ok: true }, text: `already checked at ${now.slice(0, 7)}: ${prefix}${last.n}.json is green` };
+  const branch = (await git(ctx, ["branch", "--show-current"], dir)).trim() || job.branch;
+  const { code, read } = await readCode(ctx, dir, { branch, mainBranch: repoConfig.mainBranch }, async (code) => {
+    const config = await loadJobConfig(repo, dir), check = { ...about, config }, chosen = await chooseSteps(ctx, check);
+    // What a live run left in the worktree is no uncommitted change.
+    const outputs = new Set([...await checkOutputs(jobDir, dir)].filter((f) => !inComponent(config, f)));
+    const clean = await fingerprint(ctx, dir, outputs) === CLEAN_TREE;
+    const keys = keysOf(config, await code.files());
+    const settled = await settleSteps(ctx, check, { chosen: chosen.chosen, fewer: chosen.fewer, all, repoConfig: readable, defaults: repoConfig,
+      reusableOf: (steps) => reusableSteps(jobDir, { steps, full, dir, treeId: code.tree, keys: full ? {} : keys, task: taskId, system }) });
+    return { config, ...chosen, ...settled, keys, clean, tree: await fingerprint(ctx, dir), dirty: clean ? [] : (await dirtyFiles(ctx, dir)).filter((f) => !outputs.has(f)) };
+  });
+  try {
+    const { config, components, picked, choices, players, whyWhole, steps, later, reusable, keys, clean, tree, dirty } = read, { head } = code;
+    await mkdir(jobDir, { recursive: true });
+    const { n, log, run } = await reserveLog(jobDir, prefix), ofCode = { treeId: code.tree, componentKeys: keys };
+    await appendFile(log, `# ${command} at ${head}\n`);
+    const ui = uiRuns({ repo, jobDir, check: `${prefix}${n}`, head, players, choices, ofJob: !taskId });
+    const seconds = secondRuns(ctx, join(jobDir, `rerun-${prefix}${n}`)), pictures = reviewerShots(ctx, jobDir, taskId, seconds);
+    const keepOrTell = async (/** @type {Promise<void>|undefined} */ work) => {
+      await work?.catch((e) => ctx.err(`what the UI tests used could not be kept (${/** @type {Error} */ (e).message.split("\n")[0]})`));
+    };
+    const ownE2e = (/** @type {{component: string|null, kind: string}} */ st) => st.kind === "e2e" && (!st.component || picked.includes(st.component));
+
+    /** @type {Map<string, StepResult>} */
+    const reused = new Map();
+    for (const step of steps) {
+      const source = reusable(step);
+      if (!source) continue;
+      await appendFile(log, `\n$ ${step.command}  [${step.component ?? "repo"} ${step.kind}]\n→ reused from ${source.name}${source.byKey ? " (same component files)" : ""}\n`);
+      if (!source.cut) await keepOrTell(ui.reused(step));
+      reused.set(stepKey(step), { ...source.cut ? step : asWhole(step), place: "vm", layer: /** @type {StepResult["layer"]} */ (source.layer), system, code: 0, seconds: 0, reused: source.name, ...(source.byKey ? { byKey: true } : {}),
+        ...(step.rerun === undefined ? {} : { whole: source.whole }), ...(source.flaky ? { flaky: source.flaky } : {}), ...source.code });
+    }
+    // A setup is needed only for what still runs of its component.
+    for (const step of steps.filter((st) => st.kind === "setup")) {
+      const others = steps.filter((st) => st.component === step.component && st.kind !== "setup").map((st) => reused.get(stepKey(st)));
+      if (others.length && others.every(Boolean)) reused.set(stepKey(step), { ...step, place: "vm", code: 0, seconds: 0, reused: String(others[0]?.reused) });
+    }
+    const toRun = steps.filter((st) => !reused.has(stepKey(st)));
+
+    /** By stepKey, of the test steps that run: what keeps their recordings, and the folder with what their last run left.
+     *  @type {Map<string, ReturnType<typeof ui.of>>} */
+    const parts = new Map();
+    /** @type {Map<string, string>} */
+    const left = new Map();
+    /** @type {import("./vm-steps.js").Plan["extras"]} */
+    const extras = (step, files) => {
+      const key = stepKey(step), glob = ownE2e(step) ? config.screenshots : null, why = whyWhole.get(key);
+      const second = seconds.of(step, { files: async () => ({ tracked: new Map(), untracked: new Map() }), whyWhole: why, keepShots: glob ? async (to) => {
+        const { failed } = await copyScreenshots(await foundShots(join(files(), "work"), glob), to), [error] = [...failed.folder, ...failed.files];
+        if (error) throw error;
+      } : null });
+      parts.set(key, ui.of(step, second?.env.PLAYWRIGHT_LAST_RUN_OUTPUT_FILE));
+      return { ui: parts.get(key), second, whyWhole: why, glob };
+    };
+    /** All of this check's so far: each fill takes the place of the last one. @param {string} glob */
+    const fillShots = async (glob) => {
+      const shots = (await Promise.all([...left.values()].map((folder) => foundShots(join(folder, "work"), glob)))).flat();
+      await pictures.fill([...new Map(shots.map((shot) => [shot.name, shot])).values()]);
+    };
+    /** @type {object[]} */
+    const finished = [];
+    const owner = { job: id, task: taskId ?? null, project: await realpath(repo).catch(() => repo), rank: slotRank(board, job, ctx.now()), since };
+    /** @type {Awaited<ReturnType<typeof runInVms>>} */
+    let ran = { results: new Map(), notRun: [], waitedMs: 0 };
+    try {
+      if (toRun.length) ran = await runInVms(ctx, { repo, config, main: repoConfig, vm, code, full, steps: toRun, owner, log, run, extras, done: async (result, files) => {
+        await keepOrTell(parts.get(stepKey(result))?.done(result));
+        if (files !== null && config.screenshots) {
+          left.set(stepKey(result), files);
+          await fillShots(config.screenshots);
+        }
+        finished.push({ ...result, ...ofCode, shots: pictures.now().shots });
+        await writePartial(jobDir, prefix, { n, dir, left: [], steps: finished });
+      } });
+    } finally {
+      await seconds.remove();
+      await ui.remove();
+    }
+    const isTest = (/** @type {{kind: string}} */ st) => st.kind === "test" || st.kind === "e2e";
+    const results = steps.flatMap((step) => {
+      // The builds of a component stand before its first test.
+      const isFirst = isTest(step) && steps.find((st) => isTest(st) && st.component === step.component) === step;
+      return [...isFirst ? [...ran.results.values()].filter((r) => r.kind === "build" && r.component === step.component) : [], reused.get(stepKey(step)) ?? ran.results.get(stepKey(step)) ?? []].flat();
+    });
+    const ok = results.every((r) => r.code === 0) && !ran.notRun.length;
+    await pictures.fromEarlier(results.filter((r) => r.reused && ownE2e(r)).map((r) => reusable(r)?.shots).find(Boolean));
+    const { screenshots, shots } = pictures.now(), leftOver = stillLater(later, results);
+    const behind = taskId || ok ? new Map() : await tasksBehind(ctx, dir, { job: id, from: await ownStart(ctx, dir, job, config.mainBranch), config });
+    const tasksOf = (/** @type {StepResult} */ r) => r.code !== 0 && r.component !== null && behind.get(r.component) || null;
+    const data = { n, place: "vm", system, full, waitedMs: ran.waitedMs, components, steps: results.map((r) => { const tasks = tasksOf(r); return tasks ? { ...r, tasks } : r; }), ...(leftOver.length ? { later: leftOver } : {}),
+      ...(ran.notRun.length ? { notRun: ran.notRun } : {}), ok, flaky: results.filter((r) => r.flaky).map((r) => r.command), head, clean, left: [], tree, dir, ...ofCode, shots, log, screenshots };
+    await writeResult(jobDir, prefix, data);
+    const text = [firstLine(`${prefix}${n}`, { ok, results, later: leftOver, screenshots }), ...stepLines({ results, choices, later: leftOver, config: repoConfig, tasksOf, notRun: ran.notRun }),
+      ...full && !clean ? [`  uncommitted changes in the worktree${dirty.length ? ` (${someOf(dirty, 5)})` : ""}: factory merge does not take this check – commit them, then run factory check ${id} --full again`] : [],
+      `log: ${log}`];
+    return { code: ok ? 0 : 1, data, text: text.join("\n") };
+  } finally { await code.dispose(); }
+}

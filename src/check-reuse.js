@@ -5,8 +5,8 @@ import { greenSteps } from "./check-partial.js";
 /** @typedef {import("./affected.js").Step} Step */
 /** @typedef {import("./check-partial.js").Code} Code */
 /** The earlier check a step is reused from. `byKey`: it never ran on this exact code, only on the same component files. `whole`: the run
- *  that made it green was the whole step. `cut`: it ran only some of its tests, the same ones this check would run.
- *  @typedef {{name: string, code: Code, shots: string|null, byKey: boolean, whole: boolean, cut: boolean, flaky?: {code: number}}} Source */
+ *  that made it green was the whole step. `layer`: of one that ran in a VM. `cut`: it ran only some of its tests, the same ones this check would run.
+ *  @typedef {{name: string, code: Code, shots: string|null, byKey: boolean, whole: boolean, cut: boolean, layer?: unknown, flaky?: {code: number}}} Source */
 
 /**
  * Green steps of an earlier check of this job, also one that ended early, in any of its worktrees: by stepKey.
@@ -20,7 +20,10 @@ import { greenSteps } from "./check-partial.js";
  * code: it stays marked byKey, and --full and the repo gate never take it. A step keeps the code it
  * really ran on, however often it is reused: what later steps write is not code it saw. Steps that ran on this
  * tree win. setup installs into its own folder: it is reused only from a check in the same dir.
- * @param {string} jobDir @param {{steps: Step[], full: boolean, dir: string, treeId: string, keys: Record<string, string>, task?: string}} check
+ * A result of this machine never counts in a VM, nor the other way round; one of a VM needs the same system in it, and for --full it must have started
+ * from the base: a job's or task's layer has what earlier builds left. What a setup installs is in the layer or not, no result says it.
+ * @param {string} jobDir @param {{steps: Step[], full: boolean, dir: string, treeId: string, keys: Record<string, string>, task?: string, system?: string}} check
+ *   `system`: of a check in VMs, names what is in them (src/vm-layers.js)
  * @returns {Promise<(step: Step) => Source|undefined>} the earlier check a step is reused from; undefined: it runs
  */
 export async function reusableSteps(jobDir, check) {
@@ -30,7 +33,8 @@ export async function reusableSteps(jobDir, check) {
   /** @type {Map<string, Source>} */
   const green = new Map();
   for (const { name, step: st, dir: ranIn, shots, ...code } of await greenSteps(jobDir)) {
-    const whole = st.rerun === undefined || st.whole === true;
+    const whole = st.rerun === undefined || st.whole === true, inVm = st.place === "vm";
+    if (inVm !== (check.system !== undefined) || (inVm && (st.system !== check.system || st.kind === "setup" || (full && st.layer !== "base")))) continue;
     if ((st.kind === "setup" && ranIn !== dir) || (!whole && (full || st.rerun !== rerunNow.get(stepKey(st))))) continue;
     const cut = isCut(st), now = cutNow.get(stepKey(st));
     if (cut && (full || !now || now.task !== check.task || st.cut?.task !== now.task || st.cut.key !== now.key)) continue;
@@ -39,7 +43,7 @@ export async function reusableSteps(jobDir, check) {
     if (green.has(stepKey(st)) && (byKey || !green.get(stepKey(st))?.byKey)) continue;
     // No result has the flake of a check that ended early yet: this one takes it, for factory followups.
     const flake = !st.reused && name.startsWith("partial-") ? st.flaky?.code : undefined;
-    green.set(stepKey(st), { name, code, shots, byKey, whole, cut, ...(typeof flake === "number" ? { flaky: { code: flake } } : {}) });
+    green.set(stepKey(st), { name, code, shots, byKey, whole, cut, ...(inVm ? { layer: st.layer } : {}), ...(typeof flake === "number" ? { flaky: { code: flake } } : {}) });
   }
   // setup is skipped only when nothing else of its component runs.
   const stale = new Set(steps.filter((st) => st.kind !== "setup" && !green.has(stepKey(st))).map((st) => st.component));

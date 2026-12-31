@@ -190,6 +190,7 @@ export function uiRuns({ repo, jobDir, check, head, players, choices, ofJob }) {
         return options ? player.add(options) : step.command;
       };
       return {
+        folder,
         /** For all its runs. A step with `rerun` has a file of its own for the red tests, which wins. */
         env: { FACTORY_TEST_MAP: lines, PLAYWRIGHT_LAST_RUN_OUTPUT_FILE: last, ...(choice.list ? { FACTORY_TEST_LIST: list } : {}),
           ...(choice.skip.length ? { FACTORY_TEST_LIST_INVERT: skip } : {}) },
