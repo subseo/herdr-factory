@@ -1,7 +1,7 @@
 // What the result files in factory/jobs say about the steps of this repo: how long each really takes (the median of its newest runs; factory
 // doctor compares it with the step's queue), and which need much room for their temp files. Never throws for a file it cannot use.
 import { lstat, readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { isCut, stepKey } from "./affected.js";
 import { readResult } from "./check-partial.js";
 import { LAST_RUNS, neededMuch } from "./ram-temp.js";
@@ -29,7 +29,10 @@ async function resultFiles(jobs, partial) {
   if (!(await lstat(jobs).then((s) => s.isDirectory(), () => false))) return [];
   // isDirectory is false for a link: a linked JOB is not read.
   const dirs = (await readdir(jobs, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory()).map((e) => join(jobs, e.name));
-  return newestFiles(dirs, partial ? /^(?:partial-)?check-.*\.json$/ : /^check-.*\.json$/);
+  const files = await newestFiles(dirs, partial ? /^(?:partial-)?check-.*\.json$/ : /^check-.*\.json$/);
+  // A partial file that could not be removed beside its result has the same steps.
+  const final = new Set(partial ? files.map((f) => f.path) : []);
+  return files.filter((f) => !basename(f.path).startsWith("partial-") || !final.has(join(dirname(f.path), basename(f.path).slice("partial-".length))));
 }
 
 /** @param {number[]} values not empty */
@@ -69,7 +72,7 @@ export function wholeRun(step) {
   const { code, timedOut, reused, runs, seconds, rerun } = step;
   if (reused || isCut(step) || (code !== 0 && timedOut !== true)) return null;
   const time = !Array.isArray(runs) ? seconds : rerun ? longest(runs) : runs.at(-1);
-  return typeof time === "number" && Number.isFinite(time) ? time : null;
+  return typeof time === "number" && Number.isFinite(time) && time >= 0 ? time : null;
 }
 
 /**

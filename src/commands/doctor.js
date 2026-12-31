@@ -270,7 +270,7 @@ register("doctor", {
     hints.push(...bigGuideHint(await readPlainText(join(repo, "factory/architecture.md"))));
     if (config) {
       const steps = await measuredSteps(repo, config);
-      hints.push(...await stepTimeHints(config, repo, steps), ...await testMapHints(config, repo, steps), ...await spentHints(repo, ctx.now().getTime()));
+      hints.push(...await stepTimeHints(config, repo, steps), ...await testMapHints(config, repo, steps), ...await spentHints(repo, steps, ctx.now().getTime()));
     }
     // A hint: without the hook this repo's sessions only come back as shells after a reboot.
     if (user.resume === true && (!hasResumeHooks(settings) || !(await exists(join(repo, ".claude/hooks/factory-resume.mjs")))))

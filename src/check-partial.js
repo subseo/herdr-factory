@@ -24,6 +24,10 @@ export const readResult = async (path) => await isRegularFile(path) ? object(awa
 /** @param {string} jobDir @param {RegExp} re */
 const filesIn = async (jobDir, re) => (await readdir(jobDir).catch(() => /** @type {string[]} */ ([]))).filter((f) => re.test(f)).sort();
 
+/** The code a step ran on: one that ran on other code than its check ended on names its own. @param {Record<string, unknown>} result @param {Record<string, unknown>} step
+ *  @returns {{treeId?: unknown, componentKeys?: unknown}} */
+export const codeOf = (result, step) => "treeId" in step ? step : result;
+
 /** @param {string} dir @param {string} prefix e.g. "check-" or "check-t1-a-" */
 export async function numbers(dir, prefix) {
   const re = new RegExp(`^${prefix.replace(/[-]/g, "\\-")}(\\d+)\\.json$`);
@@ -81,7 +85,7 @@ export async function greenSteps(jobDir) {
     for (const entry of Array.isArray(result?.steps) ? result.steps : []) {
       const step = object(entry);
       if (step?.code !== 0 || typeof step.command !== "string") continue;
-      const { treeId, componentKeys } = "treeId" in step ? step : result ?? {};
+      const { treeId, componentKeys } = codeOf(result ?? {}, step);
       const keys = object(componentKeys) ?? {};
       if (typeof treeId !== "string" && (treeId !== null || !Object.keys(keys).length)) continue;
       out.push({ name: text(step.reused) ?? f.slice(0, -".json".length), dir: text(result?.dir), treeId, componentKeys: keys,

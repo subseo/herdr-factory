@@ -1309,9 +1309,9 @@ slower than before: app test takes 7 min, 3 min in the 7 days before: 380 min mo
 
 - **The steps**, the most minutes first, at most 15. The minutes are those of all runs, also red ones and the finished steps of a check that was stopped. `reused` steps did not run, `picked` ones ran
   [only some UI tests](#which-ui-tests-a-task-check-runs). The median is that of whole runs that were green or hit the time limit.
-- **`ran again unchanged`**: a whole run of the step was green on the same component files before (a `gate` of the repo: on the same tree), in any job. `--full` checks do that on purpose. Many minutes
+- **`ran again unchanged`**: a whole run of the step was green on the same component files before (a `gate` of the repo: on the same tree), in any job. A `setup` never counts: each worktree needs its own. `--full` checks repeat on purpose. Many minutes
   outside of them mean that jobs check the same code beside each other.
-- **`slower than before`**: the median is at least twice that of as many days before, with 3 runs or more on both sides, and at least 10 minutes were lost. New tests, a busier machine or a slow disk can be the
+- **`slower than before`**: the median is at least twice that of as many days before, with 3 runs or more on both sides, and at least 10 minutes were lost; at most 5 get a line. New tests, a busier machine or a slow disk can be the
   reason: the logs of an old and a new check show which.
 
 `factory doctor` names the largest of these findings of the last 7 days as a hint, from 30 minutes on and without what `--full` checks repeat.

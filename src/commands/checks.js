@@ -8,7 +8,7 @@ import { checksLine, machineChecks, stepText, timeText } from "../running-checks
 import { holderLabel } from "../slots.js";
 import { repoRoot } from "../repo.js";
 import { duration } from "../step-queue.js";
-import { slowerText, spentTime } from "../time-spent.js";
+import { slowerText, spentTime, stepName } from "../time-spent.js";
 
 /** @typedef {import("../running-checks.js").Entry} Entry */
 
@@ -48,14 +48,12 @@ const withoutCommand = ({ work, ...entry }) =>
 /** The days --spent looks at without a number, and the most it takes. */
 const DAYS = 7, MAX_DAYS = 90;
 /** So many steps get a line of their own. */
-const MAX_STEPS = 15;
+const MAX_STEPS = 15, MAX_SLOWER = 5;
 
 /** Minutes for the eye. @param {number} n */
 const min = (n) => `${Math.round(n)} min`;
 /** @param {number} n @param {string} what */
 const some = (n, what) => n ? `${n} ${what}` : "";
-/** @param {{component: string|null, kind: string}} step */
-const nameOf = ({ component, kind }) => `${component ?? "repo"} ${kind}`;
 
 /** @param {import("../time-spent.js").Spent} spent @returns {string[]} */
 function spentLines({ days, checks, minutes, steps, again, slower }) {
@@ -63,12 +61,13 @@ function spentLines({ days, checks, minutes, steps, again, slower }) {
   if (!steps.length) return [`${last}: no check has a result`];
   const more = steps.slice(MAX_STEPS);
   return [`${last}: ${min(minutes)} in ${checks} check${checks === 1 ? "" : "s"}`,
-    ...columns(steps.slice(0, MAX_STEPS).map((s) => [nameOf(s), min(s.minutes), `${s.runs} run${s.runs === 1 ? "" : "s"}`, some(s.red, "red"), some(s.reused, "reused"), some(s.picked, "picked"),
+    ...columns(steps.slice(0, MAX_STEPS).map((s) => [stepName(s), min(s.minutes), `${s.runs} run${s.runs === 1 ? "" : "s"}`, some(s.red, "red"), some(s.reused, "reused"), some(s.picked, "picked"),
       s.median === null ? "" : `median ${duration(s.median)}`, cut(oneLine(s.command), 2 * MAX_CELL)])),
     ...more.length ? [`and ${more.length} more step${more.length === 1 ? "" : "s"}: ${min(more.reduce((n, s) => n + s.minutes, 0))}`] : [],
     ...again.minutes >= 1 ? [`ran again unchanged: ${min(again.minutes)} on files that were green before${again.full >= 1 ? `, ${Math.round(again.full)} of them in --full checks, which repeat everything` : ""}`
-      + ` (most: ${oneLine(nameOf(again.steps[0]))} ${min(again.steps[0].minutes)})`] : [],
-    ...slower.map((s) => `slower than before: ${slowerText(s, days)} (${cut(oneLine(s.command), 2 * MAX_CELL)})`)];
+      + ` (most: ${stepName(again.steps[0])} ${min(again.steps[0].minutes)})`] : [],
+    ...slower.slice(0, MAX_SLOWER).map((s) => `slower than before: ${slowerText(s, days)} (${cut(oneLine(s.command), 2 * MAX_CELL)})`),
+    ...slower.length > MAX_SLOWER ? [`and ${slower.length - MAX_SLOWER} more step${slower.length - MAX_SLOWER === 1 ? " is" : "s are"} slower`] : []];
 }
 
 register("checks", {
