@@ -26,6 +26,12 @@ async function project(files, components, more = {}) {
       assert.equal(await main([...args, "--json"], c), code, [...c.output, ...c.errors].join("\n"));
       return lastJson(c);
     },
+    /** What a person reads. @param {string[]} args @param {number} code */
+    async text(args, code) {
+      const c = ctx();
+      assert.equal(await main(args, c), code);
+      return c.output.join("\n");
+    },
     vm: () => JSON.parse(readFileSync(join(repo, "factory/project.json"), "utf8")).vm,
     found: async () => (await vmFor(ctx(), repo, validateConfig({ version: 1, components }))) };
 }
@@ -79,6 +85,7 @@ test("AC13 AC17 init writes vm that is off, try runs every step of main in VMs, 
   const red = await s.run(["vm", "try"], 1);
   assert.deepEqual(red.steps.filter((/** @type {any} */ st) => st.code !== 0).map((/** @type {any} */ st) => st.component), ["ui"]);
   assert.match(readFileSync(red.log, "utf8"), /test -f ui\/tool/);
+  assert.match(await s.text(["vm", "try"], 1), /a tool that is missing or has another version than on this machine goes into vm\.setup/);
   commit(s.repo, { "ui/tool": "x\n" });
   assert.equal((await s.run(["vm", "try"])).ok, true);
   assert.deepEqual(msb.vms(), []);

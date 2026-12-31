@@ -1355,7 +1355,7 @@ You need [microsandbox](https://docs.microsandbox.dev) 0.8 (`msb`; the factory n
 
 **Move a project over**
 1. `factory vm init` writes `vm` into `factory/project.json`, from the stack it finds (Rust, Node with pnpm and Playwright, Python, Go, containers), and commits it. It is still off.
-2. `factory vm try` runs every step of the main branch in VMs, as a `--full` check would, and says what is red there. Mostly a tool is missing: add its installation to `vm.setup`, commit, try again.
+2. `factory vm try` runs every step of the main branch in VMs, as a `--full` check would, and says what is red there. Mostly a tool is missing, or the image has another version of it than your machine (`shellcheck`, a linter): add its installation, with the version you need, to `vm.setup`, commit, try again.
 3. `factory vm on`. From then on every check of the project runs in VMs. An open job goes on on the machine until it has main in its branch (`factory job rebase <job>`); its checks say so.
 
 `factory init` does step 1 in a new project when `msb` and KVM are there. `factory vm off` goes back. Without `msb` or KVM a check of a project whose `vm` is on stops with exit 3 and says what helps: it never runs on the

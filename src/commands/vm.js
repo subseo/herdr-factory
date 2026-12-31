@@ -83,7 +83,7 @@ async function tryAll(ctx, repo) {
     return { code: ok ? 0 : 1, data: { ok, steps: all, notRun, log },
       text: [`factory vm try: ${ok ? "every step is green in VMs" : `${red.length} red${notRun.length ? `, ${notRun.length} not run` : ""}, ${all.length - red.length} green`}`,
         ...stepLines({ results: all, choices: new Map(), later: [], config, tasksOf: () => null, notRun }), `log: ${log}`,
-        ok ? config.vm ? "the checks of this project use them already" : "next: factory vm on" : "a tool that is missing goes into vm.setup of factory/project.json; then run factory vm try again"].join("\n") };
+        ok ? config.vm ? "the checks of this project use them already" : "next: factory vm on" : "a tool that is missing or has another version than on this machine goes into vm.setup of factory/project.json; then run factory vm try again"].join("\n") };
   } finally {
     await code.dispose();
     await dropLayers(ctx, repo, { job: TRY });
