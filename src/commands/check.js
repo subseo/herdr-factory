@@ -6,8 +6,10 @@ import { constants, existsSync } from "node:fs";
 import { appendFile, copyFile, mkdir, readdir, realpath, rm } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { register } from "../cli.js";
-import { asWhole, componentsFor, inComponent, stepKey, stepsFor } from "../affected.js";
+import { asWhole, componentsFor, inComponent, isCut, stepKey, stepsFor } from "../affected.js";
 import { chooseTests, uiRuns } from "../ui-run.js";
+import { laterLines, taskBudget } from "../task-budget.js";
+import { tasksBehind } from "../task-changes.js";
 import { parsePlanTasks } from "../plan.js";
 import { withReruns } from "../last-failed.js";
 import { outdatedSteps, stepKeysAt } from "../check-changes.js";
@@ -197,15 +199,18 @@ async function runStep(ctx, step, { cwd, logFile, timeoutMs, env, temp, look, se
     ...(again.code === 0 ? moved?.full ? {} : { flaky: { code: first.code } } : { retried: true, ...(again.timedOut ? { firstCode: first.code } : {}) }) };
 }
 
+const USAGE = "factory check <job> [--full] [--task <task> [--all]]";
+
 register("check", {
   summary: "Run the gate and the tests the diff needs (--full: all of them); log and result in JOB",
-  usage: "factory check <job> [--full] [--task <task>]",
-  options: { full: { type: "boolean" }, task: { type: "string" } },
+  usage: USAGE,
+  options: { full: { type: "boolean" }, task: { type: "string" }, all: { type: "boolean" } },
   async run(ctx, { positionals: [id], values }) {
     // Its place in the queues for all its steps: the check that started first goes first.
     const since = performance.timeOrigin + performance.now();
-    if (!id) throw new FactoryError("usage: factory check <job> [--full] [--task <task>]", 2);
     const taskId = /** @type {string|undefined} */ (values.task);
+    if (!id) throw new FactoryError(`usage: ${USAGE}`, 2);
+    if (values.all && !taskId) throw new FactoryError(`--all is for the check of a task, that of a job leaves nothing out: ${USAGE}`, 2);
     if (taskId) assertTaskId(taskId);
     const full = !!values.full;
     const repo = await repoRoot(ctx);
@@ -228,7 +233,7 @@ register("check", {
     // The checked code defines its commands; factory gate refuses a job that weakens main's.
     const config = await loadJobConfig(repo, dir);
     const prefix = taskId ? `check-${taskId}-` : "check-";
-    const command = `factory check ${id}${taskId ? ` --task ${taskId}` : ""}${full ? " --full" : ""}`;
+    const command = `factory check ${id}${taskId ? ` --task ${taskId}` : ""}${full ? " --full" : ""}${values.all ? " --all" : ""}`;
 
     const last = full ? await lastFullCheck(jp.dir, prefix) : null;
     // A check on uncommitted changes is never reused: factory merge does not take it.
@@ -243,22 +248,27 @@ register("check", {
     const components = full || (!picked.length && !changed.length) ? Object.keys(config.components) : picked;
     const { steps: whole, why: whyWhole, players } = await withReruns(dir, config, stepsFor(config, components, { full }), full);
     // Only a task's check runs a part of the UI tests: the job's own and a --full check look at everything.
-    const { steps, choices } = !taskId || full ? { steps: whole, choices: new Map() } : await chooseTests(ctx, { repo, dir, jobDir: jp.dir, config, steps: whole, players, changed,
+    const { steps: chosen, choices, fewer } = !taskId || full ? { steps: whole, choices: new Map(), fewer: new Map() } : await chooseTests(ctx, { repo, dir, jobDir: jp.dir, config, steps: whole, players, changed,
       base: async () => small ? ownStart(ctx, dir, job, config.mainBranch) : (await git(ctx, ["merge-base", job.branch, "HEAD"], dir)).trim(),
       task: { id: taskId, files: async () => parsePlanTasks(await readPlainText(join(jp.dir, "plan.md")) ?? "").find((t) => t.id === taskId)?.files ?? [] } });
-    if (!steps.length && !Object.keys(config.components).length) throw new FactoryError("nothing to run: factory/project.json has no components or gate – add them (the walking skeleton job does)", 3);
+    if (!chosen.length && !Object.keys(config.components).length) throw new FactoryError("nothing to run: factory/project.json has no components or gate – add them (the walking skeleton job does)", 3);
     const before = await treeId(ctx, dir);
     // An older CLI also called files in a component's paths output.
     const outputs = new Set([...await checkOutputs(jp.dir, dir)].filter((f) => !inComponent(config, f)));
     const cleanBefore = (await fingerprint(ctx, dir, outputs)) === CLEAN_TREE;
     const dirtyBefore = cleanBefore ? [] : (await dirtyFiles(ctx, dir)).filter((f) => !(outputs.has(f) && untrackedBefore.has(f)));
     const keys = full ? {} : await componentKeys(ctx, config, dir);
-    const reusable = await reusableSteps(jp.dir, { steps, full, dir, treeId: before, keys, task: taskId });
-    const readable = await readRepoConfig(ctx, repo, "this check");
+    const readable = await readRepoConfig(ctx, repo, "this check"), repoConfig = readable ?? validateConfig({ version: 1 });
+    const reusableOf = (/** @type {Step[]} */ steps) => reusableSteps(jp.dir, { steps, full, dir, treeId: before, keys, task: taskId });
+    const ofAll = await reusableOf(chosen);
+    // The check of a small job's task is that of the job.
+    const { steps, later } = !taskId || full || small || values.all ? { steps: chosen, later: [] }
+      : await taskBudget({ repo, jobDir: jp.dir, task: taskId, config: repoConfig, steps: chosen, reusable: ofAll, fewer });
+    // Which setup is needed, and which run of some UI tests counts, depends on what is left.
+    const reusable = later.length ? await reusableOf(steps) : ofAll;
     // Without REPO's config factory job rebase fails too: a stop would send the agent into a dead end.
     if (readable) await assertCurrent(ctx, steps.filter((st) => !reusable(st)),
       { dir, jobDir: jp.dir, job, taskId, small, mainBranch: readable.mainBranch, command });
-    const repoConfig = readable ?? validateConfig({ version: 1 });
     const owner = { job: id, task: taskId, project: await realpath(repo).catch(() => repo), rank: slotRank(board, job, ctx.now()), since };
     await mkdir(jp.dir, { recursive: true });
     const { n, log, run } = await reserveLog(jp.dir, prefix);
@@ -480,7 +490,12 @@ register("check", {
     // A later step may have changed the code: a step that did not run on the result's code names its own. With `back` the result has none.
     // treeId null: it ran on no code that has a name. Without the field it would count for the result's.
     const stepsWithCode = results.map((r, i) => foreign.size || (!back && ranOn[i]?.treeId === code.treeId) ? r : { ...r, ...ranOn[i] ?? { treeId: null } });
-    const data = { n, full, waitedMs, components, steps: stepsWithCode, ok, flaky, head, clean, left: leftNow(), tree, dir, ...(foreign.size || back ? {} : code), shots, log, screenshots };
+    // A smaller choice that ran as a whole: Playwright found none of the chosen specs, so the whole step ran after all.
+    const leftOver = later.filter((l) => !l.ran || results.some((r) => stepKey(r) === stepKey(l) && isCut(r)));
+    /** @type {Map<string, string[]>} */
+    const behind = taskId || ok ? new Map() : await tasksBehind(ctx, dir, { job: id, from: await ownStart(ctx, dir, job, config.mainBranch), config });
+    const tasksOf = (/** @type {StepResult} */ r) => r.code !== 0 && r.component !== null && behind.get(r.component) || null;
+    const data = { n, full, waitedMs, components, steps: stepsWithCode.map((r) => { const tasks = tasksOf(r); return tasks ? { ...r, tasks } : r; }), ...(leftOver.length ? { later: leftOver } : {}), ok, flaky, head, clean, left: leftNow(), tree, dir, ...(foreign.size || back ? {} : code), shots, log, screenshots };
     await writeResult(jp.dir, prefix, data);
     /** Up to five of the files, by name. @param {Iterable<string>} files */
     const named = (files) => {
@@ -503,13 +518,15 @@ register("check", {
     const cameLine = isNew.length ? `  ${someOf(isNew, 5)} came while the steps ran: commit ${isNew.length === 1 ? "it" : "them"}, or ${ignoreIt}` : null;
     const failed = results.filter((r) => r.code !== 0 && !r.timedOut && !r.tooMuch);
     const reused = results.filter((r) => r.reused).length;
-    const text = [`${prefix}${n}: ${ok ? "green" : "red"} (${results.length ? `${results.length} steps` : "only ignored files changed: nothing to run"}${reused ? `, ${reused} reused` : ""}${screenshots ? `, ${screenshots} screenshots` : ""})`,
+    const text = [`${prefix}${n}: ${ok ? "green" : "red"} (${results.length ? `${results.length} steps` : leftOver.length ? "no step ran" : "only ignored files changed: nothing to run"}${reused ? `, ${reused} reused` : ""}${screenshots ? `, ${screenshots} screenshots` : ""})`,
       ...results.filter((r) => r.flaky).map((r) => `  flaky: ${r.command} [${r.component ?? "repo"} ${r.kind}] failed with exit ${r.flaky?.code}, passed on rerun`),
       ...results.flatMap((r) => (!r.reused || r.cut) && choices.get(stepKey(r))?.lines || []).map((line) => `  ${line}`),
+      ...laterLines(leftOver, repoConfig),
       ...slowLines(results),
       ...results.filter((r) => r.timedOut).map((r) => `  time limit: ${r.command} [${r.component ?? "repo"} ${r.kind}] stopped after ${placeOf(repoConfig, r).minutes} min: find out what hangs, do not just run it again${r.firstCode === undefined ? "" : ` (the first run failed with exit ${r.firstCode})`}`),
       ...results.filter((r) => r.tooMuch).map((r) => `  too much output: ${r.command} [${r.component ?? "repo"} ${r.kind}] stopped after ${tooMuchText()}: find out what prints so much`),
       ...failed.map((r) => `  failed: ${r.command} [${r.component ?? "repo"} ${r.kind}] exit ${r.code}`),
+      ...results.flatMap((r) => { const tasks = tasksOf(r); return tasks ? [`  ${r.component} ${r.kind} is red; its files were changed by ${tasks.join(", ")}`] : []; }),
       ...results.some((r) => r.code !== 0 && r.ramFull && !r.movedToDisk) ? [`  ${RAM_FULL}`] : [],
       ...cameLine ? [cameLine] : [],
       ...backLine ? [backLine] : full && !clean ? [`  uncommitted changes in the worktree${named(dirty)}: factory merge does not take this check${foreign.size ? ", no later check reuses its steps" : ""} – commit them${came.length || passed.length ? `, or ${ignoreIt}` : ""}, then run factory check ${id} --full again`]

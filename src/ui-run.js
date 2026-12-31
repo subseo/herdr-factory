@@ -12,6 +12,7 @@ import { leftOut, nextRed, readRed, RED_TESTS, updateRed } from "./red-tests.js"
 import { git } from "./repo.js";
 import { specImports } from "./spec-imports.js";
 import { readLeadTasks } from "./status-file.js";
+import { mergedTask } from "./task-changes.js";
 import { numbers, readResult } from "./check-partial.js";
 import { jobMap, makeRecording, onceRed, recordingFile, stepRecordings } from "./test-map.js";
 
@@ -105,9 +106,9 @@ export const mergedTasks = async (jobDir) => Object.entries(await readLeadTasks(
 export async function seenBy(ctx, dir, job, tip) {
   const { code } = await ctx.run("git", ["merge-base", "--is-ancestor", "HEAD", tip], { cwd: dir });
   if (code === 0) return { all: true, tasks: [] };
-  // The subjects factory task merge writes. main has those of other jobs, whose tasks may be called the same.
-  const subjects = (await git(ctx, ["log", "--merges", "--format=%s", tip], dir)).split("\n"), end = ` (factory job ${job})`;
-  return { all: false, tasks: subjects.filter((s) => s.startsWith("Merge ") && s.endsWith(end)).map((s) => s.slice(6, -end.length)) };
+  // main has the merges of other jobs, whose tasks may be called the same.
+  const subjects = (await git(ctx, ["log", "--merges", "--format=%s", tip], dir)).split("\n");
+  return { all: false, tasks: subjects.flatMap((s) => mergedTask(s, job) ?? []) };
 }
 
 /**

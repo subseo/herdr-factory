@@ -1,10 +1,51 @@
 // The budget of a task's check: which of its test steps run now, and which are left for the job's check. By the usual time of each step, the
 // quick ones first. A left-out step is always named: green without it says nothing about it.
+import { join } from "node:path";
 import { stepKey } from "./affected.js";
+import { numbers, readResult } from "./check-partial.js";
+import { oneLine, readPlainText } from "./files.js";
+import { parsePlanTasks } from "./plan.js";
+import { duration } from "./step-queue.js";
+import { usualTimes } from "./step-times.js";
 
 /** @typedef {import("./affected.js").Step} Step */
 /** A step the job's check has to run. `usual`: seconds, null when nobody knows; `ran`: the smaller choice of its specs that did run.
  *  @typedef {{component: string|null, kind: "test"|"e2e", command: string, usual: number|null, ran?: {specs: number, of: number}}} Later */
+
+/** The steps that are red in the newest check of this prefix, by stepKey. @param {string} jobDir @param {string} prefix */
+async function redSteps(jobDir, prefix) {
+  const n = (await numbers(jobDir, prefix)).at(-1), result = n === undefined ? null : await readResult(join(jobDir, `${prefix}${n}.json`));
+  const steps = /** @type {(Step & {code?: unknown})[]} */ (Array.isArray(result?.steps) ? result.steps.filter((st) => st && typeof st === "object") : []);
+  return steps.filter((st) => st.code !== 0).map(stepKey);
+}
+
+/**
+ * The steps of a task's check within the budget. Nothing is left out when the job has only this task, because its check is as good as the job's,
+ * or when nobody can read the plan. A step that is red in the newest check of the job or of this task runs too: somebody repairs it, and green
+ * without it would send the job into the same red check again.
+ * @param {{repo: string, jobDir: string, task: string, config: import("./config.js").ProjectConfig, steps: Step[], reusable: (step: Step) => unknown,
+ *   fewer: Map<string, (share: number) => Step|null>}} check `config`: REPO's, so no branch can change its own budget; `fewer`: of chooseTests
+ * @returns {Promise<{steps: Step[], later: Later[]}>}
+ */
+export async function taskBudget({ repo, jobDir, task, config, steps, reusable, fewer }) {
+  const all = { steps, later: [] };
+  if (config.taskBudget === 0) return all;
+  try {
+    if (parsePlanTasks(await readPlainText(join(jobDir, "plan.md")) ?? "").length < 2) return all;
+  } catch { return all; }
+  const red = new Set([...await redSteps(jobDir, "check-"), ...await redSteps(jobDir, `check-${task}-`)]), usual = await usualTimes(repo);
+  const inTask = (/** @type {Step} */ { component, kind }) => component !== null && Object.hasOwn(config.components, component) && (kind === "test" || kind === "e2e")
+    ? config.components[component].inTask[kind] : undefined;
+  return withinBudget(steps, { minutes: config.taskBudget, usual, inTask, free: (step) => !!reusable(step) || red.has(stepKey(step)),
+    fewer: (step, seconds) => fewer.get(stepKey(step))?.(seconds / (usual.get(stepKey(step)) || 1)) ?? null });
+}
+
+/** What a check says about the steps it left out. @param {Later[]} later @param {import("./config.js").ProjectConfig} config REPO's */
+export const laterLines = (later, config) => later.map(({ component, kind, usual, ran }) => {
+  const never = component !== null && config.components[component]?.inTask[kind] === "never";
+  const about = [...usual === null ? [] : [`usually ${duration(usual)}`], ...never ? ["inTask: never"] : []].join(", ");
+  return `  left for the job's check: ${oneLine(component ?? "repo")} ${kind}${about ? ` (${about})` : ""}${ran ? `, but for ${ran.specs} of ${ran.of} specs` : ""}`;
+});
 
 /**
  * @param {Step[]} steps

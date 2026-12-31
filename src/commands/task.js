@@ -30,6 +30,7 @@ import { readUserSettings } from "../user-settings.js";
 import { ensureWorktree } from "./job.js";
 import { seed } from "../seed.js";
 import { withoutOutputs } from "../code-state.js";
+import { mergeSubject } from "../task-changes.js";
 
 /** @typedef {import("../ctx.js").Ctx} Ctx */
 /** @typedef {import("../plan.js").PlanTask} PlanTask */
@@ -297,7 +298,7 @@ register("task merge", {
       throw new FactoryError(`${task.id} changed files outside its task line (${task.files.join(", ")}): ${foreign.join(", ")}. If they belong to the task, add them to its line in plan.md and run factory task merge again`, 3, { foreign });
     await assertNoOpenMerge(ctx, jp.worktree);
     const tip = await headSha(ctx, jp.worktree, tp.branch), seen = await seenBy(ctx, jp.worktree, job.id, tip);
-    const r = await ctx.run("git", ["merge", "--no-ff", "-m", `Merge ${task.id} (factory job ${job.id})`, tp.branch], { cwd: jp.worktree });
+    const r = await ctx.run("git", ["merge", "--no-ff", "-m", mergeSubject(task.id, job.id), tp.branch], { cwd: jp.worktree });
     if (r.code !== 0) {
       const conflicts = await conflictFiles(ctx, jp.worktree);
       await ctx.run("git", ["merge", "--abort"], { cwd: jp.worktree });
