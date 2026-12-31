@@ -2102,7 +2102,7 @@ fertiger Tasks und 28 GB Screenshots längst gemergter Jobs. Die Idee des Mensch
 
 - **Die CLI legt den Ordner an und löscht ihn, nicht der Lead.** Ein Agent vergisst es, und ein Absturz verhindert es. So wird auch kein Prompt länger.
 - **Ein Teil pro Task.** Er wird schon beim Merge des Tasks geleert. Sonst läge der größte Teil bis zum Ende des Jobs.
-- **Unter `~/.cache`, mit kurzem Namen.** Auf der Platte sind die Tests fast so schnell wie in `/tmp`. Kurz, weil ein Socket-Pfad höchstens 107 Zeichen haben darf. Verworfen:
+- **Unter `~/.cache`, mit kurzem Namen.** Auf der Platte sind die Tests fast so schnell wie in `/tmp` (gemessen ohne Last; unter Last stimmt es nicht, siehe 0.46.0). Kurz, weil ein Socket-Pfad höchstens 107 Zeichen haben darf. Verworfen:
   `~/.config/factory`, denn dort liegen Einstellungen, die niemand mit wegwerfen darf.
 - **`target/` bleibt im Worktree** und geht zum selben Zeitpunkt. 27 Dateien der beiden Projekte nennen den Ort. Braucht der Task noch einen Build, kopiert die CLI ihn aus dem Job.
 - **Der kopierte Build bekommt ein Datum vor dem Worktree.** Cargo vergleicht Zeiten. Mit denen des Jobs hielt es den Code des Tasks für schon gebaut, und kaputter Code war grün
@@ -2202,3 +2202,30 @@ Anlass: Der Manager suchte die Ursache eines gemeldeten Bugs selbst. Seine Vermu
 - **`--fix none` ist ein regulärer Abschluss.** Der Job geht ohne Check und Review durch den Merge, damit die Diagnose in der History landet.
 - **Der Typ steht in den herdr-Namen, nicht im hc-Namen.** `hc` kann ein Terminal nicht umbenennen, und `lead-hm126` ist die Adresse für Nachrichten. Am Anfang des Jobs ist der Typ
   unbekannt; dann steht dort nur `Job hm126`, nie eine Vermutung.
+
+## Tests arbeiten im RAM (0.46.0, 2026-12-30)
+
+Anlass: In einem Projekt wurden die Tests seit 0.40.0 immer langsamer. Dasselbe Testprogramm brauchte unter Last auf der Platte 143 statt 48 s, ein anderes 141 statt 71 s. Es legt viele kleine
+git-Repos an. Ohne Last ist der Unterschied klein, deshalb fiel er bei 0.40.0 nicht auf.
+
+- **Nur Test-Schritte, nur solange sie laufen.** Voll wurde der RAM vor 0.40.0 durch Builds und Caches der Agents, nicht durch Tests (dort 57 bis 98 MB). Verworfen: `TMPDIR` für alles zurück
+  nach `/tmp`.
+- **`/dev/shm`, nicht `/tmp`.** `/tmp` ist nicht überall RAM, und dort liegt schon vieles.
+- **Im Zweifel die Platte.** Zu wenig Platz, zu wenig Speicher, ein Fehler beim Anlegen: Der Check läuft wie bisher, und das Log nennt den Grund. Der RAM-Ordner beendet nie einen Check.
+- **Die CLI lernt aus den letzten 20 Läufen, wer viel schreibt.** Niemand muss etwas einstellen, und nach 20 Läufen auf der Platte bekommt der Schritt eine neue Chance. Verworfen: eine Angabe pro
+  Komponente, denn sie wäre geraten und bald veraltet.
+- **Ein Schritt darf höchstens 4 GB belegen,** bei weniger als 2 GB freiem Speicher 1 GB. Darüber beendet ihn die CLI, und er läuft auf der Platte noch einmal. Ohne Grenze könnte ein Test, der
+  ohne Ende schreibt, die ganze Maschine anhalten: Dateien im RAM gibt kein beendeter Prozess frei. Deshalb reichen 6 GB freier Speicher am Anfang. Verworfen: `minFreeGb` plus 4 GB,
+  denn neben den UI-Tests anderer Jobs schwankt der freie Speicher zwischen 7 und 21 GB, und der Gewinn fiele gerade dann weg.
+- **systemd gibt jedem User nur 80 % von `/dev/shm`,** und der freie Platz zeigt das nicht an. Die CLI zieht das Fünftel ab, sonst merkt sie nie, dass der RAM voll ist.
+- **Zu wenig RAM ist kein flaky Test.** Der Platz wird alle 2 s gemessen, weil ein Test seine Dateien vor dem Ende löschen kann. Aus der Wiederholung auf der Platte wird kein Follow-up.
+- **Ein Prozess, der weiterlebt, behält den Ordner,** z. B. der Daemon von Gradle. Ohne den Ordner scheiterten die nächsten Builds. Der Sweep holt ihn später.
+  Ausnahme: Nach zu viel RAM geht der Ordner trotzdem, sonst hielte ein Prozess den Speicher ohne Grenze fest.
+- **Den Ordner löscht der Check selbst, auch nach einem Signal.** Nach `kill -9` nimmt ihn der nächste Test-Schritt irgendeines Projekts weg. Das geht nach dem Prozess in
+  `owner.json`, nicht nach dem Alter. `rmSync` wird nirgends benutzt, denn es löscht auch, was ein Test im Ordner gemountet hat: Im Normalfall löscht das asynchrone `rm` von Node (es
+  bricht an einem Mount ab), beim Ende durch ein Signal `rm --one-file-system`.
+- **Ein roter Lauf, der mehr als 1 GB hinterlässt, bekommt für den zweiten Lauf die Platte.** Sonst könnten beide zusammen über 4 GB kommen, und einen dritten Lauf gibt es nicht. Ist er dann
+  grün, gilt er als flaky, denn am RAM lag es nicht.
+- **Der Ordner ist für jeden Schritt neu.** So hält nichts RAM, während ein Check auf den nächsten Slot wartet. Der Preis: Caches in `TMPDIR` (Jest, tsx) sind jedes Mal kalt. Verworfen:
+  ein Ordner pro Check.
+- **`tempInRam` zählt aus dem Haupt-Checkout,** wie `minFreeGb`: Es geht um die Maschine, nicht um den Code eines Jobs.

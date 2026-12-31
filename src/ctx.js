@@ -1,15 +1,15 @@
 // Everything a command touches outside its own arguments, so tests can replace it.
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { appendFile, readFile } from "node:fs/promises";
+import { appendFile, readFile, statfs } from "node:fs/promises";
 import { constants as osConstants, homedir } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as wait } from "node:timers/promises";
 import { findHerdrRun } from "./herdr-run.js";
 
 /** `timedOut`: `sh` ended the command at its `timeoutMs`; `code` is 124 then. A command of `sh` that a signal ended has 128 + its number.
- *  `tooMuch`: `sh` ended it because it printed more than its `maxBytes`; `code` is 125 then.
- *  @typedef {{code: number, stdout: string, stderr: string, timedOut?: true, tooMuch?: true}} RunResult */
+ *  `tooMuch`: `sh` ended it because it printed more than its `maxBytes`; `code` is 125 then, as with `ended`: its `endWhen` came.
+ *  @typedef {{code: number, stdout: string, stderr: string, timedOut?: true, tooMuch?: true, ended?: true}} RunResult */
 
 /**
  * @typedef {object} Ctx
@@ -19,7 +19,8 @@ import { findHerdrRun } from "./herdr-run.js";
  * @property {() => Date} now
  * @property {(cmd: string, args: string[], opts?: {cwd?: string, input?: string}) => Promise<RunResult>} run
  *   Runs a program with an argv (no shell). Never throws on a non-zero exit. `input` is written to its stdin.
- * @property {(command: string, opts: {cwd: string, logFile?: string, group?: boolean, env?: Record<string, string>, timeoutMs?: number, maxBytes?: number}) => Promise<RunResult>} sh
+ * @property {(command: string, opts: {cwd: string, logFile?: string, group?: boolean, env?: Record<string, string>, timeoutMs?: number, maxBytes?: number,
+ *   endWhen?: Promise<unknown>}) => Promise<RunResult>} sh
  *   Runs a project command with `sh -c`; appends its output to logFile when given. `env` is added on top of
  *   the inherited environment (without it, the environment is the inherited one). With `group`, the
  *   command gets its own process group; when `sh` ends, whatever it left running is ended (SIGTERM, after 10 s SIGKILL).
@@ -27,7 +28,7 @@ import { findHerdrRun } from "./herdr-run.js";
  *   never resolves then. The group ends also when this process is killed meanwhile.
  *   `timeoutMs` implies `group` and ends the command after that time: `code` 124, `timedOut`.
  *   Of a long output only the last MB of each stream is returned; logFile has all of it. A command with a group that prints more than
- *   `maxBytes` (200 MB when not set) is ended: `code` 125, `tooMuch`.
+ *   `maxBytes` (200 MB when not set) is ended: `code` 125, `tooMuch`; one whose `endWhen` resolves while it runs too: `code` 125, `ended`.
  * @property {(cmd: string, args: string[], opts: {cwd: string, env?: Record<string, string>}) => Promise<number>} interactive
  *   Runs a program on this terminal (its stdin, stdout, stderr) until it exits, `env` on top of the inherited
  *   environment; the exit code (127: it did not start). Only `factory manager start`.
@@ -38,8 +39,14 @@ import { findHerdrRun } from "./herdr-run.js";
  *   end of input (Ctrl-D) or Ctrl-C, without writing anything.
  * @property {(ms: number) => Promise<void>} sleep  waits; tests replace it so they never wait
  * @property {() => Promise<number|null>} freeGb  the memory programs can still take on this machine, in GB; null when it is not known
- * @property {() => Promise<{pid: number, run: string, command: string}[]>} factoryProcesses  this user's processes with FACTORY_RUN in their
- *   environment, but for this one; `run`: what it says; `command`: the words of its command line, as it wrote them. [] without /proc
+ * @property {() => Promise<{path: string, type: string, options: string[], sizeGb: number, freeGb: number}|null>} ramDir  /dev/shm: the file system
+ *   there, how it is mounted, how big it is and what is free; null: this machine has none (src/ram-temp.js decides whether it can be used)
+ * @property {(...paths: string[]) => () => void} removeAtExit  these go, in this order, when the process ends before the returned function was
+ *   called, also by a signal, after the commands of `sh` have ended. What is mounted in them stays, and when one cannot go, those after it stay
+ *   too. Not after SIGKILL
+ * @property {() => Promise<{pid: number, run: string, command: string, temp?: string}[]>} factoryProcesses  this user's processes with FACTORY_RUN in their
+ *   environment, but for this one; `run`: what it says; `command`: the words of its command line, as it wrote them; `temp`: its
+ *   TMPDIR. [] without /proc
  * @property {(address: string) => Promise<string[]|null>} claudeArgs  the arguments of the Claude that runs in this terminal; null: not known
  * @property {() => Promise<import("./herdr-run.js").HerdrRun|null>} herdrRun  the herdr process all terminals hang on; null: not known
  */
@@ -127,6 +134,21 @@ const groups = new Map();
  * @type {Set<Promise<void>>}
  */
 const results = new Set();
+/** What goes when this process ends. @type {Set<string[]>} */
+const leaving = new Set();
+/** With rm, not rmSync: that one also deletes what is mounted below (seen with sshfs). What cannot go, or what a process that left its command's
+ *  group still has as TMPDIR, stays for the next sweep. */
+function removeLeaving() {
+  const used = leaving.size ? runsNow().map((p) => p.temp ?? "") : [];
+  for (const paths of leaving) if (!used.some((temp) => paths.some((p) => `${temp}/`.startsWith(`${p}/`)))) try { for (const p of paths) execFileSync("rm", ["-rf", "--one-file-system", "--", p], { stdio: "ignore" }); } catch { /* stays */ }
+  leaving.clear();
+}
+/** @type {Ctx["removeAtExit"]} */
+function removeAtExit(...paths) {
+  leaving.add(paths);
+  guardGroups();
+  return () => { leaving.delete(paths); };
+}
 /** The programs that have this terminal now: SIGINT is theirs. @type {Set<import("node:child_process").ChildProcess>} */
 const interactives = new Set();
 /** A signal arrived: this process ends as soon as its groups have. */
@@ -144,6 +166,7 @@ async function onSignal(signal) {
   await Promise.all([...groups.values()].map((end) => end()));
   // Their last output says why a step hung. Bounded: a process that SIGKILL does not end has no result.
   await Promise.race([Promise.allSettled(results), wait(END_MS)]);
+  removeLeaving();
   process.off(signal, onSignal);
   process.kill(process.pid, signal);
 }
@@ -157,7 +180,10 @@ function guardGroups() {
   guarded = true;
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, onSignal);
   // The last resort (an error nobody caught): no time to wait here.
-  process.on("exit", () => { for (const pid of groups.keys()) signalGroup(pid, "SIGKILL"); });
+  process.on("exit", () => {
+    for (const pid of groups.keys()) signalGroup(pid, "SIGKILL");
+    removeLeaving();
+  });
 }
 
 /** So much of a stream `sh` returns: its callers show the end of it, and a step may print for hours. */
@@ -170,7 +196,7 @@ export const MAX_OUTPUT = 200_000_000;
 export const tooMuchText = (bytes = MAX_OUTPUT) => `more than ${bytes / 1_000_000} MB of output`;
 
 /** @type {Ctx["sh"]} */
-function sh(command, { cwd, logFile, group, env, timeoutMs, maxBytes = MAX_OUTPUT }) {
+function sh(command, { cwd, logFile, group, env, timeoutMs, maxBytes = MAX_OUTPUT, endWhen }) {
   const ownGroup = group || timeoutMs !== undefined;
   return new Promise((resolve) => {
     if (ownGroup) {
@@ -223,7 +249,12 @@ function sh(command, { cwd, logFile, group, env, timeoutMs, maxBytes = MAX_OUTPU
     const end = () => ending ??= killGroup(pid).finally(() => { groups.delete(pid); });
     groups.set(pid, end);
     stop = () => { void end(); };
-    let timedOut = false;
+    let timedOut = false, ended = false, over = false;
+    void endWhen?.then(() => {
+      if (over || timedOut) return;
+      ended = true;
+      void end();
+    });
     const limit = timeoutMs === undefined ? undefined
       : setTimeout(() => { timedOut = true; void end(); }, Math.min(timeoutMs, MAX_TIMER_MS));
     const closed = new Promise((done) => { child.once("close", done); });
@@ -233,6 +264,7 @@ function sh(command, { cwd, logFile, group, env, timeoutMs, maxBytes = MAX_OUTPU
     // to their end, so end the group first and then wait for `close`.
     const finish = async () => {
       const code = await exited;
+      over = true;
       clearTimeout(limit);
       await end();
       // setImmediate: this process may have been too busy to read, so it reads once more before it lets go.
@@ -242,7 +274,7 @@ function sh(command, { cwd, logFile, group, env, timeoutMs, maxBytes = MAX_OUTPU
       await written;
       results.delete(result);
       if (signalled) return; // the signal cut the command off: this is no result, and nothing after `sh` may run on
-      resolve(tooMuch ? { code: 125, tooMuch, ...output() } : timedOut ? { code: 124, timedOut, ...output() } : { code, ...output() });
+      resolve(tooMuch ? { code: 125, tooMuch, ...output() } : ended ? { code: 125, ended, ...output() } : timedOut ? { code: 124, timedOut, ...output() } : { code, ...output() });
     };
     const result = finish();
     results.add(result);
@@ -293,6 +325,24 @@ async function freeGb() {
 }
 
 /**
+ * How a folder is mounted, from the text of /proc/self/mounts; null: nothing is mounted there. A later line hides an earlier one.
+ * @param {string} mounts @param {string} path @returns {{type: string, options: string[]}|null}
+ */
+export function mountOf(mounts, path) {
+  const [, , type, options] = mounts.split("\n").map((l) => l.split(" ")).findLast(([, at]) => at === path) ?? [];
+  return type ? { type, options: options.split(",") } : null;
+}
+
+const RAM_DIR = "/dev/shm";
+/** @type {Ctx["ramDir"]} */
+async function ramDir() {
+  try {
+    const mount = mountOf(await readFile("/proc/self/mounts", "utf8"), RAM_DIR), { blocks, bavail, bsize } = await statfs(RAM_DIR);
+    return mount && { path: RAM_DIR, ...mount, sizeGb: blocks * bsize / 1024 ** 3, freeGb: bavail * bsize / 1024 ** 3 };
+  } catch { return null; }
+}
+
+/**
  * Its environment names the terminal, as that of all it starts does (a `claude -p` too): so the oldest one is meant.
  * @type {Ctx["claudeArgs"]}
  */
@@ -311,13 +361,14 @@ async function claudeArgs(address) {
   return found.sort((a, b) => a.start - b.start)[0]?.args ?? null;
 }
 
-/** Reads /proc in one go, as onlyZombies does: about 20 ms for a thousand processes. @type {Ctx["factoryProcesses"]} */
-async function factoryProcesses() {
+/** Reads /proc in one go, as onlyZombies does: about 20 ms for a thousand processes. @returns {Awaited<ReturnType<Ctx["factoryProcesses"]>>} */
+function runsNow() {
   return allPids().flatMap((p) => {
     try {
       if (Number(p) === process.pid || statSync(`/proc/${p}`).uid !== process.getuid?.()) return [];
-      const run = readFileSync(`/proc/${p}/environ`, "utf8").split("\0").find((v) => v.startsWith("FACTORY_RUN="))?.slice("FACTORY_RUN=".length);
-      return run ? [{ pid: Number(p), run, command: readFileSync(`/proc/${p}/cmdline`, "utf8").split("\0").join(" ").trim() }] : [];
+      const env = readFileSync(`/proc/${p}/environ`, "utf8").split("\0");
+      const [run, temp] = ["FACTORY_RUN=", "TMPDIR="].map((name) => env.find((v) => v.startsWith(name))?.slice(name.length));
+      return run ? [{ pid: Number(p), run, ...(temp ? { temp } : {}), command: readFileSync(`/proc/${p}/cmdline`, "utf8").split("\0").join(" ").trim() }] : [];
     } catch { return []; } // it ended meanwhile, or nobody may read it
   });
 }
@@ -337,7 +388,9 @@ export function createCtx(overrides = {}) {
     ask: process.stdin.isTTY && process.stdout.isTTY ? ask : null,
     sleep: async (ms) => { await wait(ms); },
     freeGb,
-    factoryProcesses,
+    ramDir,
+    removeAtExit,
+    factoryProcesses: async () => runsNow(),
     claudeArgs,
     herdrRun: () => findHerdrRun(),
     ...overrides,

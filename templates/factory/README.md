@@ -255,7 +255,7 @@ Each AC in `spec.md` names the test that proves it:
   failed when that is known (Playwright, or `rerun`). A step that got green by repeating only what
   failed (`whole: false`) counts for no `--full` check. One that is `flaky` during the job and then
   red there most likely has a test that fails only after another one: look for the cause with the
-  whole step, alone it is green. Green in the second run means **flaky**: the check is green, and `factory followups` turns it into a follow-up by itself
+  whole step, alone it is green. Green in the second run means **flaky** (not after too much RAM): the check is green, and `factory followups` turns it into a follow-up by itself
   (it goes to the triage once 3 jobs had it).
 - **Queues**: each step waits for a slot in its queue, `short`, `mid` or `long` (`queue` of its
   component; slots and minutes in `queues`), as REPO's `project.json` says, not your

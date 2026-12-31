@@ -59,13 +59,13 @@ export const secondsSince = (t0) => Math.round((Date.now() - t0) / 100) / 10;
 /**
  * Runs a command once, and ends its output in the log with the line that says how it ended.
  * @param {Ctx} ctx @param {string} command @param {Parameters<Ctx["sh"]>[1] & {logFile: string}} opts
- * @returns {Promise<{code: number, seconds: number, timedOut?: true, tooMuch?: true}>}
+ * @returns {Promise<{code: number, seconds: number, timedOut?: true, tooMuch?: true}>} `opts.endWhen` leaves only its `code`: who gave it knows why
  */
 export async function loggedRun(ctx, command, opts) {
   const t0 = Date.now();
-  const { code, timedOut, tooMuch } = await ctx.sh(command, opts);
+  const { code, timedOut, tooMuch, ended } = await ctx.sh(command, opts);
   const seconds = secondsSince(t0);
-  await appendFile(opts.logFile, `→ ${timedOut ? "time limit, " : ""}exit ${code} (${seconds}s)\n`);
+  await appendFile(opts.logFile, `→ ${timedOut ? "time limit, " : ended ? "ended, " : ""}exit ${code} (${seconds}s)\n`);
   return { code, seconds, ...(timedOut ? { timedOut } : {}), ...(tooMuch ? { tooMuch } : {}) };
 }
 

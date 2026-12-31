@@ -42,6 +42,26 @@ behind a ten-minute suite. One red test repeated everything, although in the med
 *Changed:* [three queues](concepts.md#tests-are-the-scarce-resource), a repeat of only the red tests (for Playwright), time limits. The wait per
 check fell from 3.9 to 1.0 minutes.
 
+## A clean-up made the tests slower, and nobody saw it
+
+Agents' builds and caches in `/tmp` had filled the RAM, so each job got its temp folder on disk. I measured the tests before: hardly any
+difference. But the machine was idle then. With several jobs at work the same test program took 143 seconds on disk and 48 in RAM, another
+one 141 and 71. They make many small git repos. UI tests showed no clear difference.
+
+Nothing was red, the checks only got slower, and new tests were an easy explanation. It took four days and an analysis of the check times to see it.
+
+*Changed (2026-12-30, not yet measured in a real run):* [test steps work in RAM](manual.md#temp-folders-and-old-data) while they run, with a
+size limit. Everything else stays on disk. The pattern: measure under the load you really have, and compare the times of the same step over weeks.
+
+## A guard can be tested in halves and still be open
+
+The size limit above had tests: one for "too big is noticed", one for "a command can be ended". A reviewer took out the one argument that connects
+both, and every test stayed green. The limit worked, but any later change could have switched it off without a word. Of 42 small faults the
+reviewer built in, 11 went unnoticed.
+
+*Changed:* one test goes the whole way: a step takes too much, is ended, and is green on disk. For a guard, take out a line and look whether
+a test turns red.
+
 ## An agent ended my whole session
 
 A developer agent wanted to test whether its script cleans up after an abort:

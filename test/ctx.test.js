@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, s
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import { createCtx } from "../src/ctx.js";
+import { createCtx, mountOf } from "../src/ctx.js";
 
 const { sh } = createCtx();
 /** No test may hang: on time out its `after` still ends what it started. */
@@ -45,7 +45,7 @@ function folder(t) {
  */
 function cli(t, cwd, script) {
   const child = spawn(process.execPath, ["--input-type=module", "-e",
-    `import { createCtx } from ${JSON.stringify(new URL("../src/ctx.js", import.meta.url).href)};\nconst { sh, interactive } = createCtx(), cwd = process.cwd();\n${script}`],
+    `import { createCtx } from ${JSON.stringify(new URL("../src/ctx.js", import.meta.url).href)};\nconst { sh, interactive, removeAtExit } = createCtx(), cwd = process.cwd();\n${script}`],
     { cwd, stdio: ["ignore", "pipe", "pipe"] });
   t.after(() => { child.kill("SIGKILL"); });
   let output = "";
@@ -326,7 +326,7 @@ test("factoryProcesses: a process that left its command's group is found by its 
   const name = (/** @type {number} */ p) => readFileSync(`/proc/${p}/cmdline`, "utf8");
   await until("both are sleep, not the shell before it", () => [pid, without].every((p) => name(p).startsWith("sleep")));
   const found = (await factoryProcesses()).filter((p) => p.pid === pid || p.pid === without);
-  assert.deepEqual(found, [{ pid, run, command }]);
+  assert.deepEqual(found, [{ pid, run, command, temp: process.env.TMPDIR }]);
   assert.equal(alive(without), true);
 });
 
@@ -389,4 +389,68 @@ test("AC13 of a long output only the last MB stays in memory; the log has all of
     assert.equal(r.stderr, "err\n");
     assert.equal(statSync(logFile).size, 5_000_009);
   }
+});
+
+test("a signal: the folders to remove go after the command has ended; one that was taken back stays", LIMIT, async (t) => {
+  const cwd = folder(t);
+  await sh("mkdir gone kept; touch gone/x kept/x", { cwd });
+  const c = cli(t, cwd, `removeAtExit(cwd + "/gone/x", cwd + "/gone"); removeAtExit(cwd + "/kept")();
+    await sh("trap 'ls gone > seen; exit' TERM; echo x > ready; sleep 60 & wait", { group: true, cwd }); ${WENT_ON}`);
+  await c.wrote("ready");
+  c.child.kill("SIGTERM");
+  assert.deepEqual(await c.ended, { code: null, signal: "SIGTERM", output: "" });
+  assert.equal(readFileSync(join(cwd, "seen"), "utf8"), "x\n");
+  assert.deepEqual([existsSync(join(cwd, "gone")), existsSync(join(cwd, "kept"))], [false, true]);
+});
+
+test("a CLI that ends by itself removes them too, also without a command", LIMIT, async (t) => {
+  const cwd = folder(t);
+  await sh("mkdir gone", { cwd });
+  const c = cli(t, cwd, `removeAtExit(cwd + "/gone"); process.exit(3);`);
+  assert.equal((await c.ended).code, 3);
+  assert.equal(existsSync(join(cwd, "gone")), false);
+});
+
+test("mountOf: the last mount of a folder counts; without one, null", () => {
+  const mounts = "proc /proc proc rw 0 0\ntmpfs /dev/shm tmpfs rw,nosuid,noexec 0 0\ntmpfs /dev/shm/x ext4 rw 0 0\ntmpfs /dev/shm tmpfs rw,nosuid 0 0\n";
+  assert.deepEqual(mountOf(mounts, "/dev/shm"), { type: "tmpfs", options: ["rw", "nosuid"] });
+  assert.equal(mountOf(mounts, "/dev"), null);
+  assert.equal(mountOf("", "/dev/shm"), null);
+});
+
+test("removeAtExit: when one cannot go, those after it stay", LIMIT, async (t) => {
+  if (process.getuid?.() === 0) return t.skip("root may delete everything");
+  const cwd = folder(t);
+  await sh("mkdir -p a/locked/in b; chmod 500 a/locked", { cwd });
+  const c = cli(t, cwd, `removeAtExit(cwd + "/a", cwd + "/b"); process.exit(3);`);
+  assert.equal((await c.ended).code, 3);
+  assert.equal(existsSync(join(cwd, "b")), true);
+  await sh("chmod 700 a/locked", { cwd });
+});
+
+test("endWhen: ends a command with all it started, code 125; one that is done before keeps its code", LIMIT, async (t) => {
+  const cwd = folder(t), t0 = Date.now();
+  const r = await sh("echo $$ > pid; sleep 60 & wait", { group: true, cwd, endWhen: wait(300) });
+  assert.deepEqual([r.code, r.ended], [125, true]);
+  assert.ok(Date.now() - t0 < 20_000);
+  assert.equal(alive(-pidIn(join(cwd, "pid"))), false);
+  const green = await sh("true", { group: true, cwd, endWhen: new Promise(() => {}) });
+  assert.deepEqual([green.code, "ended" in green], [0, false]);
+});
+
+test("endWhen after the time limit: it stays a time limit, so nobody repeats a step that hangs", LIMIT, async (t) => {
+  const cwd = folder(t);
+  const r = await sh("trap 'sleep 1; exit' TERM; echo $$ > pid; sleep 60 & wait", { cwd, timeoutMs: 300, endWhen: wait(600) });
+  assert.deepEqual([r.code, r.timedOut, r.ended], [124, true, undefined]);
+});
+
+test("a signal: a folder that a process outside the group has as TMPDIR stays", PROC, async (t) => {
+  const cwd = folder(t);
+  await sh("mkdir -p used/t free/t", { cwd });
+  const c = cli(t, cwd, `removeAtExit(cwd + "/used/t", cwd + "/used"); removeAtExit(cwd + "/free/t", cwd + "/free");
+    await sh("setsid sh -c 'echo $$ > pid; exec sleep 60' & wait", { group: true, cwd, env: { FACTORY_RUN: "/r/x", TMPDIR: cwd + "/used/t" } });`);
+  await c.wrote("pid");
+  c.child.kill("SIGTERM");
+  await c.ended;
+  assert.deepEqual([existsSync(join(cwd, "used/t")), existsSync(join(cwd, "free"))], [true, false]);
 });

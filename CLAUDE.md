@@ -35,7 +35,7 @@ load it before you plan or build a change here.
 ```
 bin/factory.js       entry point: calls main() from src/cli.js
 src/cli.js           command table, argument parsing, help, --json, exit codes
-src/ctx.js           everything that touches the outside world (run, sh, env, now, freeGb, factoryProcesses, claudeArgs, out, err);
+src/ctx.js           everything that touches the outside world (run, sh, env, now, freeGb, ramDir, removeAtExit, factoryProcesses, claudeArgs, out, err);
                      tests replace it with test/helpers/fake-ctx.js
 src/commands/*.js    one module per command; each calls register() on import,
                      src/commands/index.js imports them all
@@ -52,7 +52,7 @@ src/*.js             config (project.json schema), board (with its lock), backlo
                      (check-watch.js), the results and
                      the finished steps a check keeps (check-partial.js), the code a check saw (code-state.js), which
                      finished steps count for it (check-reuse.js), the rerun of only what failed (rerun.js),
-                     measured step times (step-times.js), the queue that fits them (step-queue.js), changing project.json with one
+                     measured step times and temp sizes (step-times.js), the queue that fits them (step-queue.js), a test step's temp folder in RAM (ram-temp.js), changing project.json with one
                      commit (project-file.js), what repeats a red step in a check (last-failed.js),
                      the user settings file (~/.config/factory/settings.json), presets
                      (presets.json), pi and pi's trust.json, Codex's trust and its TOML (codex-trust.js, toml.js), the agent launcher (harness.js),
@@ -67,7 +67,7 @@ src/*.js             config (project.json schema), board (with its lock), backlo
                      against main (check-changes.js), review rounds 2+ (review-rounds.js), saving session
                      transcripts before cleanup (transcripts.js), stalled jobs and the watch's terminal
                      (stall.js, watch-start.js), a job's temp folder (temp-folder.js), what goes when a task or job is done
-                     (old-data.js) and which terminals are a job's (job-terminals.js), warm build folders (seed.js), a job that builds on the branch of one in review (based-on.js), the night run: its rules (night.js), who decides and its end
+                     (old-data.js, remove.js) and which terminals are a job's (job-terminals.js), warm build folders (seed.js), a job that builds on the branch of one in review (based-on.js), the night run: its rules (night.js), who decides and its end
                      (night-run.js), the evening's questions (night-questions.js), the report (night-report.js)
 templates/claude/    the kit's .claude/: skill (manager), agents (lead, developer, subagents),
                      hooks (log, no push, board guard, read-only, resume, manager hint)
@@ -111,12 +111,13 @@ CHANGELOG.md         one section per version (see Conventions: Versions)
   `factory test` runs its command with `CI=true` too. All three, every `setup` and the design render (`limitedRun`) set `FACTORY_RUN` (`runEnv` in
   `src/prepare.js`: the path of the run's log without `.log`); all three also set `TMPDIR`; `factory live` sets nothing else. A process that still
   runs after its run is known by it (`ctx.factoryProcesses`; fakeCtx answers from `processes`), never by its folder.
-- **Temp folder**: every start of an agent and every `factory check`, `test` and `live` gets its TMPDIR from `useTemp` (`src/temp-folder.js`; `job` or `t<n>`). Deleting old data
-  happens only in `src/old-data.js`: only what the board says is done, never below a link, never what is in use or has another owner, and
-  it never fails its command (`kept` or a warning).
+- **Temp folder**: every start of an agent and every `factory check`, `test` and `live` gets its TMPDIR from `useTemp` (`src/temp-folder.js`; `job` or `t<n>`).
+  Test steps and `factory test` work in RAM while they run (`stepTemp` in `src/ram-temp.js`; fakeCtx has no RAM folder unless a test gives `ramDir`): what goes wrong there gives
+  the disk, never an error. Deleting old data happens only in `src/old-data.js`, folders in RAM only in `src/ram-temp.js` (they go with their process; after a signal
+  `removeAtExit` in `src/ctx.js`): only what the board says is done, never below a link, never what is in use or has another owner, and it never fails its command (`kept` or a warning).
 - **Ending project commands**: a command that may leave processes behind runs with `ctx.sh`'s `group`, one
   with a time limit with `timeoutMs` (it includes `group`; `code` 124 and `timedOut`). After a signal `sh`
-  never resolves: write what must survive before you call it. `maxBytes` ends one that prints too much (`code` 125, `tooMuch`). Signal handlers live only in `src/ctx.js`.
+  never resolves: write what must survive before you call it. `maxBytes` ends one that prints too much (`code` 125, `tooMuch`), `endWhen` one when a promise resolves (125, `ended`). Signal handlers live only in `src/ctx.js`.
 - **Placeholders in project commands** (`design.render`): `{name}` becomes a `${FACTORY_…}`
   variable reference and the value goes into `ctx.sh`'s `env`, never into the command text.
 - **Terminal input** only through `ctx.ask` (null without a TTY; fakeCtx answers from
@@ -262,3 +263,5 @@ What earlier changes learned (job ids refer to `factory/history/` in git history
   for `close` with a bound after `exit`: `exit` fires before the pipes are read, so the last lines get lost.
 - A step's code stamp is taken right after the step, with the content of untracked files: one stamp at the end
   made steps green for code they never saw. A fuzz test that changes a file after each git call found it.
+- Measure a change to how tests run under the load of several jobs: `TMPDIR` on disk looked as fast as in RAM on an idle machine and was up to three times slower on a busy one (0.40.0, fixed in 0.46.0).
+- A guard whose parts each have a test can still be cut off between them (`endWhen` in 0.46.0): one test goes the whole way through the command. Take a line out and see a test turn red.

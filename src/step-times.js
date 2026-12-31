@@ -1,31 +1,34 @@
-// How long each check step of this repo really takes: the median of its newest runs, from the result files of factory check
-// in factory/jobs. factory doctor compares it with the step's queue. Never throws for a file it cannot use.
+// What the result files in factory/jobs say about the steps of this repo: how long each really takes (the median of its newest runs; factory
+// doctor compares it with the step's queue), and which need much room for their temp files. Never throws for a file it cannot use.
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { stepKey } from "./affected.js";
 import { readResult } from "./check-partial.js";
+import { LAST_RUNS, neededMuch } from "./ram-temp.js";
 
 /** @typedef {{component: string|null, kind: string, command: string, median: number, runs: number}} StepTime */
 
 /** How many of a step's newest runs count. */
 const NEWEST = 20;
 
+/** The files of this name in the folders, newest first. @param {string[]} dirs @param {RegExp} re @returns {Promise<string[]>} */
+async function newestFiles(dirs, re) {
+  /** @type {{path: string, at: number}[]} */
+  const files = [];
+  for (const dir of dirs) for (const name of await readdir(dir).catch(() => /** @type {string[]} */ ([]))) {
+    if (!re.test(name)) continue;
+    const path = join(dir, name), at = await lstat(path).then((s) => s.mtimeMs, () => null);
+    if (at !== null) files.push({ path, at });
+  }
+  return files.sort((a, b) => b.at - a.at).map((f) => f.path);
+}
+
 /** The final results of jobs and tasks (partial-check-*.json is none), newest file first. @param {string} jobs @returns {Promise<string[]>} */
 async function resultFiles(jobs) {
   if (!(await lstat(jobs).then((s) => s.isDirectory(), () => false))) return [];
-  /** @type {{path: string, at: number}[]} */
-  const files = [];
   // isDirectory is false for a link: a linked JOB is not read.
-  for (const job of await readdir(jobs, { withFileTypes: true }).catch(() => [])) {
-    if (!job.isDirectory()) continue;
-    for (const name of await readdir(join(jobs, job.name)).catch(() => /** @type {string[]} */ ([]))) {
-      if (!/^check-.*\.json$/.test(name)) continue;
-      const path = join(jobs, job.name, name);
-      const at = await lstat(path).then((s) => s.mtimeMs, () => null);
-      if (at !== null) files.push({ path, at });
-    }
-  }
-  return files.sort((a, b) => b.at - a.at).map((f) => f.path);
+  const dirs = (await readdir(jobs, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory()).map((e) => join(jobs, e.name));
+  return newestFiles(dirs, /^check-.*\.json$/);
 }
 
 /** @param {number[]} values not empty */
@@ -37,6 +40,21 @@ function median(values) {
 /** The largest of the numbers; undefined when there is none, or something else among them. @param {unknown[]} values */
 const longest = (values) => values.every((v) => typeof v === "number") ? [...values].sort((a, b) => b - a)[0] : undefined;
 
+/** The steps in the results of all jobs, the newest result first. Any agent can write there: what is in a step is checked by who uses it.
+ *  @param {string} repo @returns {AsyncGenerator<{component: string|null, kind: string, command: string} & Record<string, unknown>>} */
+async function* newestSteps(repo) {
+  // One file at a time: there are hundreds.
+  for (const path of await resultFiles(join(repo, "factory/jobs"))) {
+    const result = await readResult(path);
+    for (const entry of Array.isArray(result?.steps) ? result.steps : []) {
+      if (!entry || typeof entry !== "object") continue;
+      const { component, kind, command, ...rest } = /** @type {Record<string, unknown>} */ (entry);
+      if (typeof kind !== "string" || typeof command !== "string" || (component !== null && typeof component !== "string")) continue;
+      yield { ...rest, component, kind, command };
+    }
+  }
+}
+
 /**
  * The median seconds of the newest 20 runs of each step. Green runs and runs over the time limit count (a step that
  * always times out is the slowest one), reused and other red ones do not. Of a step that ran twice, the last run counts; with
@@ -46,21 +64,43 @@ const longest = (values) => values.every((v) => typeof v === "number") ? [...val
 export async function stepTimes(repo) {
   /** @type {Map<string, {component: string|null, kind: string, command: string, seconds: number[]}>} */
   const steps = new Map();
-  // One file at a time, and only the numbers are kept: there are hundreds.
-  for (const path of await resultFiles(join(repo, "factory/jobs"))) {
-    const result = await readResult(path);
-    for (const entry of Array.isArray(result?.steps) ? result.steps : []) {
-      if (!entry || typeof entry !== "object") continue;
-      const { component, kind, command, code, timedOut, reused, runs, seconds, rerun } = /** @type {Record<string, unknown>} */ (entry);
-      if (typeof kind !== "string" || typeof command !== "string" || (component !== null && typeof component !== "string")) continue;
-      if (reused || (code !== 0 && timedOut !== true)) continue;
-      const time = !Array.isArray(runs) ? seconds : rerun ? longest(runs) : runs.at(-1);
-      if (typeof time !== "number" || !Number.isFinite(time)) continue;
-      const key = stepKey({ component, kind, command });
-      const step = steps.get(key) ?? { component, kind, command, seconds: [] };
-      steps.set(key, step);
-      if (step.seconds.length < NEWEST) step.seconds.push(time);
-    }
+  for await (const { component, kind, command, code, timedOut, reused, runs, seconds, rerun } of newestSteps(repo)) {
+    if (reused || (code !== 0 && timedOut !== true)) continue;
+    const time = !Array.isArray(runs) ? seconds : rerun ? longest(runs) : runs.at(-1);
+    if (typeof time !== "number" || !Number.isFinite(time)) continue;
+    const key = stepKey({ component, kind, command });
+    const step = steps.get(key) ?? { component, kind, command, seconds: [] };
+    steps.set(key, step);
+    if (step.seconds.length < NEWEST) step.seconds.push(time);
   }
   return [...steps.values()].map(({ seconds, ...step }) => ({ ...step, median: median(seconds), runs: seconds.length }));
+}
+
+/**
+ * The steps that needed much RAM for their temp files in one of their newest 20 runs (stepKey). Every run counts, also one on disk: so after 20
+ * of those a step is tried in RAM again.
+ * @param {string} repo @returns {Promise<Set<string>>}
+ */
+export async function muchTemp(repo) {
+  /** @type {Map<string, number>} */
+  const seen = new Map();
+  /** @type {Set<string>} */
+  const much = new Set();
+  for await (const step of newestSteps(repo)) {
+    if (step.reused) continue;
+    const key = stepKey(step), n = (seen.get(key) ?? 0) + 1;
+    seen.set(key, n);
+    if (n <= LAST_RUNS && neededMuch(step)) much.add(key);
+  }
+  return much;
+}
+
+/** The same for a command of factory test: its last results in this job. @param {string} jobDir @param {string} command */
+export async function testNeededMuch(jobDir, command) {
+  const results = [];
+  for (const path of await newestFiles([jobDir], /^test-.*\.json$/)) {
+    const result = await readResult(path);
+    if (result?.command === command) results.push(result);
+  }
+  return results.slice(0, LAST_RUNS).some(neededMuch);
 }

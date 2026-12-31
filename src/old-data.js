@@ -1,7 +1,7 @@
 // Deletes what a job no longer needs: a merged task's temp files and build folders, an ended job's temp folder, and the screenshots of jobs merged
-// two weeks ago. Only the board says that a job is done; what is in use, a link, somebody else's or not known to be ours stays. Nothing here
+// two weeks ago. Only the board says that a job is done (a folder in RAM goes with its process: sweepRam in src/ram-temp.js); what is in use, a link, somebody else's or not known to be ours stays. Nothing here
 // fails its command: what cannot go is `kept` or a warning.
-import { lstat, readdir, realpath, rm } from "node:fs/promises";
+import { lstat, readdir, realpath } from "node:fs/promises";
 import { basename, join, relative, sep } from "node:path";
 import { readBoard } from "./board.js";
 import { blockedAt, oneLine, someOf } from "./files.js";
@@ -9,9 +9,11 @@ import { hcList, ownTerminal } from "./herdr.js";
 import { jobTerminals } from "./job-terminals.js";
 import { partsOf, runName } from "./leftovers.js";
 import { jobNames } from "./names.js";
+import { foldersIn, remove, removeOwned, sizeOf } from "./remove.js";
 import { irregularJobDir, jobDirs, jobPaths, worktreeBase } from "./repo.js";
 import { machineChecks } from "./running-checks.js";
 import { readStatus } from "./status-file.js";
+import { sweepRam } from "./ram-temp.js";
 import { fitsJob, readOwner, taskPart, tempName, tempRoot } from "./temp-folder.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
@@ -24,45 +26,6 @@ import { fitsJob, readOwner, taskPart, tempName, tempRoot } from "./temp-folder.
 const NOT_REAL = "a symlink or a file, not a real folder";
 /** @param {string} path @param {string} reason @returns {Kept} */
 export const notDeleted = (path, reason) => ({ path, why: `it cannot be deleted (${reason})`, failed: true });
-
-/** @param {Ctx} ctx @param {string} path @returns {Promise<number>} */
-async function sizeOf(ctx, path) {
-  const { stdout } = await ctx.run("du", ["-skx", "--", path]);
-  return Number.parseInt(stdout, 10) || 0;
-}
-
-/** Seconds podman gets: it has hung on this machine before, and a merge must not hang with it. */
-const PODMAN_S = 600;
-/** Where it did hang: the next path does not wait for it again. @type {WeakSet<Ctx>} */
-const podmanHung = new WeakSet();
-
-/** Deletes a path, never what a link in it points to. @param {Ctx} ctx @param {string} path an absolute one @returns {Promise<string|null>} why it is still there */
-export async function remove(ctx, path) {
-  const go = () => rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).then(() => null, (e) => String(e.code ?? e.message));
-  let failed = await go();
-  if (failed === null || !(await lstat(path).catch(() => null))?.isDirectory()) return failed;
-  // A test may have left a folder nobody may write to. Only folders: a file may share its rights with one elsewhere (a hard link).
-  await ctx.run("find", [path, "-xdev", "-type", "d", "!", "-perm", "-700", "-exec", "chmod", "u+rwx", "{}", ";"]);
-  failed = await go();
-  if (failed === null || podmanHung.has(ctx)) return failed;
-  // What a container wrote belongs to a sub-uid of this user: only inside podman's user namespace may this user delete it. Whatever the error
-  // is: node says ENOTDIR of a sticky folder.
-  const { code } = await ctx.run("timeout", [String(PODMAN_S), "podman", "unshare", "rm", "-rf", "--one-file-system", "--", path]);
-  if (code === 124) podmanHung.add(ctx);
-  return lstat(path).then(() => failed, (e) => e.code === "ENOENT" ? null : failed);
-}
-
-/** Deletes a job's folder, its owner.json last: what cannot go (a container's user wrote it) is still known as the job's the next time.
- *  @param {Ctx} ctx @param {string} folder @returns {Promise<string|null>} */
-async function removeOwned(ctx, folder) {
-  /** @type {string|null} */
-  let failed = null;
-  for (const name of await readdir(folder)) if (name !== "owner.json") failed = await remove(ctx, join(folder, name)) ?? failed;
-  return failed ?? remove(ctx, folder);
-}
-
-/** @param {string} dir @returns {Promise<string[]>} the real folders in it */
-const foldersIn = async (dir) => (await readdir(dir, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory()).map((e) => join(dir, e.name));
 
 /** The folders a living Claude session writes to, and those above them: it does not make them again (seen on 2026-12-26). @param {string} part */
 async function sessionFolders(part) {
@@ -238,12 +201,16 @@ async function cleanScreenshots(ctx, repo, job, dryRun, { cleaned, kept }) {
 }
 
 /**
- * Deletes what the jobs of a repo that are done left: temp folders a crash or `merge --keep` left over, and old screenshots.
+ * Deletes what the jobs of a repo that are done left, and what killed checks of any repo left in RAM: temp folders a crash or `merge --keep` left over, and old screenshots.
  * @param {Ctx} ctx @param {string} repo @param {{dryRun?: boolean}} [opts] `dryRun`: only say what would go @returns {Promise<Result>}
  */
 export async function sweep(ctx, repo, { dryRun = false } = {}) {
   /** @type {Result} */
   const result = { cleaned: [], kept: [] };
+  // Those of all repos: they hold memory.
+  const ram = await sweepRam(ctx, { dryRun });
+  result.cleaned.push(...ram.cleaned.map(({ path, kb }) => ({ kind: /** @type {const} */ ("temp"), name: `${basename(path)} in RAM`, path, kb })));
+  result.kept.push(...ram.kept.map(({ path, why, failed }) => failed ? notDeleted(path, failed) : { path, why }));
   const root = tempRoot(ctx.home), own = await realpath(repo);
   // Before the board: a job made in between is not one the board does not know.
   const found = [];

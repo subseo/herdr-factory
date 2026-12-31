@@ -8,7 +8,8 @@ import { exists } from "../files.js";
 import { closeSpace } from "../herdr.js";
 import { jobTerminals } from "../job-terminals.js";
 import { assertManager } from "../manager.js";
-import { cleanedLine, cleanJob, keptLines, notDeleted, pathLines, remove, sweep } from "../old-data.js";
+import { cleanedLine, cleanJob, keptLines, notDeleted, pathLines, sweep } from "../old-data.js";
+import { remove } from "../remove.js";
 import { dirtyFiles, git, irregularJobDir, jobPaths, repoRoot, worktreeBase, worktrees } from "../repo.js";
 import { writeStatus } from "../status-file.js";
 import { saveTranscripts } from "../transcripts.js";
@@ -110,7 +111,7 @@ export const cleanupLines = (r) => [r.killed.length ? `ended ${r.killed.join(", 
 const USAGE = "factory cleanup <job> [--all] | factory cleanup --old [--dry-run]";
 
 register("cleanup", {
-  summary: "End a job's developers, codex reviewers and test terminals, remove its task worktrees (--all: also lead, job worktree, space, temp folder); --old: delete what jobs that are done left",
+  summary: "End a job's developers, codex reviewers and test terminals, remove its task worktrees (--all: also lead, job worktree, space, temp folder); --old: delete what jobs that are done and killed checks left",
   usage: USAGE,
   options: { all: { type: "boolean" }, old: { type: "boolean" }, "dry-run": { type: "boolean" } },
   async run(ctx, { positionals: [id], values }) {

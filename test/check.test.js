@@ -369,7 +369,7 @@ test("a check waits while all slots are held", LIMIT, async (t) => {
   assert.deepEqual(r.steps.map((/** @type {any} */ x) => [x.kind, x.queue, x.waitedMs]), [["gate", "short", 0], ["test", "long", r.waitedMs]]);
   const log = readFileSync(join(s.jobDir, "check-1.log"), "utf8");
   assert.match(log, /\n# short slot 0 taken\n\n\$ echo gate/);
-  assert.match(log, /\n# long slot 0 taken after \d+ ms\n\n\$ echo ui-test/);
+  assert.match(log, /\n# long slot 0 taken after \d+ ms\n\n# temp: .*\n\n\$ echo ui-test/);
 });
 
 test("with both long slots held the gates run at once, only the test waits (AC 2)", LIMIT, async (t) => {
@@ -935,8 +935,8 @@ const partialsOf = (/** @type {any} */ s) => readdirSync(s.jobDir).filter((f) =>
 const readJob = (/** @type {any} */ s, /** @type {string} */ name) => JSON.parse(readFileSync(join(s.jobDir, name), "utf8"));
 const commands = (/** @type {any} */ r) => r.steps.map((/** @type {any} */ x) => x.command);
 
-/** Its third step writes its pid and hangs as long as the file `block` is there. */
-const HANGS = { version: 1, components: { core: { paths: ["src/**"], gate: ["echo gate >> ran.txt"], test: "echo test >> ran.txt",
+/** Its third step writes its pid and hangs as long as the file `block` is there. Not in RAM: the real CLI would use the machine's /dev/shm. */
+const HANGS = { version: 1, tempInRam: false, components: { core: { paths: ["src/**"], gate: ["echo gate >> ran.txt"], test: "echo test >> ran.txt",
   e2e: "echo $$ > pid; [ ! -e block ] || sleep 60; echo e2e >> ran.txt" } } };
 
 /**
