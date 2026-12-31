@@ -183,7 +183,7 @@ it, read that file and handle its `text` like the message (once per `since`).
    what must come first (a merge, `factory go`, the human's answer). Start all unblocked tasks (also the **Test-writer**'s), then `hc wait --children any --timeout 570`.
    On "<task> done": read `tasks/<task>.md`, then `factory task merge <job-id> <task-id>`. It keeps the list of
    UI tests that are red in the job branch, and the checks of other tasks leave them out: never write such a list yourself.
-   The job's own check runs every one.
+   The job's own check runs every one. A task that repairs them has their test files in its line.
    Exit 3 with `foreign` files: the developer touched files outside its task line – decide
    (send it back, or extend the plan if that was right) and say why in `integration.md`.
    Exit 3 with `conflicts`: send them to the owning developer. Then start newly unblocked

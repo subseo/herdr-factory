@@ -44,7 +44,7 @@ and each `New token:` line of `chosen.md` given to the task that owns the projec
   a file; files sit in the right place for this repo's structure and layers; `after:` is
   right; each task names a component of `factory/project.json` (a repo without components
   only has the walking skeleton: one task, any component name); a task that builds UI lists
-  its UI test file; a task that adds an entry to something a test counts or lists (migrations,
+  its UI test file, one that repairs red UI tests theirs; a task that adds an entry to something a test counts or lists (migrations,
   routes, a registry) lists that test file too. Name each
   new migration by its file name, never only its folder: two jobs that add one must not build at once. A `[live]` AC: the owning task's files include the script that checks it
   (e.g. `scripts/live/ac3-ports.sh`); the lead runs it with `factory live`. A small feature is

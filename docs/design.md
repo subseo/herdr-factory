@@ -2245,6 +2245,9 @@ Tests, die schon vor dem Task rot waren: Jeder Developer suchte die Ursache neu.
   noch einmal.
 - **Wer rote Tests hinterlässt, steht auf dem Zettel.** `factory task merge` trägt sie mit ihrem Task ein, andere Tasks lassen sie weg. Ein roter Test, den erst der Job-Check findet, wird für
   niemanden weggelassen: Sonst bekäme der Developer, der ihn reparieren soll, einen grünen Check ohne ihn.
+- **Parallele Tasks kennen den Code des anderen nicht.** Beim Merge zählt der Check eines Tasks darum nur für Tests, an denen niemand gearbeitet haben kann, den er nicht gesehen hat. Sonst
+  verschwindet ein roter Test vom Zettel, oder ein reparierter kommt wieder darauf und ein neuer Fehler bleibt bis zum Job-Check verborgen.
+- **Ein Test gehört der Spec, die Playwright lädt,** nicht der Datei, in der `test()` steht. Playwrights Listen brauchen beide Dateien: Fehlt eine, läuft nichts, und der Lauf ist grün.
 - **`red-tests.json` und die Aufzeichnungen liegen in JOB, und ein Agent kann sie ändern.** Das genügt, denn sie entscheiden nur über Task-Checks. Kein Gate und kein Merge liest sie; nur die Map des
   Projekts entsteht daraus, und eine falsche Map kann wieder nur Task-Checks verkürzen.
 - **Während eines Jobs werden Aufzeichnungen zusammengelegt, nie ersetzt.** Zu viele Dateien an einem Test heißen nur, dass er einmal zu oft läuft.

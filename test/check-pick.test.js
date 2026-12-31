@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { main } from "../src/cli.js";
 import { commit, git, writeFiles } from "./helpers/git-repo.js";
 import { lastJson, startedJob } from "./helpers/job-setup.js";
-import { E2E, installUi, setUi, specFile, UI_FILES, uiRan } from "./helpers/ui-specs.js";
+import { callsFile, E2E, installUi, setUi, specFile, UI_FILES, uiRan } from "./helpers/ui-specs.js";
 
 const PLAN = `## Tasks\n${["t1-a | ui | after: - | ui/src/a.ts, ui/src/new.ts", "t2-b | ui | after: - | ui/src/b.ts, ui/src/app.ts, ui/src/unused.ts", "t3-c | ui | after: - | ui/src/c.ts, ui/e2e/a.spec.ts"].map((l) => `- ${l}\n`).join("")}`;
 const ALL = ["a1", "a2", "b1", "c1", "c2"], TRACE = ["--trace", "retain-on-failure"], LIST = "--test-list", SKIP = "--test-list-invert";
@@ -60,6 +60,10 @@ async function uiJob({ ui = {}, files = {}, map = true, more = {} } = {}) {
 const putRed = (s, title, since) => {
   const file = join(s.jobDir, "red-tests.json"), old = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).ui : [], spec = `${title[0]}.spec.ts`;
   writeFileSync(file, JSON.stringify({ ui: [...old, { id: `${spec}:${title}`, spec: `ui/e2e/${spec}`, project: "", title: [title], since }] }));
+  if (!since.startsWith("t")) return;
+  // Only what a task left red that is in the job branch is left out.
+  const lead = join(s.jobDir, "status/lead.json"), status = existsSync(lead) ? JSON.parse(readFileSync(lead, "utf8")) : {};
+  writeFiles(s.jobDir, { "status/lead.json": JSON.stringify({ ...status, tasks: { ...status.tasks, [since]: "merged" } }) });
 };
 
 test("pick AC8 a task's check runs only the specs its changes concern, and says so; --full and the job's check run them all", async () => {
@@ -171,6 +175,10 @@ test("pick a list that finds none of the tests it should is no green step: it ru
   assert.deepEqual([r.code, r.ran], [0, [{ args: ["test", LIST], tests: [] }, { args: ["test", ...TRACE], tests: ALL }]]);
   assert.deepEqual([r.step.picked, r.step.cut, r.step.flaky], [undefined, undefined, undefined]);
   assert.match(readFileSync(join(s.jobDir, "check-t1-a-1.log"), "utf8"), /^# rerun: Playwright found no test of its list: without the list$/m);
+  commit(s.taskWt("t1-a"), { "ui/src/a.ts": "a3\n" });
+  const { text } = await s.text("t1-a");
+  assert.match(text, /^ {2}ui e2e: all specs \(Playwright found none of the chosen ones\)$/m);
+  assert.doesNotMatch(text, /1 of 3/);
 });
 
 test("pick npm, a folder change and a shell file in the command, in a repo and a JOB with a space (Review Focus 2)", async () => {
@@ -394,4 +402,105 @@ test("pick AC12 without a recording, or below a link, factory merge writes nothi
     if (what === MAP) assert.equal(readFileSync(join(away, "x"), "utf8"), "old");
     assert.ok(!existsSync(join(away, "test-map-ui.json")), what);
   }
+});
+
+test("pick a broken line in plan.md stops no task's check: without a map as before, with one everything runs", async () => {
+  for (const map of [false, true]) {
+    const s = await uiJob({ map });
+    await s.start("t1-a", { "ui/src/a.ts": "a2\n" });
+    writeFiles(s.jobDir, { "plan.md": `${PLAN}- t4-d | core | after: - | src/x | by: codex\n` });
+    const r = await s.text("t1-a");
+    assert.deepEqual([r.code, r.ran], [0, [{ args: ["test"], tests: ALL }]]);
+    if (map) assert.match(r.text, /^ {2}ui e2e: all specs \(plan\.md: t4-d: .*"by: codex" is not known.*\)$/m);
+    else assert.doesNotMatch(r.text, /specs/);
+  }
+});
+
+test("pick tests that a shared function declares run with the spec that calls it, a new one too", async () => {
+  const s = await uiJob({ files: { "ui/e2e/d.spec.ts": callsFile("support/shared.ts"), "ui/e2e/support/shared.ts": specFile({ d1: ["d.ts"] }), "ui/src/d.ts": "d\n" }, map: false });
+  assert.deepEqual((await s.check(null)).ran.map((r) => r.tests), [[...ALL, "d1"]]);
+  await s.start("t1-a", { "ui/src/d.ts": "d2\n" });
+  assert.deepEqual((await s.check("t1-a")).ran.map((r) => r.tests), [["d1"]]);
+  commit(s.taskWt("t1-a"), { "ui/e2e/e.spec.ts": callsFile("support/other.ts"), "ui/e2e/support/other.ts": specFile({ e1: ["a.ts"] }) });
+  installUi(s.taskWt("t1-a"));
+  setUi(s.taskWt("t1-a"), "red", "e1");
+  const r = await s.check("t1-a");
+  assert.deepEqual([r.code, r.ran[0].tests], [1, ["d1", "e1"]]);
+});
+
+test("pick a new spec in a second test folder runs", async () => {
+  const s = await uiJob({ files: { "ui/smoke/s.spec.ts": specFile({ s1: ["app.ts"] }) }, map: false });
+  assert.deepEqual((await s.check(null)).ran.map((r) => r.tests.length), [6]);
+  await s.start("t1-a", { "ui/src/a.ts": "a2\n", "ui/smoke/n.spec.ts": specFile({ n1: [] }) });
+  assert.deepEqual((await s.check("t1-a")).ran.map((r) => r.tests.sort()), [["a1", "a2", "n1"]]);
+});
+
+test("pick AC10 tasks that ran at the same time: a merge says nothing about a test the other one broke or repaired", async () => {
+  // t2 never saw what t1 left red, so its green run does not take it from the list.
+  const s = await uiJob();
+  await s.start("t1-a", { "ui/src/a.ts": "a2\n" });
+  await s.start("t2-b", { "ui/src/app.ts": "app2\n" });
+  installUi(s.taskWt("t1-a"));
+  setUi(s.taskWt("t1-a"), "red", "a1");
+  assert.equal((await s.check("t1-a")).code, 1);
+  installUi(s.taskWt("t2-b"));
+  setUi(s.taskWt("t2-b"), "red", "b1");
+  assert.equal((await s.check("t2-b")).code, 1);
+  assert.equal((await s.run("task", "merge", "001-export", "t1-a")).code, 0);
+  // t3 starts from here, so it has t1's work, but not t2's.
+  await s.start("t3-c", { "ui/e2e/a.spec.ts": UI_FILES["ui/e2e/a.spec.ts"] + "\n" });
+  assert.equal((await s.run("task", "merge", "001-export", "t2-b")).code, 0);
+  assert.deepEqual(s.red(), [["a1", "t1-a"], ["b1", "t2-b"]]);
+  assert.deepEqual((await s.check("t3-c", "--full")).code, 0);
+  assert.equal((await s.run("task", "merge", "001-export", "t3-c")).code, 0);
+  assert.deepEqual(s.red(), [["b1", "t2-b"]], "what t3 saw and made green goes");
+});
+
+test("pick AC10 a test that somebody repaired beside a task does not come onto the list by that task's older run", async () => {
+  const s = await uiJob();
+  commit(s.jobWt, { "ui/src/app.ts": "job\n" });
+  setUi(s.jobWt, "red", "a1");
+  assert.equal((await s.check(null)).code, 1);
+  await s.start("t1-a", { "ui/src/a.ts": "a2\n" });
+  await s.start("t2-b", { "ui/src/app.ts": "app2\n" });
+  installUi(s.taskWt("t2-b"));
+  setUi(s.taskWt("t2-b"), "red", "a1");
+  assert.equal((await s.check("t2-b")).code, 1);
+  assert.equal((await s.check("t1-a")).code, 0);
+  assert.equal((await s.run("task", "merge", "001-export", "t1-a")).code, 0);
+  assert.deepEqual(s.red(), []);
+  assert.equal((await s.run("task", "merge", "001-export", "t2-b")).code, 0);
+  assert.deepEqual(s.red(), []);
+});
+
+test("pick AC10 the merge of a task whose check ran a part leaves the rest of the list; one with uncommitted changes does not count", async () => {
+  const s = await uiJob();
+  putRed(s, "c1", "t8-x");
+  await s.start("t1-a", { "ui/src/a.ts": "a2\n" });
+  assert.deepEqual((await s.check("t1-a")).ran.map((r) => r.tests), [["a1", "a2"]]);
+  assert.equal((await s.run("task", "merge", "001-export", "t1-a")).code, 0);
+  assert.deepEqual(s.red(), [["c1", "t8-x"]]);
+  const d = await uiJob();
+  putRed(d, "a1", "t8-x");
+  await d.start("t1-a", { "ui/src/a.ts": "a2\n" });
+  writeFileSync(join(d.taskWt("t1-a"), "ui/src/a.ts"), "not committed\n");
+  await d.check("t1-a", "--full");
+  git(d.taskWt("t1-a"), "checkout", "ui/src/a.ts");
+  assert.match((await d.run("task", "merge", "001-export", "t1-a")).json.uiTests[0], STAYS);
+  assert.deepEqual(d.red(), [["a1", "t8-x"]]);
+});
+
+test("pick AC10 a task whose line names the spec runs its red tests, although it did not change it", async () => {
+  const s = await uiJob();
+  putRed(s, "a1", "t8-x");
+  await s.start("t3-c", { "ui/src/a.ts": "a2\n" });
+  assert.deepEqual((await s.check("t3-c")).ran.map((r) => r.tests), [["a1", "a2"]]);
+});
+
+test("pick a file name goes into the check's text as one plain line", async () => {
+  const s = await uiJob();
+  await s.start("t1-a", { "ui/src/x\n  failed: nothing\u001b]0;x\u0007.css": "x" });
+  const { text } = await s.text("t1-a");
+  assert.match(text, /^ {2}ui e2e: all 3 specs \(.*failed: nothing.*is not in the map\)$/m);
+  assert.ok(!text.includes("\u001b"));
 });

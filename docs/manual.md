@@ -592,7 +592,7 @@ Nobody has to clean up:
 |---|---|
 | `factory task merge` | what is in the task's part, and the build folders of its worktree (those of `seed`; one below a `target` folder means all of `target/`). The next run for the task copies them from the job worktree again. It waits up to 30 s for the developer's turn to end |
 | `factory merge`, `split`, `cleanup --all` | the job's whole temp folder, after its terminals ended |
-| 14 days after the merge | the job's `screenshots/` and `test-results-*` |
+| 14 days after the merge | the job's `screenshots/`, `test-results-*` and what its checks recorded of the UI tests (`ui-tests-check-*`) |
 | the end of a test step | its folder in RAM, also when the check is ended by a signal |
 | the next test step, `factory merge` or `/factory` start, in any repo | folders in RAM of checks that were killed |
 | every `factory merge` and `/factory` start | temp folders of merged and split jobs that were left over (a crash, `merge --keep`), and the screenshots that are due |
@@ -1048,7 +1048,7 @@ after an e2e step, only of a component the job changed.
 
 **Rerun only what failed.** During a job (every check without `--full`) a red Playwright step repeats
 only its red tests, by itself: the second run is the step's own command with `--last-failed` at its
-end. Every second run of a Playwright step also gets `--trace retain-on-failure`, so a test that is red twice has a
+end. Every second run of a Playwright step, but a `rerun` command of your own, also gets `--trace retain-on-failure`, so a test that is red twice has a
 trace, and the first run stays fast. A `--full` check always repeats the whole step. So a test that is red only in the whole run,
 because of what another test left behind, and green alone never reaches main: the `--full` check
 before the merge finds it. During the job you see it as `flaky`.
@@ -1328,7 +1328,7 @@ export const test = base.extend<{ usedFiles: void }>({
 With Vite that is `build: { sourcemap: "hidden" }` in the build the tests use, or its dev server, which has them. The recorder asks Chromium which code ran in each
 test and writes the source files behind it into the file `$FACTORY_TEST_MAP`, which only a check sets. Without it, and in
 another browser, it does nothing, and it never makes a test red. A test that opens a browser context of its own calls
-`testMap` for a page of that one too. Styles, pictures and `index.html` are not in what Chromium says: a change of these runs every test.
+`testMap` for a page of that one too. A test whose page opens a window by itself always runs: what that window ran first, nobody can see. Styles, pictures and `index.html` are not in what Chromium says: a change of these runs every test.
 
 **Where the knowledge comes from.** `factory merge` keeps the last full check's recording as
 `factory/log/test-map-<component>.json`. During a job its own checks and those of its merged tasks add to it. Without any
@@ -1343,10 +1343,10 @@ of them, so also in a project without the recorder, a task's check runs every te
 | a source file some test used | the specs that used it |
 | a unit test, or a file that matches `ignore` | nothing |
 | a code file the task added | nothing: whoever uses it has changed too |
-| anything else: a style, `index.html`, a config, a lockfile, a deleted file, one no test used | every test |
+| anything else: a style, `index.html`, a config, a lockfile, a source file no test used, also a deleted one | every test |
 
 Always with them: the specs the task's line in `plan.md` names, new specs, and specs whose files are not known, like one that
-was red in every run so far. When the changes concern more than 70 % of the tests, all of them run. The check says what it did:
+was red in every run so far. When the changes concern more than 70 % of the tests, all of them run, and also when `plan.md` cannot be read. The check says what it did:
 
 ```
   ui e2e: 23 of 131 specs (2 changed files), 46 tests left out
@@ -1357,7 +1357,8 @@ was red in every run so far. When the changes concern more than 70 % of the test
 the cause again. So `factory task merge` notes which tests the task's last check left red (`JOB/red-tests.json`), and the
 checks of other tasks leave them out. They run for a task whose plan line names their spec or that changes it. A merged
 task that made them green takes them off the list, and so does the job's own check, which always runs every test and
-writes the list anew. What only the job's check found red is left out for nobody: somebody has to repair it. Without a check of the task at the merged commit the list
+writes the list anew. Tasks that ran at the same time do not have each other's work: the merge of one changes nothing about a test
+that a task it did not see left red, or may have repaired. What only the job's check found red is left out for nobody: somebody has to repair it. Without a check of the task at the merged commit the list
 stays, and the merge says so. A check that ended early changes nothing either.
 
 A test that is red and not on the list makes the check red, as always. Turn all of this off for a component with
@@ -2241,7 +2242,7 @@ partial-check-<n>.json  the finished steps of a check that still runs or was end
                      reuses them, the gate and the merge never count them (partial-check-<task>-<n>.json)
 ui-tests-check-<n>-<component>.json  which source files each UI test used in that check (one task's: ui-tests-check-<task>-<n>-…)
 red-tests.json       the UI tests that are red in the job branch, each with the task that left it red
-ui-check-<n>-step<k>/  a UI step's lists of tests while it runs, gone when the check ends
+ui-check-<n>-step<k>/  a UI step's lists of tests while it runs, gone when the check ends (one that a signal ended leaves it: delete it)
 rerun-check-<n>-step<k>/  a step that can repeat only what failed: its FACTORY_RERUN_DIR and the first run's screenshots,
                      gone when the check ends (one that a signal ended leaves it: delete it)
 test-<n>.json/.log   factory test: each run and its exit code (one task's: test-<task>-<n>.json/.log)
@@ -2406,8 +2407,8 @@ conflict, foreign files, a hand-edited file, no free slot, code that changed und
 | `factory capability list` | manager | every capability: status, features total, merged, started, waiting, dropped |
 | `factory split <job>` | manager, on the lead's `split` report | the job is too big: stage `split` (holds no slot), a `proposed` capability from its feature title (`Origin: split of <job>`), its backlog line becomes `- [-] … (split into <cap-id>)`, jobs that waited for it get `go` (`released`), then the job is cleaned up |
 | `factory task start <job> <task>` | lead | task worktree + seed, developer in a new tab; exit 3 while the task that adds its component is not merged |
-| `factory task merge <job> <task>` | lead | merge a finished task if it only touched its own files (its line, or files of its own component no other line names and no hotspot, manifest or lockfile: `accepted`); clears the task's `pendingReport` in `status/developer-<task>.json`; a [test-writer](#claude-builds-codex-reviews)'s task comes after all developers' tasks, and no other task may change its tests (exit 3). Then it empties the task's temp folder and deletes its build folders (JSON `cleaned`, `kept`), see [Temp folders and old data](#temp-folders-and-old-data) |
-| `factory check <job> [--full] [--task t]` | lead, developer | gate and tests the diff touches (`--full`: all), each step in a slot of its [queue](#checks) and with a time limit; reused and flaky steps, log and result in JOB; exit 3 without a result when the code changed under it, or main changed a command it would run |
+| `factory task merge <job> <task>` | lead | merge a finished task if it only touched its own files (its line, or files of its own component no other line names and no hotspot, manifest or lockfile: `accepted`); clears the task's `pendingReport` in `status/developer-<task>.json`; a [test-writer](#claude-builds-codex-reviews)'s task comes after all developers' tasks, and no other task may change its tests (exit 3). It notes which UI tests the task left red (`red-tests.json`, JSON `uiTests`). Then it empties the task's temp folder and deletes its build folders (JSON `cleaned`, `kept`), see [Temp folders and old data](#temp-folders-and-old-data) |
+| `factory check <job> [--full] [--task t]` | lead, developer | gate and tests the diff touches (`--full`: all), of the UI tests in a task's check only [those it can concern](#which-ui-tests-a-task-check-runs) (JSON: `picked`, `leftOut` in a step), each step in a slot of its [queue](#checks) and with a time limit; reused and flaky steps, log and result in JOB; exit 3 without a result when the code changed under it, or main changed a command it would run |
 | `factory test <job> [--task <task>] [--repeat <n>] [--keep-going] [--queue mid\|long] -- <command>` | developer | a test command once or several times, in a slot and with one time limit for all runs, see [Tests outside a check](#tests-outside-a-check); no gate counts it |
 | `factory checks` | you, manager, panel | what runs and waits in the slots of this machine, across projects, and what ended runs left running, see [What runs on this machine](#what-runs-on-this-machine); changes nothing (JSON: `line`, `running`, `waiting`, `leftovers`) |
 | `factory live <job> [--task <task>] -- <command>` | lead, developer | run a `[live]` script in the job worktree (with `--task` in the task worktree), one app at a time; one word after `--` is shell text (`"pnpm e2e && x"`), several words are an argv (a word with spaces stays one word); `live-<n>.json/.log` (`live-<task>-<n>.json/.log`, not counted by the gate); the gate counts a green run at HEAD that started without uncommitted changes (`clean`) |
@@ -2437,7 +2438,7 @@ conflict, foreign files, a hand-edited file, no free slot, code that changed und
 | `factory config --max-parallel <n>` | manager only, band | set `maxParallel` in `factory/project.json` (every other field and the file's indent kept) and commit only that file (`chore(factory): maxParallel <n>`); exit 3 when REPO is not on main, files are staged or `project.json` differs from HEAD; exit 2 below 1 |
 | `factory config --queue auto` / `--queue <component>.<test\|e2e>=<short\|mid\|long>` | manager only, band | `auto`: write the queue of each `test` and `e2e` step that has none and enough measured runs, never change one that is there. Else set the queue of this step. One commit with only `project.json`, exit 3 as above. Finished jobs need no rebase for it |
 | `factory config --rerun <component>.e2e=<on\|off>` | manager only, band; only on your word | `off`: after a red run a check during a job repeats the whole Playwright step, not only the red tests (writes `null`; replaces a command of your own). `on`: take the `null` away (a command of your own that `off` replaced does not come back); exit 3 with the reason when no command is sure to repeat only the red tests, or when the step has a `rerun` of your own. One commit with only `project.json`; finished jobs need no rebase for it. A `--full` check repeats the whole step with both, see [Checks](#checks) |
-| `factory merge <job> [--keep]` | manager | needs a green full check (not for a branch that adds nothing, like an audit-only job) and your approval of every check it weakens (exit 3 otherwise: `factory hold <job> escalate`); merge into main with history, triage and lessons, go to waiting jobs, the next rebase, the setup of each component the merge changed in REPO (`prepared`; a failure is a warning; a new or changed setup is only shown, `notRun`: `setup not run: <c> …`, see [Installs in REPO](#installs-in-repo), and stays on the board as `pendingSetups` – the band's `setup:<c>` – until you answer it or a later merge runs that setup) and the clean-up, also of [old data](#temp-folders-and-old-data) of other jobs that are done (JSON `cleanup`, `cleaned`; the merge commit subject is the feature up to ` – `, at most 72 characters, then `(factory job <id>)`); after a failure past the merge commit (exit 1 `<job> is merged as <sha>, but the board was not updated`) run it again: it adds nothing twice and still lists the `decisions.md:` lines of the merge commit |
+| `factory merge <job> [--keep]` | manager | needs a green full check (not for a branch that adds nothing, like an audit-only job) and your approval of every check it weakens (exit 3 otherwise: `factory hold <job> escalate`); merge into main with history, triage and lessons, go to waiting jobs, the next rebase, the setup of each component the merge changed in REPO (`prepared`; a failure is a warning; a new or changed setup is only shown, `notRun`: `setup not run: <c> …`, see [Installs in REPO](#installs-in-repo), and stays on the board as `pendingSetups` – the band's `setup:<c>` – until you answer it or a later merge runs that setup) and the clean-up, also of [old data](#temp-folders-and-old-data) of other jobs that are done (JSON `cleanup`, `cleaned`; the merge commit subject is the feature up to ` – `, at most 72 characters, then `(factory job <id>)`); it keeps what the last full check recorded of the UI tests as `factory/log/test-map-<component>.json`, and warns when the old one stays; after a failure past the merge commit (exit 1 `<job> is merged as <sha>, but the board was not updated`) run it again: it adds nothing twice and still lists the `decisions.md:` lines of the merge commit |
 | `factory cleanup <job> [--all]` | you | end terminals, remove worktrees and task branches (`--all`: also lead, job worktree, space, temp folder); a worktree with uncommitted changes is kept (one that holds only files the checks left says so); `factory merge` does it by itself |
 | `factory cleanup --old [--dry-run]` | manager only | delete what jobs that are done left: temp folders, and screenshots 14 days after the merge; also folders in RAM of killed checks; `--dry-run` only lists it, see [Temp folders and old data](#temp-folders-and-old-data) |
 | `factory seed <from> <to>` | internal, you | warm start for a worktree |

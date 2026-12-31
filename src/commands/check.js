@@ -6,7 +6,7 @@ import { constants, existsSync } from "node:fs";
 import { appendFile, copyFile, mkdir, readdir, realpath, rm } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { register } from "../cli.js";
-import { componentsFor, inComponent, stepKey, stepsFor } from "../affected.js";
+import { asWhole, componentsFor, inComponent, stepKey, stepsFor } from "../affected.js";
 import { chooseTests, uiRuns } from "../ui-run.js";
 import { parsePlanTasks } from "../plan.js";
 import { withReruns } from "../last-failed.js";
@@ -21,7 +21,7 @@ import { slotRank } from "../night.js";
 import { loadJobConfig, validateConfig } from "../config.js";
 import { FactoryError } from "../errors.js";
 import { NOT_A_FOLDER } from "../design.js";
-import { blockedAt, filesBelow, isRegularFile, readText, someOf } from "../files.js";
+import { blockedAt, filesBelow, isRegularFile, readPlainText, someOf } from "../files.js";
 import { globToRegExp } from "../glob.js";
 import { tooMuchText } from "../ctx.js";
 import { assertWorktree, loggedRun } from "../job-command.js";
@@ -241,11 +241,11 @@ register("check", {
     const changed = taskId && !small ? await workingChanges(ctx, dir, job.branch) : await ownChanges(ctx, dir, job, config.mainBranch);
     const picked = componentsFor(config, changed);
     const components = full || (!picked.length && !changed.length) ? Object.keys(config.components) : picked;
-    const { steps: whole, why: whyWhole, plays } = await withReruns(dir, config, stepsFor(config, components, { full }), full);
+    const { steps: whole, why: whyWhole, players } = await withReruns(dir, config, stepsFor(config, components, { full }), full);
     // Only a task's check runs a part of the UI tests: the job's own and a --full check look at everything.
-    const { steps, choices } = !taskId || full ? { steps: whole, choices: new Map() } : await chooseTests(ctx, { repo, dir, jobDir: jp.dir, config, steps: whole, plays, changed,
+    const { steps, choices } = !taskId || full ? { steps: whole, choices: new Map() } : await chooseTests(ctx, { repo, dir, jobDir: jp.dir, config, steps: whole, players, changed,
       base: async () => small ? ownStart(ctx, dir, job, config.mainBranch) : (await git(ctx, ["merge-base", job.branch, "HEAD"], dir)).trim(),
-      task: { id: taskId, files: parsePlanTasks(await readText(join(jp.dir, "plan.md")) ?? "").find((t) => t.id === taskId)?.files ?? [] } });
+      task: { id: taskId, files: async () => parsePlanTasks(await readPlainText(join(jp.dir, "plan.md")) ?? "").find((t) => t.id === taskId)?.files ?? [] } });
     if (!steps.length && !Object.keys(config.components).length) throw new FactoryError("nothing to run: factory/project.json has no components or gate – add them (the walking skeleton job does)", 3);
     const before = await treeId(ctx, dir);
     // An older CLI also called files in a component's paths output.
@@ -399,18 +399,17 @@ register("check", {
     const ranOn = [];
     /** The steps that ran, for the partial file. @type {(StepResult & Partial<Code> & {shots: string|null})[]} */
     const finished = [];
-    const ui = uiRuns({ repo, jobDir: jp.dir, check: `${prefix}${n}`, head, plays, choices, ofJob: !taskId });
+    const ui = uiRuns({ repo, jobDir: jp.dir, check: `${prefix}${n}`, head, players, choices, ofJob: !taskId });
     /** What is kept of a UI step is for later checks: no reason to lose this one. @param {Promise<void>|undefined} work */
-    const keep1 = async (work) => { await work?.catch((e) => ctx.err(`what the UI tests used could not be kept (${/** @type {Error} */ (e).message.split("\n")[0]})`)); };
+    const keepOrTell = async (work) => { await work?.catch((e) => ctx.err(`what the UI tests used could not be kept (${/** @type {Error} */ (e).message.split("\n")[0]})`)); };
     const seconds = secondRuns(ctx, join(jp.dir, `rerun-${prefix}${n}`));
     try {
       for (const step of steps) {
         const source = reusable(step);
         if (source) {
           await appendFile(log, `\n$ ${step.command}  [${step.component ?? "repo"} ${step.kind}]\n→ reused from ${source.name}${source.byKey ? " (same component files)" : ""}\n`);
-          if (!source.cut) await keep1(ui.reused(step));
-          const { picked: _, leftOut, cut, ...all } = step;
-          results.push({ ...source.cut ? step : all, code: 0, seconds: 0, reused: source.name, ...(source.byKey ? { byKey: true } : {}), ...(step.rerun === undefined ? {} : { whole: source.whole }), ...(source.flaky ? { flaky: source.flaky } : {}) });
+          if (!source.cut) await keepOrTell(ui.reused(step));
+          results.push({ ...source.cut ? step : asWhole(step), code: 0, seconds: 0, reused: source.name, ...(source.byKey ? { byKey: true } : {}), ...(step.rerun === undefined ? {} : { whole: source.whole }), ...(source.flaky ? { flaky: source.flaky } : {}) });
           ranOn.push(source.code);
           continue;
         }
@@ -422,9 +421,8 @@ register("check", {
           if (why) throw why;
         } : null });
         const part = ui.of(step, second?.env.PLAYWRIGHT_LAST_RUN_OUTPUT_FILE), { noList, ...ended } = await runInQueue(step, second, part);
-        const { picked: _, cut, ...more } = step;
-        const result = { ...noList ? { ...more, ...(step.leftOut ? { cut } : {}) } : step, ...ended };
-        await keep1(part?.done(result));
+        const result = { ...noList ? { ...asWhole(step), ...(step.leftOut ? { leftOut: step.leftOut, cut: step.cut } : {}) } : step, ...ended };
+        await keepOrTell(part?.done(result));
         results.push(result);
         if (glob) await fillShots(await foundShots(dir, glob));
         // On disk before the next step: a signal, a changed file or an error may end the check there.
@@ -507,7 +505,7 @@ register("check", {
     const reused = results.filter((r) => r.reused).length;
     const text = [`${prefix}${n}: ${ok ? "green" : "red"} (${results.length ? `${results.length} steps` : "only ignored files changed: nothing to run"}${reused ? `, ${reused} reused` : ""}${screenshots ? `, ${screenshots} screenshots` : ""})`,
       ...results.filter((r) => r.flaky).map((r) => `  flaky: ${r.command} [${r.component ?? "repo"} ${r.kind}] failed with exit ${r.flaky?.code}, passed on rerun`),
-      ...results.flatMap((r) => (!r.reused || r.cut) && choices.get(stepKey(r))?.line || []).map((line) => `  ${line}`),
+      ...results.flatMap((r) => (!r.reused || r.cut) && choices.get(stepKey(r))?.lines || []).map((line) => `  ${line}`),
       ...slowLines(results),
       ...results.filter((r) => r.timedOut).map((r) => `  time limit: ${r.command} [${r.component ?? "repo"} ${r.kind}] stopped after ${placeOf(repoConfig, r).minutes} min: find out what hangs, do not just run it again${r.firstCode === undefined ? "" : ` (the first run failed with exit ${r.firstCode})`}`),
       ...results.filter((r) => r.tooMuch).map((r) => `  too much output: ${r.command} [${r.component ?? "repo"} ${r.kind}] stopped after ${tooMuchText()}: find out what prints so much`),

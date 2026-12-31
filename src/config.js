@@ -2,7 +2,7 @@
 import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FactoryError } from "./errors.js";
-import { isObject } from "./files.js";
+import { isObject, isStrings } from "./files.js";
 
 /** @typedef {"short"|"mid"|"long"} Queue */
 /** @typedef {{test?: string|null, e2e?: string|null}} Rerun per step the command that runs only what failed; null: off, the whole step runs again */
@@ -93,7 +93,6 @@ export const LANE_KEYS = ["docs", "migrations", "perf"];
 export const DEFAULT_LANES = { docs: { paths: ["**/*.md", "**/*.mdx", "docs/**"] },
   migrations: { paths: ["**/migrations/**", "**/*.sql"] }, perf: { paths: [] } };
 
-const isStrings = (/** @type {unknown} */ v) => Array.isArray(v) && v.every((x) => typeof x === "string");
 
 /** @param {unknown} raw @returns {ProjectConfig} */
 export function validateConfig(raw) {

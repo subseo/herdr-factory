@@ -84,7 +84,7 @@ review-plan.md     VERDICT: SKIPPED (who wrote the plan) + ## Follow-ups
 tasks/<task>.md    developer: what it built, decided, how it tested
 check-<n>.json/.log           factory check: every step, its exit code, the log
 check-<task>-<n>.json/.log    the same for one task's worktree
-partial-check-*.json          the finished steps of a check that was stopped; no gate counts it
+partial-check-*.json          the finished steps of a check that runs or was stopped; no gate counts it
 ui-tests-check-*.json, red-tests.json   what each UI test used; those red in the job branch
 test-<n>.json/.log            factory test: every run and its exit code (one task's: test-<task>-<n>)
 live-<n>.json/.log            factory live: a [live] script's run against the real app
@@ -247,7 +247,7 @@ Each AC in `spec.md` names the test that proves it:
   another task are `left out`. The job's own check runs all.
 - **After the rebase** in the merge queue `factory check <job> --full` runs every component;
   `factory merge` needs it green at the branch tip.
-- Steps that were green on the same code in any worktree of the job are **reused** (a task check counts for the job check after `factory task merge`), not run again.
+- Steps that were green on the same code in any worktree of the job are **reused** (a task check counts for the job check after `factory task merge`, but no UI step that ran a part).
   During the job a component's steps are also reused while its files are unchanged (its
   `paths` plus files in no component that are not ignored), even if other components
   changed, also while the step ran. The repo `gate` steps and `--full` checks still need a step that ran on the same

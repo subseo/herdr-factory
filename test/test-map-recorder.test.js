@@ -33,8 +33,8 @@ function functions(code, ran) {
   return out;
 }
 
-/** @param {{scripts?: any, browser?: string, start?: () => Promise<void>, closed?: boolean, url?: string}} [opts] */
-function fakePage({ scripts = [], browser = "chromium", start = async () => {}, closed = false, url = "http://localhost/" } = {}) {
+/** @param {{scripts?: any, browser?: string, start?: () => Promise<void>, closed?: boolean, url?: string, opener?: any}} [opts] */
+function fakePage({ scripts = [], browser = "chromium", start = async () => {}, closed = false, url = "http://localhost/", opener = null } = {}) {
   /** @type {((p: any) => void)[]} */
   let listeners = [];
   /** @type {string[]} */
@@ -42,7 +42,7 @@ function fakePage({ scripts = [], browser = "chromium", start = async () => {}, 
   const context = { browser: () => ({ browserType: () => ({ name: () => browser }) }), on: (/** @type {string} */ _, /** @type {any} */ f) => { listeners.push(f); },
     off: (/** @type {string} */ _, /** @type {any} */ f) => { listeners = listeners.filter((l) => l !== f); } };
   return { calls, opens: (/** @type {any} */ p) => { for (const l of listeners) l(p); }, listening: () => listeners.length,
-    context: () => { calls.push("context"); return context; }, isClosed: () => closed, url: () => url,
+    context: () => { calls.push("context"); return context; }, isClosed: () => closed, url: () => url, opener: async () => opener,
     coverage: { startJSCoverage: async () => { calls.push("start"); await start(); },
       stopJSCoverage: typeof scripts === "function" ? scripts : async () => scripts } };
 }
@@ -113,8 +113,8 @@ test("pick the files whose functions ran, through the bundle's source map: over 
   } finally { server.close(); }
   assert.equal(asked, 1);
   assert.deepEqual(lines(out), [
-    { id: "id-1", project: "chromium", spec: "ui/e2e/a.spec.ts", root: "ui/e2e", title: ["list", "shows it"], files: ["ui/src/App.tsx", "shared/x.ts"] },
-    { id: "id-2", project: "chromium", spec: "ui/e2e/a.spec.ts", root: "ui/e2e", title: ["list", "shows it"], files: ["ui/src/App.tsx", "ui/src/List.tsx"] }]);
+    { id: "id-1", project: "chromium", spec: "ui/e2e/a.spec.ts", root: "ui/e2e", dirs: ["ui/e2e"], title: ["list", "shows it"], files: ["ui/src/App.tsx", "shared/x.ts"] },
+    { id: "id-2", project: "chromium", spec: "ui/e2e/a.spec.ts", root: "ui/e2e", dirs: ["ui/e2e"], title: ["list", "shows it"], files: ["ui/src/App.tsx", "ui/src/List.tsx"] }]);
   const own = bundle(["App.tsx"]), inline = `${own.code}\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(own.map).toString("base64")}`;
   await withMap(out, async () => { await (await testMap(fakePage({ scripts: [{ url: "http://localhost/src/App.tsx", source: inline, functions: functions(inline, [0]) }] }), info))(); });
   assert.deepEqual(lines(out)[2].files, ["ui/src/App.tsx"]);
@@ -137,6 +137,43 @@ test("pick a script that names no source map: its own file, the map beside it (s
       assert.deepEqual([line.files, line.lost], [files, lost], url);
     }
   } finally { server.close(); }
+});
+
+test("pick the spec is the file Playwright loads, also when a function it imports declares the test; and the test folders of all projects", async () => {
+  const { repo, out, info } = setup();
+  await withMap(out, async () => {
+    await (await testMap(fakePage(), { ...info, file: join(repo, "ui/e2e/support/shared.ts"), config: { ...info.config, projects: [{ testDir: join(repo, "ui/e2e") }, { testDir: join(repo, "ui/smoke") }] } }))();
+  });
+  const [{ spec, at, dirs }] = lines(out);
+  assert.deepEqual([spec, at, dirs], ["ui/e2e/a.spec.ts", "ui/e2e/support/shared.ts", ["ui/e2e", "ui/smoke"]]);
+});
+
+test("pick a window the page itself opened is lost: its first scripts ran before anybody looked; a page the test opened is not", async () => {
+  const { out, info } = setup();
+  await withMap(out, async () => {
+    for (const opener of [{}, null]) {
+      const main = fakePage(), done = await testMap(main, info);
+      main.opens(fakePage({ opener }));
+      await done();
+    }
+  });
+  assert.deepEqual(lines(out).map((l) => l.lost), [true, undefined]);
+});
+
+test("pick a script of another site: nothing is asked for, wherever its map comment points", async () => {
+  const { out, info } = setup();
+  /** @type {(string|undefined)[]} */
+  const asked = [];
+  const server = createServer((req, res) => { asked.push(req.url); res.end("{}"); });
+  await new Promise((r) => server.listen(0, "127.0.0.1", () => r(null)));
+  try {
+    const here = `http://127.0.0.1:${/** @type {any} */ (server.address()).port}`, source = `function f0(){}\n//# sourceMappingURL=${here}/admin?delete=1`;
+    await withMap(out, async () => {
+      for (const url of ["https://cdn.example/w.js", "http://localhost/own.js"])
+        await (await testMap(fakePage({ url: "http://localhost/", scripts: [{ url, source, functions: functions(source, [0]) }] }), info))();
+    });
+  } finally { server.close(); }
+  assert.deepEqual([asked, lines(out).map((l) => l.lost)], [[], [undefined, true]]);
 });
 
 test("pick a source map that cannot be read is lost, another browser sees nothing", async () => {

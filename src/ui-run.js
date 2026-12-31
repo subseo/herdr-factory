@@ -6,20 +6,20 @@ import { lstat, mkdir, rm, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { componentsFor, stepKey } from "./affected.js";
 import { oneLine, readPlainText, someOf, writeTextAtomic } from "./files.js";
-import { TRACE } from "./last-failed.js";
+import { redOnly, TRACE } from "./last-failed.js";
 import { pickSpecs, skipLines, specsOf } from "./pick-tests.js";
 import { leftOut, nextRed, readRed, RED_TESTS, updateRed } from "./red-tests.js";
 import { git } from "./repo.js";
 import { specImports } from "./spec-imports.js";
 import { readLeadTasks } from "./status-file.js";
 import { numbers, readResult } from "./check-partial.js";
-import { jobMap, makeRecording, recordingFile, stepRecordings } from "./test-map.js";
+import { jobMap, makeRecording, onceRed, recordingFile, stepRecordings } from "./test-map.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./affected.js").Step} Step */
-/** @typedef {import("./last-failed.js").Plays} Plays */
-/** What a task's check runs of a step. `list`, `skip`: the lines of Playwright's lists; `skipSpecs`: the specs `skip` takes tests from; `expects`: it must find a test; `line`: for the check's text.
- *  @typedef {{list: string[]|null, skip: string[], skipSpecs: string[], expects: boolean, line: string}} Choice */
+/** @typedef {import("./last-failed.js").Player} Player */
+/** What a task's check runs of a step. `list`, `skip`: the lines of Playwright's lists; `skipSpecs`: the specs `skip` takes tests from; `expects`: it must find a test; `lines`: for the check's text.
+ *  @typedef {{list: string[]|null, skip: string[], skipSpecs: string[], expects: boolean, lines: string[]}} Choice */
 /** How a run ended. @typedef {{code: number, timedOut?: true, tooMuch?: true}} Ended */
 
 const LIST = '--test-list "$FACTORY_TEST_LIST"', SKIP = '--test-list-invert "$FACTORY_TEST_LIST_INVERT"';
@@ -31,20 +31,30 @@ const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
 /**
  * The steps of a task's check, those of its UI steps that run only a part with `picked`, `leftOut`, `cut` and a `rerun` for that part.
  * @param {Ctx} ctx
- * @param {{repo: string, dir: string, jobDir: string, config: import("./config.js").ProjectConfig, steps: Step[], plays: Map<string, Plays>,
- *   changed: string[], base: () => Promise<string>, task: {id: string, files: string[]}}} check `base`: the commit the task's work starts from
+ * @param {{repo: string, dir: string, jobDir: string, config: import("./config.js").ProjectConfig, steps: Step[], players: Map<string, Player>,
+ *   changed: string[], base: () => Promise<string>, task: {id: string, files: () => Promise<string[]>}}} check `base`: the commit the task's work starts from;
+ *   `files`: those of its line in plan.md
  * @returns {Promise<{steps: Step[], choices: Map<string, Choice>}>} `choices` by stepKey
  */
-export async function chooseTests(ctx, { repo, dir, jobDir, config, steps, plays, changed, base, task }) {
+export async function chooseTests(ctx, { repo, dir, jobDir, config, steps, players, changed, base, task }) {
   /** @type {Map<string, Choice>} */
   const choices = new Map();
   /** @type {Step[]} */
   const out = [];
   for (const step of steps) {
-    const { component } = step, plays1 = plays.get(stepKey(step));
-    const map = plays1 && component !== null && config.components[component].pick.e2e
-      ? await jobMap(repo, jobDir, { component, command: step.command }, await mergedTasks(jobDir)) : null;
-    if (!map || !plays1 || component === null) {
+    const { component } = step, player = players.get(stepKey(step)), merged = await mergedTasks(jobDir);
+    const map = player && component !== null && config.components[component].pick.e2e
+      ? await jobMap(repo, jobDir, { component, command: step.command }, merged) : null;
+    if (!map || !player || component === null) {
+      out.push(step);
+      continue;
+    }
+    const name = `${oneLine(component)} ${step.kind}`;
+    /** @type {string[]} */
+    let planFiles;
+    try { planFiles = await task.files(); } catch (e) {
+      // Another task's line may be the broken one: that is the lead's to repair, and no reason to check less.
+      choices.set(stepKey(step), { list: null, skip: [], skipSpecs: [], expects: false, lines: [`${name}: all specs (${oneLine(e instanceof Error ? e.message : String(e))})`] });
       out.push(step);
       continue;
     }
@@ -52,23 +62,23 @@ export async function chooseTests(ctx, { repo, dir, jobDir, config, steps, plays
     const files = async (/** @type {string[]} */ ...args) => (await git(ctx, [...args, "-z"], dir)).split("\0").filter(Boolean);
     const gone = new Set(await files("ls-files", "--deleted"));
     const onDisk = [...new Set(await files("ls-files", "--cached", "--others", "--exclude-standard"))]
-      .filter((f) => !gone.has(f) && (map.root === "." || f.startsWith(`${map.root}/`) || map.uses.has(f)));
+      .filter((f) => !gone.has(f) && (map.uses.has(f) || [...map.dirs].some((d) => d === "." || f.startsWith(`${d}/`))));
     const before = new Set(await files("ls-tree", "-r", "--name-only", "--full-tree", await base()));
-    const { users, unsure } = await specImports(dir, onDisk.filter(specsOf(map)), plays1.packages);
-    const pick = pickSpecs({ map, changed: own, added: new Set(own.filter((f) => !before.has(f))), planFiles: task.files, onDisk, users, unsure, ignore: config.ignore });
-    const left = skipLines(map.root, leftOut((await readRed(jobDir))[component] ?? [], { task: task.id, planFiles: task.files, changed: own }), map.tests);
-    const skipped = new Set(left.map((l) => l.test.id)), sure = new Set((pick.specs ?? []).filter((s) => !own.includes(s)));
-    const choice = { list: pick.specs?.map((s) => relative(map.root, s)) ?? null, skip: left.map((l) => l.line), skipSpecs: left.map((l) => l.test.spec),
-      expects: [...map.tests].some(([id, t]) => sure.has(t.spec) && map.uses.has(t.spec) && !skipped.has(id)) };
-    const why = pick.specs ? count(own.length, "changed file") : pick.whole;
-    const line = `${component} ${step.kind}: ${pick.specs ? `${pick.picked} of ${pick.of} specs` : pick.of ? `all ${count(pick.of, "spec")}` : "all specs"} (${why})${left.length ? `, ${count(left.length, "test")} left out` : ""}`;
-    choices.set(stepKey(step), { ...choice, line: [line, ...left.length ? [`left out: ${count(left.length, "test")} red since ${oneLine([...new Set(left.map((l) => l.test.since))].sort().join(", "))} `
-      + `(${relative(repo, join(jobDir, RED_TESTS))})`] : []].join("\n  ") });
+    const { users, unsure } = await specImports(dir, onDisk.filter(specsOf(map)), player.packages);
+    const pick = pickSpecs({ map, changed: own, added: new Set(own.filter((f) => !before.has(f))), planFiles, onDisk, users, unsure, ignore: config.ignore });
+    const left = skipLines(map.root, leftOut((await readRed(jobDir)).get(component) ?? [], { task: task.id, planFiles, changed: own, merged }), map.tests);
+    const skipped = new Set(left.map((l) => l.test.id)), chosen = new Set(pick.specs);
+    const choice = { list: pick.specs ? [...pick.specs, ...pick.also].map((f) => relative(map.root, f)) : null, skip: left.map((l) => l.line), skipSpecs: left.map((l) => l.test.spec),
+      expects: [...map.tests].some(([id, t]) => chosen.has(t.spec) && map.uses.has(t.spec) && !skipped.has(id)) };
+    const why = pick.specs ? count(own.length, "changed file") : oneLine(pick.whole);
+    const line = `${name}: ${pick.specs ? `${pick.picked} of ${pick.of} specs` : pick.of ? `all ${count(pick.of, "spec")}` : "all specs"} (${why})${left.length ? `, ${count(left.length, "test")} left out` : ""}`;
+    choices.set(stepKey(step), { ...choice, lines: [line, ...left.length ? [`left out: ${count(left.length, "test")} red since ${oneLine([...new Set(left.map((l) => l.test.since))].sort().join(", "))} `
+      + `(${relative(repo, join(jobDir, RED_TESTS))})`] : []] });
     if (!choice.list && !left.length) {
       out.push(step);
       continue;
     }
-    out.push({ ...step, ...(step.rerun === plays1.add(`--last-failed ${TRACE}`) ? { rerun: plays1.add(`${listOptions(choice)} --last-failed ${TRACE}`) } : {}),
+    out.push({ ...step, ...(step.rerun === redOnly(player) ? { rerun: redOnly(player, listOptions(choice)) } : {}),
       ...(pick.specs ? { picked: { specs: pick.picked, of: pick.of, why } } : {}),
       ...(left.length ? { leftOut: left.map(({ test, line: name }) => ({ test: name, since: test.since })) } : {}),
       cut: { task: task.id, key: createHash("sha256").update(JSON.stringify([choice.list, choice.skip])).digest("hex") } });
@@ -79,11 +89,28 @@ export async function chooseTests(ctx, { repo, dir, jobDir, config, steps, plays
 /** The tasks that are in the job branch. @param {string} jobDir */
 export const mergedTasks = async (jobDir) => Object.entries(await readLeadTasks(jobDir).catch(() => ({}))).filter(([, state]) => state === "merged").map(([id]) => id);
 
+/** Is all of the job branch in a task's branch; if not, which tasks are? @typedef {{all: boolean, tasks: string[]}} Seen */
+
+/**
+ * What a task's check could see of the others' work, asked before the task is merged: tasks that ran at the same time do not have each other's.
+ * @param {Ctx} ctx @param {string} dir the job worktree @param {string} job its id @param {string} tip the task's commit @returns {Promise<Seen>}
+ */
+export async function seenBy(ctx, dir, job, tip) {
+  const { code } = await ctx.run("git", ["merge-base", "--is-ancestor", "HEAD", tip], { cwd: dir });
+  if (code === 0) return { all: true, tasks: [] };
+  // The subjects factory task merge writes. main has those of other jobs, whose tasks may be called the same.
+  const subjects = (await git(ctx, ["log", "--merges", "--format=%s", tip], dir)).split("\n"), end = ` (factory job ${job})`;
+  return { all: false, tasks: subjects.filter((s) => s.startsWith("Merge ") && s.endsWith(end)).map((s) => s.slice(6, -end.length)) };
+}
+
 /**
  * After the merge of a task: its last check at the merged commit says which UI tests are red in the job branch now. Without one the list stays.
- * @param {string} jobDir @param {string} task @param {string} head the merged commit of the task's branch @returns {Promise<string[]>} what the lead should know
+ * Did the job branch have work the check did not see, it counts only for what that work cannot have changed: a test somebody it saw left red
+ * goes from the list, and one that was red nowhere else comes onto it.
+ * @param {string} jobDir @param {string} task @param {string} head the merged commit of the task's branch @param {Seen} seen
+ * @returns {Promise<string[]>} what the lead should know
  */
-export async function redAfterMerge(jobDir, task, head) {
+export async function redAfterMerge(jobDir, task, head, seen) {
   const prefix = `check-${task}-`, before = await readRed(jobDir);
   let check = null;
   for (const n of (await numbers(jobDir, prefix)).reverse()) {
@@ -92,15 +119,19 @@ export async function redAfterMerge(jobDir, task, head) {
     check = { name: `${prefix}${n}`, steps: result.steps };
     break;
   }
-  if (!check) return Object.values(before).some((red) => red.length)
+  if (!check) return [...before.values()].some((red) => red.length)
     ? [`${RED_TESTS} stays as it is: no check of ${task} at ${head.slice(0, 7)} without uncommitted changes`] : [];
   /** @type {string[]} */
   const fresh = [];
-  for (const { component, green, recording } of await stepRecordings(jobDir, check.name, check.steps)) {
+  const others = (await mergedTasks(jobDir)).filter((t) => t !== task);
+  for (const { component, command, green, recording } of await stepRecordings(jobDir, check.name, check.steps)) {
     if (!recording) continue;
-    const old = new Set((before[component] ?? []).map((t) => t.id));
+    const old = new Set((before.get(component) ?? []).map((t) => t.id));
+    const repaired = seen.all ? new Set() : await onceRed(jobDir, { component, command }, others);
     await updateRed(jobDir, component, (list) => {
-      const now = nextRed(list, { whole: !recording.cut, ran: Object.keys(recording.tests), red: green ? [] : recording.red, names: new Map(Object.entries(recording.tests)) }, task);
+      const next = nextRed(list, { whole: !recording.cut, ran: Object.keys(recording.tests), red: green ? [] : recording.red, names: new Map(Object.entries(recording.tests)) }, task);
+      const stay = seen.all ? [] : list.filter((t) => t.since !== task && !seen.tasks.includes(t.since) && !next.some((n) => n.id === t.id));
+      const now = [...stay, ...next.filter((t) => list.some((l) => l.id === t.id) || !repaired.has(t.id))].sort((a, b) => a.id < b.id ? -1 : 1);
       fresh.push(...now.filter((t) => t.since === task && !old.has(t.id)).map((t) => t.title.join(" › ")));
       return now;
     });
@@ -123,10 +154,10 @@ async function redTests({ code, timedOut, tooMuch }, file) {
 
 /**
  * What a check's UI steps need while they run.
- * @param {{repo: string, jobDir: string, check: string, head: string, plays: Map<string, Plays>, choices: Map<string, Choice>, ofJob: boolean}} opts
+ * @param {{repo: string, jobDir: string, check: string, head: string, players: Map<string, Player>, choices: Map<string, Choice>, ofJob: boolean}} opts
  *   `check`: its name, "check-t1-a-2"; `ofJob`: the job's own check, not one of a task
  */
-export function uiRuns({ repo, jobDir, check, head, plays, choices, ofJob }) {
+export function uiRuns({ repo, jobDir, check, head, players, choices, ofJob }) {
   /** @type {string[]} */
   const folders = [];
   /** After a run of the whole step the list of red tests is what this run says. @param {string} component @param {string[]|null} red @param {Map<string, import("./test-map.js").TestName>} names */
@@ -136,8 +167,8 @@ export function uiRuns({ repo, jobDir, check, head, plays, choices, ofJob }) {
   return {
     /** @param {Step} step @param {string} [ownList] where a step with `rerun` has the list of its red tests @returns the parts of its run; undefined: no Playwright step */
     of(step, ownList) {
-      const plays1 = plays.get(stepKey(step)), { component } = step;
-      if (!plays1 || component === null) return undefined;
+      const player = players.get(stepKey(step)), { component } = step;
+      if (!player || component === null) return undefined;
       const folder = join(jobDir, `ui-${check}-step${folders.length + 1}`);
       folders.push(folder);
       const lines = join(folder, "tests.jsonl"), last = join(folder, "last-run.json"), list = join(folder, "list.txt"), skip = join(folder, "left-out.txt");
@@ -148,7 +179,7 @@ export function uiRuns({ repo, jobDir, check, head, plays, choices, ofJob }) {
       let choice = { list: chosen?.list ?? null, skip: chosen?.skip ?? [] };
       const command = (/** @type {string} */ more) => {
         const options = [listOptions(choice), more].filter(Boolean).join(" ");
-        return options ? plays1.add(options) : step.command;
+        return options ? player.add(options) : step.command;
       };
       return {
         /** For all its runs. A step with `rerun` has a file of its own for the red tests, which wins. */
@@ -177,6 +208,7 @@ export function uiRuns({ repo, jobDir, check, head, plays, choices, ofJob }) {
         async foundNothing() {
           if (!choice.list || !chosen?.expects || (await readPlainText(lines).catch(() => null))?.trim()) return false;
           choice = { ...choice, list: null };
+          chosen.lines[0] = `${oneLine(component)} ${step.kind}: all specs (Playwright found none of the chosen ones)`;
           return true;
         },
         /** Keeps what the runs left. @param {Ended} ended */
@@ -194,7 +226,7 @@ export function uiRuns({ repo, jobDir, check, head, plays, choices, ofJob }) {
       };
     },
     /** A step that did not run, because a whole run of it was green on this code. @param {Step} step */
-    reused: async (step) => { if (step.component !== null && plays.has(stepKey(step))) await keepRed(step.component, [], new Map()); },
+    reused: async (step) => { if (step.component !== null && players.has(stepKey(step))) await keepRed(step.component, [], new Map()); },
     /** A folder that stays is no reason to lose the result. */
     async remove() { for (const folder of folders) await rm(folder, { recursive: true, force: true }).catch(() => {}); },
   };

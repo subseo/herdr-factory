@@ -209,9 +209,11 @@ test("pick options reach Playwright as the package manager hands them on; withou
   ])) {
     const run = await playwrightRun(folderWith(files), e2e);
     assert.equal(run.add?.("--a b"), want);
-    assert.equal(run.folder, files["ui/package.json"] ? "ui" : ".");
     assert.deepEqual(run.packages, ["@playwright/test"]);
   }
+  // A package of the workspace is this repo's own code: a spec that imports it must not count as one that does not.
+  const deps = { "@playwright/test": "^1.66.0", "@my/shared": "workspace:*", kit: "link:../kit", axe: "^4.0.0" };
+  assert.deepEqual((await playwrightRun(folderWith({ "package.json": JSON.stringify({ devDependencies: deps }) }), "pnpm exec playwright test")).packages, ["@playwright/test", "axe"]);
   assert.deepEqual(await playwrightRun(folderWith({}), "make e2e"), { why: "only pnpm, npm and npx are known here" });
 });
 
@@ -219,8 +221,8 @@ test("pick each Playwright step of a check is known, also in a --full check and 
   const dir = folderWith({ "package.json": pkg("playwright test") }), ui = { paths: ["ui/**"], e2e: "pnpm e2e", test: "pnpm e2e" };
   const config = validateConfig({ version: 1, components: { ui, web: { ...ui, rerun: { e2e: null } }, own: { ...ui, rerun: { e2e: "mine" } }, app: { ...ui, e2e: "make e2e" } } });
   for (const full of [false, true]) {
-    const { plays } = await withReruns(dir, config, stepsFor(config, ["ui", "web", "own", "app"], { full }), full);
-    assert.deepEqual([...plays.keys()], ["ui", "web", "own"].map((component) => stepKey({ component, kind: "e2e", command: "pnpm e2e" })));
-    assert.equal([...plays.values()][0].add("--trace on"), "pnpm e2e --trace on");
+    const { players } = await withReruns(dir, config, stepsFor(config, ["ui", "web", "own", "app"], { full }), full);
+    assert.deepEqual([...players.keys()], ["ui", "web", "own"].map((component) => stepKey({ component, kind: "e2e", command: "pnpm e2e" })));
+    assert.equal([...players.values()][0].add("--trace on"), "pnpm e2e --trace on");
   }
 });

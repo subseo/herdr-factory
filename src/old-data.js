@@ -4,7 +4,7 @@
 import { lstat, readdir, realpath } from "node:fs/promises";
 import { basename, join, relative, sep } from "node:path";
 import { readBoard } from "./board.js";
-import { blockedAt, oneLine, someOf } from "./files.js";
+import { blockedAt, isRegularFile, oneLine, someOf } from "./files.js";
 import { hcList, ownTerminal } from "./herdr.js";
 import { jobTerminals } from "./job-terminals.js";
 import { partsOf, runName } from "./leftovers.js";
@@ -189,9 +189,10 @@ async function cleanScreenshots(ctx, repo, job, dryRun, { cleaned, kept }) {
   if (!(ctx.now().getTime() - await mergedAt(repo, job) >= SCREENSHOT_DAYS * 24 * 60 * 60_000)) return;
   if (await irregularJobDir(repo, job.id)) { kept.push({ path: dir, why: NOT_REAL }); return; }
   let kb = 0, some = false;
-  for (const name of (await readdir(dir).catch(() => [])).filter((n) => n === "screenshots" || n.startsWith("test-results-"))) {
+  for (const name of (await readdir(dir).catch(() => [])).filter((n) => n === "screenshots" || /^(?:test-results-|ui-tests-check-|ui-check-)/.test(n))) {
     const path = join(dir, name);
-    if (await blockedAt(dir, path)) { kept.push({ path, why: NOT_REAL }); continue; }
+    // What a check recorded of the UI tests is a file, the rest are folders.
+    if (await blockedAt(dir, path) && !(name.startsWith("ui-tests-") && await isRegularFile(path))) { kept.push({ path, why: NOT_REAL }); continue; }
     kb += await sizeOf(ctx, path);
     const failed = dryRun ? null : await remove(ctx, path);
     if (failed) kept.push(notDeleted(path, failed));

@@ -7,6 +7,9 @@ import { writeFiles } from "./git-repo.js";
 /** A spec file: per test its title and the files below ui/src it uses. @param {Record<string, string[]>} tests */
 export const specFile = (tests) => Object.entries(tests).map(([title, uses]) => `// test: ${title} | ${uses.join(" ")}\n`).join("");
 
+/** A spec file whose tests a function of another file declares. @param {string} file */
+export const callsFile = (file) => `import { shared } from "./${file.replace(/\.ts$/, "")}";\n// calls: ${file}\n`;
+
 /** What the repo has in git: three specs, app.ts is used by all of them. */
 export const UI_FILES = {
   "ui/package.json": JSON.stringify({ name: "ui", private: true, scripts: { e2e: "playwright test" }, devDependencies: { "@playwright/test": "^1.66.0" } }),
@@ -27,15 +30,18 @@ const args = process.argv.slice(2), at = (f) => { try { return fs.readFileSync("
 const after = (name) => { const i = args.indexOf(name); return i < 0 ? null : fs.readFileSync(args[i + 1], "utf8").split("\\n").map((l) => l.trim()).filter(Boolean); };
 const list = after("--test-list"), out = after("--test-list-invert"), last = process.env.PLAYWRIGHT_LAST_RUN_OUTPUT_FILE, mode = at("mode");
 const flaky = at("flaky");
-let tests = fs.readdirSync("e2e").filter((f) => f.endsWith(".spec.ts")).sort().flatMap((f) => [...fs.readFileSync("e2e/" + f, "utf8").matchAll(/^\\/\\/ test: (.*?) \\| ?(.*)$/gm)]
-  .map((m) => ({ id: f + ":" + m[1], file: f, title: m[1], uses: m[2].split(" ").filter(Boolean) })));
-if (list) tests = tests.filter((t) => list.includes(t.file) && !mode.includes("nothing"));
-if (out) tests = tests.filter((t) => !out.includes("[] › " + t.file + " › " + t.title));
+const inFile = (f) => [...fs.readFileSync("e2e/" + f, "utf8").matchAll(/^\\/\\/ test: (.*?) \\| ?(.*)$/gm)].map((m) => ({ at: f, title: m[1], uses: m[2].split(" ").filter(Boolean) }));
+// A project with a test folder of its own beside the one the lists go by.
+const smoke = fs.existsSync("smoke") ? fs.readdirSync("smoke").map((f) => "../smoke/" + f) : [];
+let tests = [...fs.readdirSync("e2e"), ...smoke].filter((f) => f.endsWith(".spec.ts")).sort().flatMap((f) =>
+  [...inFile(f), ...[...fs.readFileSync("e2e/" + f, "utf8").matchAll(/^\\/\\/ calls: (.*)$/gm)].flatMap((m) => inFile(m[1]))].map((t) => ({ ...t, id: f + ":" + t.title, file: f })));
+if (list) tests = tests.filter((t) => list.includes(t.file) && list.includes(t.at) && !mode.includes("nothing"));
+if (out) tests = tests.filter((t) => !out.includes("[] › " + t.at + " › " + t.title));
 if (args.includes("--last-failed")) { const { failedTests } = JSON.parse(fs.readFileSync(last, "utf8")); tests = tests.filter((t) => failedTests.includes(t.id)); }
 fs.appendFileSync("state/ran", JSON.stringify({ args: args.filter((a) => !a.startsWith("/")), tests: tests.map((t) => t.title) }) + "\\n");
 if (mode.includes("hang")) { setTimeout(() => {}, 600000); return; }
 if (!mode.includes("norecorder") && process.env.FACTORY_TEST_MAP) for (const t of tests)
-  fs.appendFileSync(process.env.FACTORY_TEST_MAP, JSON.stringify({ id: t.id, project: "", spec: "ui/e2e/" + t.file, root: "ui/e2e", title: [t.title], files: t.uses.map((u) => "ui/src/" + u) }) + "\\n");
+  fs.appendFileSync(process.env.FACTORY_TEST_MAP, JSON.stringify({ id: t.id, project: "", spec: path.posix.join("ui/e2e", t.file), root: "ui/e2e", dirs: smoke.length ? ["ui/e2e", "ui/smoke"] : ["ui/e2e"], ...(t.at === t.file ? {} : { at: "ui/e2e/" + t.at }), title: [t.title], files: t.uses.map((u) => "ui/src/" + u) }) + "\\n");
 const red = mode.includes("crash") ? [] : tests.filter((t) => at("red").includes(t.title) || flaky.includes(t.title)).map((t) => t.id);
 fs.rmSync("state/flaky", { force: true });
 if (last && !mode.includes("nolist")) fs.writeFileSync(last, JSON.stringify({ status: red.length ? "failed" : "passed", failedTests: red }));

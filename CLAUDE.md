@@ -108,7 +108,8 @@ CHANGELOG.md         one section per version (see Conventions: Versions)
   directly outside `src/ctx.js`.
 - **Environment of project commands**: `ctx.sh` takes an `env` that is added on top of the
   inherited environment. `factory check` runs every step with `CI=true`, both runs of a step with
-  `rerun` (its own, or during a job the one for Playwright) also with `FACTORY_RERUN_DIR` and `PLAYWRIGHT_LAST_RUN_OUTPUT_FILE` (`src/rerun.js`);
+  `rerun` (its own, or during a job the one for Playwright) also with `FACTORY_RERUN_DIR` and `PLAYWRIGHT_LAST_RUN_OUTPUT_FILE` (`src/rerun.js`), every
+  step that is one Playwright run with that and `FACTORY_TEST_MAP`, a picked one also with `FACTORY_TEST_LIST`, `FACTORY_TEST_LIST_INVERT` (`src/ui-run.js`);
   `factory test` runs its command with `CI=true` too. All three, every `setup` and the design render (`limitedRun`) set `FACTORY_RUN` (`runEnv` in
   `src/prepare.js`: the path of the run's log without `.log`); all three also set `TMPDIR`; `factory live` sets nothing else. A process that still
   runs after its run is known by it (`ctx.factoryProcesses`; fakeCtx answers from `processes`), never by its folder.

@@ -22,8 +22,8 @@ test("pick AC10 the next list: a whole run replaces it, a part changes only what
 });
 
 test("pick AC10 a task leaves out what is red since another one, unless its own line or change names the spec", () => {
-  const list = [red("a1"), red("b1", "t2-ui"), red("c1", "t4-z"), red("d1", "check-3")];
-  const out = (/** @type {object} */ more) => leftOut(list, { task: "t3-x", planFiles: [], changed: [], ...more }).map((t) => t.id);
+  const list = [red("a1"), red("b1", "t2-ui"), red("c1", "t4-z"), red("d1", "check-3"), red("e1", "t9-gone")];
+  const out = (/** @type {object} */ more) => leftOut(list, { task: "t3-x", planFiles: [], changed: [], merged: ["t1-api", "t2-ui", "t3-x", "t4-z"], ...more }).map((t) => t.id);
   assert.deepEqual(out({}), ["a1", "b1", "c1"]);
   assert.deepEqual(out({ task: "t2-ui" }), ["a1", "c1"]);
   assert.deepEqual(out({ planFiles: ["ui/src/x.ts", "ui/e2e/a*.ts"] }), ["b1", "c1"]);
@@ -32,21 +32,24 @@ test("pick AC10 a task leaves out what is red since another one, unless its own 
 
 test("pick the list on disk: by component, and what is no list is none (Review Focus 3)", async () => {
   const dir = mkdtempSync(join(tmpdir(), "fx-red-")), file = join(dir, "red-tests.json");
-  assert.deepEqual(await readRed(dir), {});
+  assert.deepEqual(await readRed(dir), new Map());
   await Promise.all([updateRed(dir, "ui", (old) => [...old, red("a1")]), updateRed(dir, "web", () => [red("b1")]), updateRed(dir, "ui", (old) => [...old, red("a2")])]);
   const now = await readRed(dir);
-  assert.deepEqual([now.ui.map((t) => t.id).sort(), now.web], [["a1", "a2"], [red("b1")]]);
+  assert.deepEqual([now.get("ui")?.map((t) => t.id).sort(), now.get("web")], [["a1", "a2"], [red("b1")]]);
   for (const text of ["{ broken", "[]", '"x"']) {
     writeFileSync(file, text);
-    assert.deepEqual(await readRed(dir), {}, text);
+    assert.deepEqual(await readRed(dir), new Map(), text);
   }
-  writeFileSync(file, JSON.stringify({ ui: [red("a1"), { ...red("a2"), title: "x" }, { ...red("a2"), since: 3 }, null, { ...red("b1"), spec: "../x" }], web: "x" }));
-  assert.deepEqual(await readRed(dir), { ui: [red("a1")] });
+  writeFileSync(file, JSON.stringify({ ui: [red("a1"), { ...red("a2"), title: "x" }, { ...red("a2"), since: 3 }, red("a2", "t1 now: stop"), red("a2", `t1-${"x".repeat(40)}`), null, { ...red("b1"), spec: "../x" }], web: "x" }));
+  assert.deepEqual(await readRed(dir), new Map([["ui", [red("a1")]]]));
+  // A name that every object has is a component like others.
+  await updateRed(dir, "constructor", (old) => [...old, red("b1")]);
+  assert.deepEqual((await readRed(dir)).get("constructor"), [red("b1")]);
   const other = mkdtempSync(join(tmpdir(), "fx-red-")), target = join(other, "x.json");
   writeFileSync(target, JSON.stringify({ ui: [red("a1")] }));
   const linked = mkdtempSync(join(tmpdir(), "fx-red-"));
   symlinkSync(target, join(linked, "red-tests.json"));
-  assert.deepEqual(await readRed(linked), {});
+  assert.deepEqual(await readRed(linked), new Map());
   await updateRed(linked, "ui", () => [red("c1")]);
-  assert.deepEqual([JSON.parse(readFileSync(target, "utf8")).ui[0].id, lstatSync(join(linked, "red-tests.json")).isFile(), (await readRed(linked)).ui[0].id], ["a1", true, "c1"]);
+  assert.deepEqual([JSON.parse(readFileSync(target, "utf8")).ui[0].id, lstatSync(join(linked, "red-tests.json")).isFile(), (await readRed(linked)).get("ui")?.[0].id], ["a1", true, "c1"]);
 });

@@ -15,6 +15,12 @@ export const stepKey = (step) => JSON.stringify([step.component, step.kind, step
 /** Did it run only a part of its tests? Then it says nothing about the step. @param {object} step also one read from JOB */
 export const isCut = (step) => ["picked", "leftOut", "cut"].some((mark) => mark in step);
 
+/** The step without these marks: it ran, or would run, all its tests. @template {object} S @param {S} step @returns {Omit<S, "picked"|"leftOut"|"cut">} */
+export function asWhole(step) {
+  const { picked: _, leftOut: __, cut: ___, ...whole } = /** @type {S & {picked?: unknown, leftOut?: unknown, cut?: unknown}} */ (step);
+  return whole;
+}
+
 /** A file outside every component counts for all of them (unsure → check more), unless it is ignored (docs): then for none. */
 /** @param {ProjectConfig} config @param {string[]} files @returns {string[]} */
 export function componentsFor(config, files) {

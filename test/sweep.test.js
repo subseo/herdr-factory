@@ -24,7 +24,7 @@ async function repoWith(jobs) {
   set((b) => { for (const [id, more] of Object.entries(jobs)) b.jobs.push({ id, feature: id, branch: `factory/${id}`, lead: `lead-mr${id.split("-")[0]}`, space: null, waitingFor: null, ...more }); });
   for (const id of Object.keys(jobs)) {
     writeFiles(temp(id), { "owner.json": JSON.stringify({ repo, job: id }), "job/x": "x" });
-    writeFiles(dir(id), { "screenshots/a/1.png": "p", "test-results-check-4/r.txt": "r", "spec.md": "s", "check-1.log": "l", "design/chosen.png": "d", "log/lead.jsonl": "l" });
+    writeFiles(dir(id), { "screenshots/a/1.png": "p", "test-results-check-4/r.txt": "r", "ui-tests-check-4-ui.json": "u", "ui-check-t1-a-2-step1/list.txt": "l", "spec.md": "s", "check-1.log": "l", "design/chosen.png": "d", "log/lead.jsonl": "l" });
   }
   const old = async (/** @type {string[]} */ args = [], /** @type {Record<string, any>} */ over = {}) => {
     const c = s.ctx({ responses: LS([]), ...over });
@@ -34,7 +34,7 @@ async function repoWith(jobs) {
   return { ...s, root, temp, dir, set, old, repoPath: repo };
 }
 const names = (/** @type {any} */ r) => r.cleaned.map((/** @type {any} */ x) => `${x.kind} ${x.name}`).sort();
-const shotsLeft = (/** @type {string} */ dir) => ["screenshots", "test-results-check-4"].filter((d) => existsSync(join(dir, d))).length;
+const shotsLeft = (/** @type {string} */ dir) => ["screenshots", "test-results-check-4", "ui-tests-check-4-ui.json", "ui-check-t1-a-2-step1"].filter((d) => existsSync(join(dir, d))).length;
 
 test("temp folders of merged and split jobs go, screenshots 14 days after the merge; everything else of a job stays", async () => {
   const s = await repoWith({ "002-due": { stage: "merged", mergedAt: DUE }, "003-new": { stage: "merged", mergedAt: NOT_YET }, "004-split": { stage: "split" } });
@@ -43,7 +43,7 @@ test("temp folders of merged and split jobs go, screenshots 14 days after the me
   assert.deepEqual(names(r), ["screenshots 002-due", "temp mr002", "temp mr003", "temp mr004"]);
   for (const id of ["002-due", "003-new", "004-split"]) {
     assert.ok(!existsSync(s.temp(id)), id);
-    assert.equal(shotsLeft(s.dir(id)), id === "002-due" ? 0 : 2, id);
+    assert.equal(shotsLeft(s.dir(id)), id === "002-due" ? 0 : 4, id);
     for (const file of ["spec.md", "check-1.log", "design/chosen.png", "log/lead.jsonl"]) assert.ok(existsSync(join(s.dir(id), file)), `${id} ${file}`);
   }
   assert.deepEqual(names((await s.old()).r), []);
@@ -55,7 +55,7 @@ test("nothing of a job that is not done goes, also not of its merged tasks or wh
   for (const id of stages.map((_, i) => `01${i}-x`)) writeFiles(s.dir(id), { "status/lead.json": JSON.stringify({ stage: "merged", updated: DUE, tasks: { "t1-a": "merged" } }) });
   const { r } = await s.old();
   assert.deepEqual(r, { cleaned: [], kept: [] });
-  for (const id of stages.map((_, i) => `01${i}-x`)) assert.ok(existsSync(join(s.temp(id), "job/x")) && shotsLeft(s.dir(id)) === 2, id);
+  for (const id of stages.map((_, i) => `01${i}-x`)) assert.ok(existsSync(join(s.temp(id), "job/x")) && shotsLeft(s.dir(id)) === 4, id);
 });
 
 test("an older job without mergedAt: the time its lead.json got at the cleanup, else nothing goes", async () => {
@@ -65,7 +65,7 @@ test("an older job without mergedAt: the time its lead.json got at the cleanup, 
   lead("004-c", { stage: "review", updated: DUE });
   lead("006-e", "{ broken");
   assert.deepEqual(names((await s.old()).r).filter((/** @type {string} */ n) => n.startsWith("screen")), ["screenshots 002-a"]);
-  for (const id of ["003-b", "004-c", "005-d", "006-e"]) assert.equal(shotsLeft(s.dir(id)), 2, id);
+  for (const id of ["003-b", "004-c", "005-d", "006-e"]) assert.equal(shotsLeft(s.dir(id)), 4, id);
 });
 
 test("a folder the board does not vouch for stays: another repo's, a job not on the board, no owner, a link, no board at all", async () => {
@@ -124,7 +124,7 @@ test("--dry-run lists the same with sizes and changes nothing", async () => {
   const s = await repoWith({ "002-due": { stage: "merged", mergedAt: DUE } });
   const dry = await s.old(["--dry-run"]);
   assert.equal(dry.code, 0);
-  assert.ok(existsSync(join(s.temp("002-due"), "job/x")) && shotsLeft(s.dir("002-due")) === 2);
+  assert.ok(existsSync(join(s.temp("002-due"), "job/x")) && shotsLeft(s.dir("002-due")) === 4);
   assert.deepEqual(dry.r.cleaned.map((/** @type {any} */ x) => typeof x.kb), ["number", "number"]);
   const c = s.ctx({ responses: LS([]) });
   assert.equal(await main(["cleanup", "--old", "--dry-run"], c), 0);

@@ -9,7 +9,7 @@ import { writeFiles } from "./helpers/git-repo.js";
 
 const STEP = { component: "ui", command: "pnpm e2e" };
 /** A line of the recorder. @param {string} id @param {string} spec @param {string[]|null} files @param {object} [more] */
-const line = (id, spec, files, more = {}) => JSON.stringify({ id, project: "chromium", spec: `ui/e2e/${spec}.spec.ts`, root: "ui/e2e", title: [id], files, ...more });
+const line = (id, spec, files, more = {}) => JSON.stringify({ id, project: "chromium", spec: `ui/e2e/${spec}.spec.ts`, root: "ui/e2e", dirs: ["ui/e2e"], title: [id], files, ...more });
 /** @param {string[]} lines @param {{red?: string[]|null, leftOut?: string[], cut?: boolean, component?: string, command?: string}} [more] */
 const recording = (lines, more = {}) => makeRecording(lines.join("\n"), { ...STEP, head: "abc", cut: false, leftOut: [], red: [], ...more });
 const A = "ui/e2e/a.spec.ts", B = "ui/e2e/b.spec.ts";
@@ -29,7 +29,7 @@ const uses = (map) => map && Object.fromEntries([...map.uses].map(([spec, files]
 test("pick a recording: the files of each spec, from all its tests and both runs, and the names of the tests", () => {
   const r = recording([line("1", "a", ["ui/src/x.ts"]), line("2", "a", ["ui/src/y.ts"]), line("2", "a", ["ui/src/z.ts"]), line("3", "b", []), ""]);
   assert.deepEqual(r && { ...r, files: undefined, specs: Object.fromEntries(Object.entries(r.specs).map(([s, u]) => [s, [u.uses.map((i) => r.files[i]), u.whole]])) }, {
-    ...STEP, head: "abc", root: "ui/e2e", cut: false, red: [], files: undefined,
+    ...STEP, head: "abc", root: "ui/e2e", dirs: ["ui/e2e"], cut: false, red: [], files: undefined,
     specs: { [A]: [["ui/src/x.ts", "ui/src/y.ts", "ui/src/z.ts"], true], [B]: [[], true] },
     tests: Object.fromEntries([["1", A], ["2", A], ["3", B]].map(([id, spec]) => [id, { spec, project: "chromium", title: [id] }])) });
   assert.equal(recording([]), null);
@@ -49,7 +49,9 @@ test("pick AC12 only a run that shows all of a spec gives it an entry", () => {
   // A line that is cut off is a test nobody knows.
   assert.deepEqual(whole(recording([...two, '{"id":"5","pro'])), []);
   // No browser but Chromium says what ran: the spec's other project does.
-  assert.deepEqual(whole(recording([line("1", "a", ["x"]), line("1f", "a", null), line("2f", "b", null)])), [A]);
+  assert.deepEqual(whole(recording([line("1", "a", ["x"]), line("1f", "a", null, { title: ["1"] }), line("2f", "b", null)])), [A]);
+  // But not for a test that only the other browser ran.
+  assert.deepEqual(whole(recording([line("1", "a", ["x"]), line("2f", "a", null)])), []);
 });
 
 test("pick AC12 a job reads the map of REPO, its own checks and those of its merged tasks together", async () => {
@@ -68,7 +70,7 @@ test("pick AC12 a job reads the map of REPO, its own checks and those of its mer
 test("pick what is no recording is none, and paths outside the repo are left out (Review Focus 3)", async () => {
   const good = /** @type {NonNullable<ReturnType<typeof recording>>} */ (recording([line("1", "a", ["x"])]));
   for (const map of ["{ broken", "[]", "null", { ...good, files: [1] }, { ...good, files: undefined }, { ...good, specs: { [A]: { uses: [5], whole: true } } }, { ...good, specs: { [A]: null } },
-    { ...good, tests: { 1: { spec: A } } }, { ...good, root: "../x" }, { ...good, specs: { "../a.spec.ts": { uses: [0], whole: true } } }, { ...good, files: ["/etc/passwd"] }]) {
+    { ...good, tests: { 1: { spec: A } } }, { ...good, root: "../x" }, { ...good, dirs: undefined }, { ...good, dirs: ["/etc"] }, { ...good, specs: { "../a.spec.ts": { uses: [0], whole: true } } }, { ...good, files: ["/etc/passwd"] }]) {
     const { repo, jobDir } = repoWith({ map });
     assert.equal(await jobMap(repo, jobDir, STEP, []), null, JSON.stringify(map));
   }

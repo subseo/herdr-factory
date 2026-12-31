@@ -13,6 +13,8 @@ import { readPlainBytes } from "./files.js";
 
 /** For a second run: a test that is red twice has a trace, also when the project makes none in the first run, which costs time. */
 export const TRACE = "--trace retain-on-failure";
+/** The second run of a step without a `rerun` of its own: only what failed. @param {Player} player @param {string} [lists] the options of the first run */
+export const redOnly = (player, lists) => player.add([lists, "--last-failed", TRACE].filter(Boolean).join(" "));
 /** Words a shell takes as they are, one space apart. */
 const PLAIN = /^[\w@%+=:,./-]+(?: +[\w@%+=:,./-]+)*$/;
 const PLAYS = /\bplaywright\s+test\b/;
@@ -194,20 +196,20 @@ function listsAll(version) {
   return m !== null && (Number(m[1]) > 1 || (m[1] === "1" && Number(m[2]) >= 63));
 }
 
-/** How a step hands options to its one Playwright run. `add`: its command with them; `folder`: where Playwright runs; `packages`: what package.json there names.
- *  @typedef {{add: (options: string) => string, folder: string, packages: string[], why?: undefined}} Plays */
+/** How a step hands options to its one Playwright run. `add`: its command with them; `packages`: what package.json there takes from outside the repo.
+ *  @typedef {{add: (options: string) => string, packages: string[], why?: undefined}} Player */
 
 /** The command that runs only what failed in the step `e2e`, or why there is none. Never throws.
  *  @param {string} repo @param {string} e2e @returns {Promise<{command: string, why?: undefined}|{why: string, command?: undefined}>} */
 export async function lastFailed(repo, e2e) {
-  const plays = await playwrightRun(repo, e2e);
-  return plays.why === undefined ? { command: plays.add("--last-failed") } : { why: plays.why };
+  const player = await playwrightRun(repo, e2e);
+  return player.why === undefined ? { command: player.add("--last-failed") } : { why: player.why };
 }
 
 /**
  * How the step `e2e` hands an option to Playwright, or why nobody can tell. Reads package.json, the script it names and the Playwright config
  * with its imports in `repo`. Never throws.
- * @param {string} repo @param {string} e2e @returns {Promise<Plays|{why: string, add?: undefined, folder?: undefined, packages?: undefined}>}
+ * @param {string} repo @param {string} e2e @returns {Promise<Player|{why: string, add?: undefined, packages?: undefined}>}
  */
 export async function playwrightRun(repo, e2e) {
   try {
@@ -225,7 +227,8 @@ export async function playwrightRun(repo, e2e) {
     if (script !== null) await checkScript(repo, folder, scripts, script);
     else if (Object.hasOwn(scripts, "playwright")) throw new NoOffer(`${file} has a script called playwright`);
     await checkConfig(repo, folder);
-    return { add: (options) => `${command}${glue}${options}`, folder, packages: [pkg.dependencies, pkg.devDependencies].flatMap((d) => Object.keys(Object(d))) };
+    return { add: (options) => `${command}${glue}${options}`, packages: [pkg.dependencies, pkg.devDependencies].flatMap((d) => Object.entries(Object(d)))
+      .filter(([, version]) => !/^(?:workspace|link|file|portal):/.test(String(version))).map(([name]) => name) };
   } catch (e) {
     return { why: e instanceof NoOffer ? e.message : `the step cannot be read (${/** @type {Error} */ (e).message})` };
   }
@@ -236,28 +239,28 @@ export async function playwrightRun(repo, e2e) {
  * and in a --full check the whole step (`why`), also for a step that keeps the project's `rerun`: its command may need the folder for the
  * list. Reads the checked worktree. Never throws.
  * @param {string} dir the checked worktree @param {import("./config.js").ProjectConfig} config @param {Step[]} steps from stepsFor @param {boolean} full
- * @returns {Promise<{steps: Step[], why: Map<string, string>, plays: Map<string, Plays>}>} by stepKey: `why` the whole step runs again although
- *   nobody turned that on; `plays`: the e2e steps that are one Playwright run
+ * @returns {Promise<{steps: Step[], why: Map<string, string>, players: Map<string, Player>}>} by stepKey: `why` the whole step runs again although
+ *   nobody turned that on; `players`: the e2e steps that are one Playwright run
  */
 export async function withReruns(dir, config, steps, full) {
   /** @type {Map<string, string>} */
   const why = new Map();
-  /** @type {Map<string, Plays>} */
-  const plays = new Map();
+  /** @type {Map<string, Player>} */
+  const players = new Map();
   /** @type {Step[]} */
   const out = [];
   for (const step of steps) {
     const { component, kind, command } = step;
     const run = component !== null && kind === "e2e" ? await playwrightRun(dir, command) : null;
-    if (run?.why === undefined && run) plays.set(stepKey(step), run);
+    if (run?.why === undefined && run) players.set(stepKey(step), run);
     const own = component !== null && (kind === "test" || kind === "e2e") ? config.components[component].rerun?.[kind] : null;
     // null: turned off, or a step that never has one. A test step has only what the project sets.
     const none = own === null || (own === undefined && kind !== "e2e");
     /** @type {{command?: string, why?: string}} */
     const found = none ? {} : full ? { command: own, why: "a --full check repeats everything" } : own !== undefined ? { command: own }
-      : run?.why === undefined ? { command: run?.add(`--last-failed ${TRACE}`) } : { why: run.why };
+      : run?.why === undefined ? { command: run ? redOnly(run) : undefined } : { why: run.why };
     if (found.why !== undefined) why.set(stepKey(step), found.why);
     out.push(found.command === undefined ? step : { ...step, rerun: found.command });
   }
-  return { steps: out, why, plays };
+  return { steps: out, why, players };
 }
