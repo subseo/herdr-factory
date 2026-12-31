@@ -4,12 +4,13 @@ import { stepKey } from "./affected.js";
 import { POOLS } from "./queues.js";
 import { liveHolders, slotWaiters } from "./slots.js";
 import { stepTimes } from "./step-times.js";
+import { poolState } from "./vm-pool.js";
 
 /** @typedef {import("./slots.js").Work} Work */
 /** One that runs or waits. `since`: when the current run, or this wait, began (epoch ms); `seconds`: how long that is by `ctx.now()`; `usual`: median
  *  seconds of the step's newest runs in its repo that were green or hit the time limit, null: not known or not asked; `work` null: an older
- *  factory does not say; `fill`: it waits as a fill job.
- *  @typedef {{project: string|null, job: string, task: string|null, queue: "short"|"mid"|"long"|"app", work: Work|null, since: number, seconds: number,
+ *  factory does not say; `fill`: it waits as a fill job; `queue` vm: a microVM of `cores` cores.
+ *  @typedef {{project: string|null, job: string, task: string|null, queue: "short"|"mid"|"long"|"app"|"vm", cores?: number, work: Work|null, since: number, seconds: number,
  *    usual: number|null, fill: boolean}} Entry */
 
 /** The slot pools: one per queue, and the one of factory live. */
@@ -51,6 +52,9 @@ export async function machineChecks(ctx, { usual }) {
     for (const h of await liveHolders(ctx.home, pool))
       running.push(entry(queue, h, [h.runSince, h.since].map((t) => Date.parse(t)).find(Number.isFinite) ?? now, false));
   }
+  const vms = await poolState(ctx);
+  for (const w of vms.waiting) waiting.push({ ...entry("vm", { ...w, work: w.work ?? null }, w.queued, w.rank === 3), cores: w.cores });
+  for (const h of vms.running) running.push({ ...entry("vm", { ...h, work: h.work ?? null }, h.began, false), cores: h.cores });
   if (usual) await addUsual([...running, ...waiting]);
   const longestFirst = (/** @type {Entry} */ a, /** @type {Entry} */ b) => a.since - b.since;
   return { running: running.sort(longestFirst), waiting: waiting.sort(longestFirst) };

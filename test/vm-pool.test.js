@@ -1,0 +1,164 @@
+// src/vm-pool.js: who gets cores and memory for a VM, and when.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fakeCtx } from "./helpers/fake-ctx.js";
+import { machineShare, poolState, roomFor, sizeOf, takeRoom } from "../src/vm-pool.js";
+import { validateConfig } from "../src/config.js";
+import { machineChecks } from "../src/running-checks.js";
+
+const settings = (/** @type {string} */ home, /** @type {object} */ value) => {
+  mkdirSync(join(home, ".config/factory"), { recursive: true });
+  writeFileSync(join(home, ".config/factory/settings.json"), JSON.stringify(value));
+};
+/** @param {{cores?: number, memoryGb?: number, freeGb?: () => number|null, vm?: object}} [opts] */
+function setup({ cores = 24, memoryGb = 62, freeGb, vm } = {}) {
+  const home = mkdtempSync(join(tmpdir(), "fx-home-"));
+  if (vm) settings(home, { vm });
+  const ctx = fakeCtx({ cwd: home, home, freeGb, machine: { cores, memoryGb, cpu: "Test CPU" } });
+  // The line must move on while others wait; one that waits to the end of the test does not keep the process alive.
+  ctx.sleep = () => new Promise((r) => { setTimeout(r, 1).unref(); });
+  /** @param {string} job @param {import("../src/config.js").Size} size @param {object} [more] */
+  const take = (job, size, more = {}) => takeRoom(ctx, { size, owner: { project: "/p", job, task: null, rank: 2, since: 1, ...more } });
+  return { home, ctx, take };
+}
+/** Has it its room by now? @param {Promise<any>} wait */
+async function state(wait) {
+  let got = false;
+  void wait.then(() => { got = true; });
+  for (let i = 0; i < 60; i++) await new Promise((r) => { setTimeout(r, 2); });
+  return got;
+}
+
+test("AC5 pool: two thirds of the cores and half of the memory, or what the settings say", async () => {
+  for (const [cores, memoryGb, share] of /** @type {const} */ ([[24, 62.4, { cores: 16, memoryGb: 31 }], [8, 15.5, { cores: 5, memoryGb: 7 }], [4, 7.7, { cores: 2, memoryGb: 3 }], [1, 2, { cores: 1, memoryGb: 1 }]]))
+    assert.deepEqual(await machineShare(setup({ cores, memoryGb }).ctx), share);
+  assert.deepEqual(await machineShare(setup({ vm: { cores: 20 } }).ctx), { cores: 20, memoryGb: 31 });
+  assert.deepEqual(await machineShare(setup({ vm: { cores: 99, memoryGb: 999 } }).ctx), { cores: 24, memoryGb: 62 }, "never more than there is");
+  for (const vm of [{ cores: 0 }, { cores: "x" }, { memoryGb: -1 }, []]) await assert.rejects(machineShare(setup({ vm }).ctx), /settings\.json: vm/);
+});
+
+test("AC5 pool: a size is cut to what the machine gives", async () => {
+  const at = async (/** @type {number} */ cores, /** @type {number} */ memoryGb, /** @type {import("../src/config.js").Size} */ size) => roomFor(size, await machineShare(setup({ cores, memoryGb }).ctx));
+  assert.deepEqual(await at(24, 62, "small"), { size: "small", cores: 2, memoryGb: 4 });
+  assert.deepEqual(await at(24, 62, "medium"), { size: "medium", cores: 4, memoryGb: 8 });
+  assert.deepEqual(await at(24, 62, "large"), { size: "large", cores: 8, memoryGb: 12 });
+  assert.deepEqual(await at(8, 16, "large"), { size: "large", cores: 5, memoryGb: 8 });
+  assert.deepEqual(await at(4, 8, "medium"), { size: "medium", cores: 2, memoryGb: 4 });
+});
+
+test("pool: the size of a step is medium until the project says another", () => {
+  const config = validateConfig({ version: 1, vm: { image: "x", buildSize: "medium" }, components: { a: { paths: ["a"], size: { test: "small" } } } });
+  assert.equal(sizeOf(config, { component: "a", kind: "test" }), "small");
+  assert.equal(sizeOf(config, { component: "a", kind: "e2e" }), "medium");
+  assert.equal(sizeOf(config, { component: "constructor", kind: "test" }), "medium");
+  assert.equal(sizeOf(config, { component: null, kind: "build" }), "medium", "the build VM has the project's own");
+});
+
+test("AC6 pool: never more than the share is out, and a room that comes back goes to the next", async () => {
+  const { ctx, take } = setup();
+  const one = await take("1", "large"), two = await take("2", "medium");
+  assert.deepEqual([one.cores, one.memoryGb, one.waitedMs], [8, 12, 0]);
+  const three = take("3", "medium");
+  assert.equal(await state(three), false, "8 + 4 + 4 is over 14, and 2 stay for factory test");
+  assert.deepEqual((await poolState(ctx)).waiting.map((w) => w.job), ["3"]);
+  await two.release();
+  await two.release();
+  const third = await three;
+  assert.deepEqual((await poolState(ctx)).running.map((r) => [r.job, r.cores]), [["1", 8], ["3", 4]]);
+  await Promise.all([one, third].map((r) => r.release()));
+  assert.deepEqual(await poolState(ctx), { running: [], waiting: [] });
+});
+
+test("AC6 pool: nobody overtakes the first in line, however small", async () => {
+  const { take } = setup();
+  const held = await Promise.all([take("1", "medium"), take("1", "medium"), take("1", "medium")]);
+  const large = take("2", "large", { since: 2 }), small = take("3", "small", { since: 3 });
+  assert.deepEqual([await state(large), await state(small)], [false, false]);
+  await held[0].release();
+  await held[1].release();
+  await large;
+  assert.equal(await state(small), true);
+});
+
+test("AC6 pool: merging first, then the project that holds less, then the older check, the runner last", async () => {
+  const { take } = setup();
+  const full = [await take("a", "large", { project: "/a" }), await take("a", "medium", { project: "/a" }), await take("b", "small", { project: "/b" })];
+  /** @type {string[]} */
+  const order = [];
+  const wait = (/** @type {string} */ name, /** @type {object} */ more) => take(name, "large", more).then(async (r) => { order.push(name); await r.release(); });
+  const all = [wait("runner", { project: "/c", rank: 4, since: 0 }), wait("a-old", { project: "/a", since: 1 }), wait("b-new", { project: "/b", since: 9 }), wait("b-old", { project: "/b", since: 5 }),
+    wait("merging", { project: "/a", rank: 1, since: 99 })];
+  assert.equal(await state(Promise.race(all)), false);
+  await full[0].release();
+  await Promise.all(all);
+  assert.deepEqual(order, ["merging", "b-old", "b-new", "a-old", "runner"]);
+});
+
+test("AC15c pool: factory test does not wait behind a check, and takes a small VM when no larger one fits", async () => {
+  const { take, ctx } = setup();
+  await take("1", "large");
+  await take("1", "medium");
+  await take("1", "small");
+  const waits = take("2", "medium");
+  const quick = await takeRoom(ctx, { size: "medium", orSmall: true, quick: true, owner: { project: "/p", job: "3", task: null, rank: 2, since: 9 } });
+  assert.deepEqual([quick.size, quick.cores], ["small", 2]);
+  assert.equal(await state(waits), false);
+  const free = setup(), first = await takeRoom(free.ctx, { size: "medium", orSmall: true, quick: true, owner: { project: "/p", job: "3", task: null, rank: 2, since: 9 } });
+  assert.equal(first.size, "medium");
+});
+
+test("AC6 pool: a dead holder and a dead waiter lose their place", async () => {
+  const { home, ctx, take } = setup();
+  const live = await take("1", "large");
+  const file = join(home, ".cache/factory/vm/pool.json"), pool = JSON.parse(readFileSync(file, "utf8"));
+  const dead = { pid: 1, boot: "another boot", ns: null, start: null };
+  pool.holders.push({ ...pool.holders[0], token: "dead", id: dead });
+  pool.waiters.push({ ...pool.holders[0], token: "dead2", id: dead, rank: 1, since: 0, queued: 0, seen: 0 });
+  // Of a process nobody can judge (a sandbox): it counts until its VM must be gone, or until it does not look any more.
+  const foreign = { pid: 1, boot: null, ns: "another", start: null };
+  pool.holders.push({ ...pool.holders[0], token: "old", id: foreign, until: Date.now() - 1 });
+  pool.waiters.push({ ...pool.holders[0], token: "old2", id: foreign, rank: 1, since: 0, queued: 0, seen: Date.now() - 200_000 });
+  writeFileSync(file, JSON.stringify(pool));
+  assert.equal((await poolState(ctx)).running.length, 1);
+  assert.equal((await take("2", "medium")).cores, 4);
+  await live.release();
+});
+
+test("pool: a VM waits for memory the machine does not have now, unless no other one runs", async () => {
+  let free = 5;
+  const { take } = setup({ freeGb: () => free });
+  const one = await take("1", "medium"), two = take("2", "medium");
+  assert.equal(await state(two), false);
+  free = 9;
+  await two;
+  await one.release();
+});
+
+test("pool: a broken file is an empty pool, and who waits is told once", async () => {
+  const { home, ctx, take } = setup();
+  mkdirSync(join(home, ".cache/factory/vm"), { recursive: true });
+  writeFileSync(join(home, ".cache/factory/vm/pool.json"), "{");
+  const one = await take("1", "large");
+  await take("1", "medium");
+  /** @type {string[][]} */
+  const told = [];
+  const wait = takeRoom(ctx, { size: "large", owner: { project: "/p", job: "2", task: null, rank: 2, since: 1 }, onWait: (holders) => { told.push(holders.map((h) => h.job)); } });
+  assert.equal(await state(wait), false);
+  await one.release();
+  await wait;
+  assert.deepEqual(told, [["1", "1"]]);
+});
+
+test("pool: factory checks shows the VMs that run and those that wait", async () => {
+  const { ctx, take } = setup();
+  ctx.now = () => new Date();
+  const work = { run: "/p/factory/jobs/1/check-1", step: { component: "core", kind: "test", command: "x" }, minutes: 30 };
+  await take("1", "large", { work, task: "t1" });
+  void take("2", "large", { work });
+  await state(Promise.race([]));
+  const { running, waiting } = await machineChecks(ctx, { usual: false });
+  assert.deepEqual([...running, ...waiting].map((e) => [e.job, e.task, e.queue, e.cores, e.work?.step.component]), [["1", "t1", "vm", 8, "core"], ["2", null, "vm", 8, "core"]]);
+});

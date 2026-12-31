@@ -2,7 +2,7 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { appendFile, readFile, statfs } from "node:fs/promises";
-import { constants as osConstants, homedir } from "node:os";
+import { constants as osConstants, cpus, homedir, totalmem } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as wait } from "node:timers/promises";
 import { findHerdrRun } from "./herdr-run.js";
@@ -39,6 +39,8 @@ import { findHerdrRun } from "./herdr-run.js";
  *   end of input (Ctrl-D) or Ctrl-C, without writing anything.
  * @property {(ms: number) => Promise<void>} sleep  waits; tests replace it so they never wait
  * @property {() => Promise<number|null>} freeGb  the memory programs can still take on this machine, in GB; null when it is not known
+ * @property {() => {cores: number, memoryGb: number, cpu: string}} machine  what this machine has; `cpu`: the name of its processor
+ * @property {(path: string) => Promise<number|null>} freeDiskGb  what is free on the disk that holds the path; null: not known
  * @property {() => Promise<{path: string, type: string, options: string[], sizeGb: number, freeGb: number}|null>} ramDir  /dev/shm: the file system
  *   there, how it is mounted, how big it is and what is free; null: this machine has none (src/ram-temp.js decides whether it can be used)
  * @property {(...paths: string[]) => () => void} removeAtExit  these go, in this order, when the process ends before the returned function was
@@ -324,6 +326,12 @@ async function freeGb() {
   return kb && Number(kb[1]) / 1024 / 1024;
 }
 
+/** @type {Ctx["machine"]} */
+const machine = () => ({ cores: cpus().length, memoryGb: totalmem() / 1024 ** 3, cpu: cpus()[0]?.model.trim() ?? "unknown" });
+
+/** @type {Ctx["freeDiskGb"]} */
+const freeDiskGb = (path) => statfs(path).then(({ bavail, bsize }) => bavail * bsize / 1024 ** 3, () => null);
+
 /**
  * How a folder is mounted, from the text of /proc/self/mounts; null: nothing is mounted there. A later line hides an earlier one.
  * @param {string} mounts @param {string} path @returns {{type: string, options: string[]}|null}
@@ -388,6 +396,8 @@ export function createCtx(overrides = {}) {
     ask: process.stdin.isTTY && process.stdout.isTTY ? ask : null,
     sleep: async (ms) => { await wait(ms); },
     freeGb,
+    machine,
+    freeDiskGb,
     ramDir,
     removeAtExit,
     factoryProcesses: async () => runsNow(),
