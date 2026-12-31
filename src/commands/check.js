@@ -6,7 +6,7 @@ import { constants, existsSync } from "node:fs";
 import { appendFile, copyFile, mkdir, readdir, realpath, rm } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { register } from "../cli.js";
-import { asWhole, componentsFor, inComponent, isCut, stepKey, stepsFor } from "../affected.js";
+import { asWhole, componentsFor, inComponent, stepKey, stepsFor } from "../affected.js";
 import { chooseTests, uiRuns } from "../ui-run.js";
 import { laterLines, taskBudget } from "../task-budget.js";
 import { tasksBehind } from "../task-changes.js";
@@ -23,7 +23,7 @@ import { slotRank } from "../night.js";
 import { loadJobConfig, validateConfig } from "../config.js";
 import { FactoryError } from "../errors.js";
 import { NOT_A_FOLDER } from "../design.js";
-import { blockedAt, filesBelow, isRegularFile, readPlainText, someOf } from "../files.js";
+import { blockedAt, filesBelow, isRegularFile, oneLine, readPlainText, someOf } from "../files.js";
 import { globToRegExp } from "../glob.js";
 import { tooMuchText } from "../ctx.js";
 import { assertWorktree, loggedRun } from "../job-command.js";
@@ -491,7 +491,7 @@ register("check", {
     // treeId null: it ran on no code that has a name. Without the field it would count for the result's.
     const stepsWithCode = results.map((r, i) => foreign.size || (!back && ranOn[i]?.treeId === code.treeId) ? r : { ...r, ...ranOn[i] ?? { treeId: null } });
     // A smaller choice that ran as a whole: Playwright found none of the chosen specs, so the whole step ran after all.
-    const leftOver = later.filter((l) => !l.ran || results.some((r) => stepKey(r) === stepKey(l) && isCut(r)));
+    const leftOver = later.filter((l) => !l.ran || results.some((r) => stepKey(r) === stepKey(l) && "picked" in r));
     /** @type {Map<string, string[]>} */
     const behind = taskId || ok ? new Map() : await tasksBehind(ctx, dir, { job: id, from: await ownStart(ctx, dir, job, config.mainBranch), config });
     const tasksOf = (/** @type {StepResult} */ r) => r.code !== 0 && r.component !== null && behind.get(r.component) || null;
@@ -526,7 +526,7 @@ register("check", {
       ...results.filter((r) => r.timedOut).map((r) => `  time limit: ${r.command} [${r.component ?? "repo"} ${r.kind}] stopped after ${placeOf(repoConfig, r).minutes} min: find out what hangs, do not just run it again${r.firstCode === undefined ? "" : ` (the first run failed with exit ${r.firstCode})`}`),
       ...results.filter((r) => r.tooMuch).map((r) => `  too much output: ${r.command} [${r.component ?? "repo"} ${r.kind}] stopped after ${tooMuchText()}: find out what prints so much`),
       ...failed.map((r) => `  failed: ${r.command} [${r.component ?? "repo"} ${r.kind}] exit ${r.code}`),
-      ...results.flatMap((r) => { const tasks = tasksOf(r); return tasks ? [`  ${r.component} ${r.kind} is red; its files were changed by ${tasks.join(", ")}`] : []; }),
+      ...results.flatMap((r) => { const tasks = tasksOf(r); return tasks ? [`  ${oneLine(String(r.component))} ${r.kind} is red; its files were changed by ${tasks.join(", ")}`] : []; }),
       ...results.some((r) => r.code !== 0 && r.ramFull && !r.movedToDisk) ? [`  ${RAM_FULL}`] : [],
       ...cameLine ? [cameLine] : [],
       ...backLine ? [backLine] : full && !clean ? [`  uncommitted changes in the worktree${named(dirty)}: factory merge does not take this check${foreign.size ? ", no later check reuses its steps" : ""} – commit them${came.length || passed.length ? `, or ${ignoreIt}` : ""}, then run factory check ${id} --full again`]

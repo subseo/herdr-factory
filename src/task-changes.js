@@ -1,15 +1,18 @@
 // Which tasks of a job changed a component, so a red step of the job's check has names to it. It goes by the merges factory task merge made,
 // not by the plan's lines: those say what a task was meant to change.
 import { componentsFor } from "./affected.js";
+import { isTaskId } from "./names.js";
 import { git } from "./repo.js";
 
 /** The subject of the merge commit of a task. @param {string} task @param {string} job */
 export const mergeSubject = (task, job) => `Merge ${task} (factory job ${job})`;
 
-/** The task of such a subject; null: no merge of a task of this job. @param {string} subject @param {string} job */
+/** The task of such a subject; null: no merge of a task of this job. Only what can be a task's id: anybody can write a commit's subject, and
+ *  factory check prints the name. @param {string} subject @param {string} job */
 export function mergedTask(subject, job) {
   const end = ` (factory job ${job})`;
-  return subject.startsWith("Merge ") && subject.endsWith(end) ? subject.slice("Merge ".length, -end.length) : null;
+  const task = subject.startsWith("Merge ") && subject.endsWith(end) ? subject.slice("Merge ".length, -end.length) : "";
+  return isTaskId(task) ? task : null;
 }
 
 /**
@@ -25,7 +28,8 @@ export async function tasksBehind(ctx, dir, { job, from, config }) {
   for (const line of merges) {
     const sha = line.slice(0, line.indexOf(" ")), task = mergedTask(line.slice(sha.length + 1), job);
     if (task === null) continue;
-    const files = (await git(ctx, ["diff", "--name-only", "-z", `${sha}^1`, sha], dir)).split("\0").filter(Boolean);
+    // Without renames: a file that moved to another component is a change of both.
+    const files = (await git(ctx, ["diff", "--name-only", "--no-renames", "-z", `${sha}^1`, sha], dir)).split("\0").filter(Boolean);
     for (const component of componentsFor(config, files)) {
       const tasks = behind.get(component) ?? [];
       if (!tasks.includes(task)) behind.set(component, [...tasks, task]);

@@ -2273,8 +2273,9 @@ Anlass: In einem Projekt lief in 41 % der aktiven Zeit nur ein Task-Check, und s
 - **Das Budget kürzt nur Task-Checks.** Der Check des Jobs und `--full` lassen alles laufen. Ein Fehler fällt also später auf, kommt aber nicht durch Gate oder Merge.
 - **Der Preis ist die spätere Meldung.** In der Nachrechnung an echten Checks fielen 229 Läufe weg, und 82 davon waren rot. Darum nennt der Check des Jobs die Tasks, die die roten Dateien geändert haben, und
   `--spent` zählt, wie oft ein weggelassener Schritt danach rot war.
-- **Was im Check des Jobs rot war, wird nicht weggelassen.** Sonst bekäme der Developer nach der Reparatur Grün, ohne dass der Test lief, und der Job stünde wieder vor demselben roten Check. Doppelte Zeit
-  kostet das selten: Der Check des Jobs übernimmt das grüne Ergebnis, solange sich die Dateien nicht ändern.
+- **Was im letzten Check des Jobs oder desselben Tasks rot war, wird nicht weggelassen.** Sonst bekäme der Developer nach der Reparatur Grün, ohne dass der Test lief, und der Job stünde wieder vor demselben roten Check. Doppelte Zeit
+  kostet das selten: Der Check des Jobs übernimmt das grüne Ergebnis, solange sich die Dateien nicht ändern. War nur eine kleine Auswahl der UI-Tests rot, bleibt es bei dieser Auswahl: Sonst liefe nach jedem
+  roten Versuch die ganze Suite. Ein ausdrückliches `never` geht vor.
 - **Läufe über dem Zeitlimit zählen nicht für die übliche Zeit.** Ein überlasteter Rechner würde sonst einen kurzen Schritt aus jedem Task-Check werfen. Für die Queues zählen sie weiter.
 - **Die Einstellung kommt aus dem Haupt-Checkout,** wie die der Queues. Sie gilt damit sofort für laufende Jobs, und kein Branch kann sein eigenes Budget ändern.
 - **Die Tasks kommen aus den Merge-Commits, nicht aus dem Plan.** Der Plan sagt, was ein Task ändern sollte. Der Merge sagt, was er geändert hat.

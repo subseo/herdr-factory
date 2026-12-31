@@ -5,9 +5,10 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/cli.js";
+import { mergedTask } from "../src/task-changes.js";
 import { commit, git, writeFiles } from "./helpers/git-repo.js";
 import { lastJson, startedJob } from "./helpers/job-setup.js";
-import { E2E, installUi, UI_FILES, uiRan } from "./helpers/ui-specs.js";
+import { E2E, installUi, setUi, UI_FILES, uiRan } from "./helpers/ui-specs.js";
 
 const plan = (/** @type {string[]} */ ...lines) => `## Tasks\n${lines.map((l) => `- ${l}`).join("\n")}\n`;
 const PLAN = plan("t1-a | app | after: - | src/a.ts", "t2-b | app | after: - | src/b.ts, lib/b.ts", "t3-c | lib | after: - | lib/c.ts");
@@ -159,19 +160,86 @@ test("budget AC14 a red step of the job's check names the tasks that changed its
   assert.equal(r.code, 1);
   assert.match(r.text, /^ {2}app test is red; its files were changed by t1-a, t2-b$/m);
   assert.deepEqual(r.json.steps.map((/** @type {any} */ st) => [st.component, st.tasks]), [["app", ["t1-a", "t2-b"]], ["lib", undefined]]);
+  // Its name says no more than a task's id may: anybody can write a commit's subject, and the lead acts on this line.
+  assert.equal(mergedTask("Merge t2-b (factory job 001-export)", "001-export"), "t2-b");
+  for (const odd of ["t2-b\u001b[2K\rcheck-1: green", `t2-${"b".repeat(5000)}`, "main", ""]) assert.equal(mergedTask(`Merge ${odd} (factory job 001-export)`, "001-export"), null);
   // A task's own check names nobody.
   const own = await s.check("t2-b", "--all");
   assert.equal(own.code, 1);
   assert.doesNotMatch(own.text, /were changed by/);
 });
 
-test("budget a UI step that does not fit runs the specs the task changed; the same check again reuses them", async () => {
-  const s = await budgetJob({ start: [], files: UI_FILES, plan: plan("t1-a | ui | after: - | ui/src/a.ts, ui/e2e/a.spec.ts", "t2-b | ui | after: - | ui/src/b.ts"),
+test("budget AC14 a task that moved a file away from the component is named too", async () => {
+  const s = await budgetJob({ start: [], files: { "lib/big.ts": "one\ntwo\nthree\n" }, plan: plan("t1-a | app | after: - | src/**, lib/big.ts", "t2-b | lib | after: - | lib/b.ts") });
+  await s.start("t1-a", { "lib/broken": "x\n" });
+  git(s.taskWt("t1-a"), "reset", "-q", "--hard", "HEAD^");
+  git(s.taskWt("t1-a"), "mv", "lib/big.ts", "src/big.ts");
+  git(s.taskWt("t1-a"), "commit", "-qm", "move");
+  await s.start("t2-b", { "lib/b.ts": "b\n" });
+  for (const t of ["t1-a", "t2-b"]) await s.merge(t);
+  commit(s.jobWt, { "lib/broken": "x\n" });
+  assert.match((await s.check(null)).text, /^ {2}lib test is red; its files were changed by t1-a, t2-b$/m);
+});
+
+test("budget a step that was red in this task's own newest check is not left out by checking again without --all", async () => {
+  const s = await budgetJob({ start: [] });
+  await s.start("t1-a", { "src/broken": "x\n" });
+  assert.equal((await s.check("t1-a", "--all")).code, 1);
+  const again = await s.check("t1-a");
+  assert.deepEqual([again.code, again.ran, again.later], [1, ["app test"], undefined]);
+});
+
+test("budget inTask never also holds for a step the job's check found red; a component only the branch has does no harm", async () => {
+  const s = await budgetJob({ start: [], config: { ...CONFIG, components: { ...CONFIG.components, app: { ...CONFIG.components.app, inTask: { test: "never" } } } } });
+  await s.start("t1-a", { "src/broken": "x\n" });
+  await s.merge("t1-a");
+  assert.equal((await s.check(null)).code, 1);
+  commit(s.taskWt("t1-a"), { "src/a.ts": "a\n" });
+  assert.deepEqual((await s.check("t1-a")).later, ["app test"]);
+  const odd = await budgetJob({ start: [], times: [{ component: "constructor", kind: "test", command: "true", code: 0, seconds: 900 }] });
+  await odd.start("t1-a", { "new/a.ts": "a\n", "factory/project.json": JSON.stringify({ ...CONFIG, components: { ...CONFIG.components, constructor: { paths: ["new/**"], test: "true" } } }) });
+  const r = await odd.check("t1-a");
+  assert.equal(r.code, 0, r.errors.join("\n"));
+  assert.ok(r.later.includes("constructor test"));
+});
+
+/** A job whose UI step takes 30 min; its own check has run, so there is a map. @param {string} [line] the files of t1-a */
+async function uiJob(line = "ui/src/a.ts, ui/e2e/a.spec.ts") {
+  const s = await budgetJob({ start: [], files: UI_FILES, plan: plan(`t1-a | ui | after: - | ${line}`, "t2-b | ui | after: - | ui/src/b.ts"),
     config: { version: 1, components: { ui: { paths: ["ui/**"], e2e: E2E } } }, times: [{ component: "ui", kind: "e2e", command: E2E, code: 0, seconds: 1800 }] });
   installUi(s.jobWt);
   assert.equal((await s.check(null)).code, 0);
   await s.start("t1-a", { "ui/src/app.ts": "a2\n", "ui/e2e/a.spec.ts": `${UI_FILES["ui/e2e/a.spec.ts"]}// more\n` });
   installUi(s.taskWt("t1-a"));
+  return s;
+}
+
+test("budget a smaller choice of UI tests that is red stays small while the task repairs it", async () => {
+  const s = await uiJob(), wt = s.taskWt("t1-a");
+  setUi(wt, "red", "a1");
+  assert.equal((await s.check("t1-a")).code, 1);
+  uiRan(wt);
+  setUi(wt, "red");
+  commit(wt, { "ui/src/a.ts": "repaired\n" });
+  const r = await s.check("t1-a");
+  assert.deepEqual([r.code, r.later], [0, ["ui e2e"]]);
+  assert.deepEqual(uiRan(wt).map((run) => run.tests), [["a1", "a2"]]);
+});
+
+test("budget nothing is called left out when Playwright found none of the smaller choice and all specs ran", async () => {
+  const s = await uiJob(), wt = s.taskWt("t1-a");
+  // One test is left out as red since another task: the run without the list still has that mark.
+  writeFiles(s.jobDir, { "red-tests.json": JSON.stringify({ ui: [{ id: "b.spec.ts:b1", spec: "ui/e2e/b.spec.ts", project: "", title: ["b1"], since: "t2-b" }] }),
+    "status/lead.json": JSON.stringify({ tasks: { "t2-b": "merged" } }) });
+  setUi(wt, "mode", "nothing");
+  const r = await s.check("t1-a");
+  assert.match(r.text, /all specs \(Playwright found none of the chosen ones\)/);
+  assert.doesNotMatch(r.text, /left for the job's check/);
+  assert.equal(r.later, undefined);
+});
+
+test("budget a UI step that does not fit runs the specs the task changed; the same check again reuses them", async () => {
+  const s = await uiJob();
   const r = await s.check("t1-a");
   assert.equal(r.code, 0, r.text);
   assert.deepEqual(uiRan(s.taskWt("t1-a")), [{ args: ["test", "--test-list"], tests: ["a1", "a2"] }]);

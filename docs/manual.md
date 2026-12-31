@@ -1333,8 +1333,8 @@ check-t2-store-1: green (3 steps)
   left for the job's check: ui e2e (usually 7 min), but for 2 of 40 specs
 ```
 
-Nothing is left out when the job has only one task or is small (size S), when `plan.md` cannot be read, for a step that is reused or that was red in the newest check of the job or
-of this task, and with `--all`. In the result file the steps are in `later`.
+Nothing is left out when the job has only one task or is small (size S), when `plan.md` cannot be read, for a step that is reused or that was red as a whole in the newest check of the job or
+of this task (unless it is `"never"`), and with `--all`. In the result file the steps are in `later`.
 
 The price: a fault in a long test shows only when the tasks are merged. The job's check then names who may have caused it:
 `app test is red; its files were changed by t2-store, t5-scripts`. `factory checks --spent` shows how often that happens. If it is too often, give the
@@ -1381,7 +1381,7 @@ another browser, it does nothing, and it never makes a test red. A test that ope
 `factory/log/test-map-<component>.json`. During a job its own checks and those of its merged tasks add to it. Without any
 of them, so also in a project without the recorder, a task's check runs every test, or, when that does not fit [its budget](#the-budget-of-a-task-check), none.
 
-**What runs**, for each file the task changed:
+**What runs**, for each file the task changed. This is the choice before [the budget](#the-budget-of-a-task-check): when it does not fit, only the specs the task changed are sure to run.
 
 | Changed file | Runs |
 |---|---|
@@ -1402,7 +1402,7 @@ was red in every run so far. When the changes concern more than 70 % of the test
 
 **Tests that are red already.** A task may leave tests red that a later task repairs. Every other developer would look for
 the cause again. So `factory task merge` notes which tests the task's last check left red (`JOB/red-tests.json`), and the
-checks of other tasks leave them out. They run for a task whose plan line names their spec or that changes it. A merged
+checks of other tasks leave them out. They run for a task that changes their spec, or whose plan line names it (then as far as [the budget](#the-budget-of-a-task-check) allows). A merged
 task that made them green takes them off the list, and so does the job's own check, which always runs every test and
 writes the list anew. Tasks that ran at the same time do not have each other's work: the merge of one changes nothing about a test
 that a task it did not see left red, or may have repaired. What only the job's check found red is left out for nobody: somebody has to repair it. Without a check of the task at the merged commit the list
@@ -2458,7 +2458,7 @@ conflict, foreign files, a hand-edited file, no free slot, code that changed und
 | `factory split <job>` | manager, on the lead's `split` report | the job is too big: stage `split` (holds no slot), a `proposed` capability from its feature title (`Origin: split of <job>`), its backlog line becomes `- [-] … (split into <cap-id>)`, jobs that waited for it get `go` (`released`), then the job is cleaned up |
 | `factory task start <job> <task>` | lead | task worktree + seed, developer in a new tab; exit 3 while the task that adds its component is not merged |
 | `factory task merge <job> <task>` | lead | merge a finished task if it only touched its own files (its line, or files of its own component no other line names and no hotspot, manifest or lockfile: `accepted`); clears the task's `pendingReport` in `status/developer-<task>.json`; a [test-writer](#claude-builds-codex-reviews)'s task comes after all developers' tasks, and no other task may change its tests (exit 3). It notes which UI tests the task left red (`red-tests.json`, JSON `uiTests`). Then it empties the task's temp folder and deletes its build folders (JSON `cleaned`, `kept`), see [Temp folders and old data](#temp-folders-and-old-data) |
-| `factory check <job> [--full] [--task t [--all]]` | lead, developer | gate and tests the diff touches (`--full`: all), in a task's check only those that fit [its budget](#the-budget-of-a-task-check) (`--all`: also the others; JSON: `later`), of the UI tests in a task's check only [those it can concern](#which-ui-tests-a-task-check-runs) (JSON: `picked`, `leftOut` in a step), each step in a slot of its [queue](#checks) and with a time limit; reused and flaky steps, log and result in JOB; exit 3 without a result when the code changed under it, or main changed a command it would run |
+| `factory check <job> [--full] [--task t [--all]]` | lead, developer | gate and tests the diff touches (`--full`: all), in a task's check only those that fit [its budget](#the-budget-of-a-task-check) (`--all`: also the others; JSON: `later`; a red step of the job's own check has `tasks`, those that changed its component), of the UI tests in a task's check only [those it can concern](#which-ui-tests-a-task-check-runs) (JSON: `picked`, `leftOut` in a step), each step in a slot of its [queue](#checks) and with a time limit; reused and flaky steps, log and result in JOB; exit 3 without a result when the code changed under it, or main changed a command it would run |
 | `factory test <job> [--task <task>] [--repeat <n>] [--keep-going] [--queue mid\|long] -- <command>` | developer | a test command once or several times, in a slot and with one time limit for all runs, see [Tests outside a check](#tests-outside-a-check); no gate counts it |
 | `factory checks` | you, manager, panel | what runs and waits in the slots of this machine, across projects, and what ended runs left running, see [What runs on this machine](#what-runs-on-this-machine); changes nothing (JSON: `line`, `running`, `waiting`, `leftovers`) |
 | `factory checks --spent [days]` | you, manager | [where the check time went](#where-the-check-time-went) in this project; changes nothing (JSON: `days`, `checks`, `minutes`, `steps`, `again`) |

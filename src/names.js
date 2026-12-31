@@ -35,8 +35,11 @@ export function nextJobId(existing, feature) {
 export const jobNumber = (jobId) => jobId.split("-")[0];
 
 /** @param {string} id */
+export const isTaskId = (id) => id.length <= 20 && /^t\d+(-[a-z0-9]+)*$/.test(id);
+
+/** @param {string} id */
 export function assertTaskId(id) {
-  if (!/^t\d+(-[a-z0-9]+)*$/.test(id) || id.length > 20)
+  if (!isTaskId(id))
     throw new FactoryError(`bad task id "${id}": use t<n>-<words>, a-z 0-9, at most 20 characters`, 2);
 }
 

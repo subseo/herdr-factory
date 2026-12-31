@@ -13,12 +13,13 @@ The check of a task has a budget of 5 minutes for tests. Longer test steps run o
 
 ### Before you update
 
+- Run `factory update` in each project, so the agents know what a check means by `left for the job's check`. The budget itself counts from the next check on, also for jobs that run already.
 - From now on a fault in a long test shows in the check of the job, after its tasks are merged, and no longer in the check of the task. `"taskBudget": 0` in the `factory/project.json` of your main checkout keeps the old way.
-- UI tests over 5 minutes are left out of task checks as a whole in a project that does not use the recorder of 0.47.0. With it, the tests a task changed still run there.
+- UI tests over 5 minutes are left out of task checks as a whole when nobody knows what each of them uses. With the recorder in your Playwright tests ("Which UI tests a task check runs" in the manual) the tests a task changed still run there.
 
 ### New
 
-- `taskBudget` in `factory/project.json`: the minutes of `test` and `e2e` steps in a task's check, 5 when it is not set. The quick steps run first; the others are named as `left for the job's check`.
+- `taskBudget` in `factory/project.json`: the minutes of `test` and `e2e` steps in a task's check, 5 when it is not set. The quick steps run first; the others are named as `left for the job's check`. Nothing is left out in a small job (size S), in a job with one task, or for a step that was red in the newest check of the job or the task.
 - `"inTask": { "test": "always" }` or `"never"` in a component, also for `e2e`: the step runs in every task check, or in none.
 - `factory check <job> --task <task> --all` runs all steps, whatever they take.
 - When the check of a job is red, it names the tasks that changed the files of the red step.
