@@ -1,0 +1,107 @@
+// src/vm.js: the only module that calls msb.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fakeCtx } from "./helpers/fake-ctx.js";
+import { installMsb } from "./helpers/vm-setup.js";
+import { createVm, listLayers, removeLayer, removeVm, runInVm, saveLayer, sweepVms, vmReady, vmUse, newVmName } from "../src/vm.js";
+
+const msb = installMsb();
+const setup = () => {
+  const home = mkdtempSync(join(tmpdir(), "fx-home-")), src = join(home, "src"), objects = join(home, "objects");
+  mkdirSync(src);
+  mkdirSync(objects);
+  return { ctx: fakeCtx({ cwd: home, home }), home, opts: { cores: 2, memoryGb: 4, minutes: 30, network: /** @type {const} */ ("public"), src, objects } };
+};
+const image = { image: "debian:trixie", diskGb: 20 };
+
+test("vm: the tool is ready with a version that was tried, else exit 3 and what to do", async () => {
+  const { ctx } = setup();
+  await vmReady(ctx, { kvm: async () => true });
+  for (const version of ["0.7.9", "0.9.0", "1.0.0", "x"]) {
+    process.env.FAKE_MSB_VERSION = version;
+    await assert.rejects(vmReady(ctx, { kvm: async () => true }), (/** @type {any} */ e) => e.code === 3 && /microsandbox 0\.8/.test(e.message));
+  }
+  delete process.env.FAKE_MSB_VERSION;
+  await assert.rejects(vmReady(ctx, { kvm: async () => false }), (/** @type {any} */ e) => e.code === 3 && /\/dev\/kvm/.test(e.message));
+  const none = fakeCtx({ cwd: ctx.cwd });
+  none.run = async () => ({ code: 127, stdout: "", stderr: "ENOENT" });
+  await assert.rejects(vmReady(none, { kvm: async () => true }), (/** @type {any} */ e) => e.code === 3 && /is not installed/.test(e.message));
+});
+
+test("vm: a command arrives as it is, with only the environment it is given, its exit code and its output in the log", async () => {
+  const { ctx, home, opts } = setup(), name = newVmName("abcd1234"), log = join(home, "x.log");
+  await createVm(ctx, { name, from: image, ...opts });
+  process.env.FX_HOST_SECRET = "s3cret";
+  const command = "mkdir -p /fx/work && printf '%s|' \"it's\" \"a  b\" '$HOME' \"$GIVEN\" \"line\ntwo\" \"$FX_HOST_SECRET\"; exit 7";
+  const r = await runInVm(ctx, name, command, { cwd: "/fx/", env: { GIVEN: "x 'y' $z" }, logFile: log });
+  assert.equal(r.code, 7);
+  assert.equal(r.stdout, "it's|a  b|$HOME|x 'y' $z|line\ntwo||");
+  assert.equal(readFileSync(log, "utf8"), r.stdout);
+  await removeVm(ctx, name);
+  assert.deepEqual(msb.vms(), []);
+});
+
+test("vm: a step is the user factory with its own home, root only when asked", async () => {
+  const { ctx, opts } = setup(), name = newVmName("abcd1234");
+  await createVm(ctx, { name, from: image, ...opts });
+  assert.match((await runInVm(ctx, name, "echo $FAKE_MSB_USER $HOME", { cwd: "/fx/" })).stdout, /^1000 .*\/fx\/home$/m);
+  assert.match((await runInVm(ctx, name, "echo $FAKE_MSB_USER", { cwd: "/fx/", root: true })).stdout, /^root$/m);
+  await removeVm(ctx, name);
+});
+
+test("vm: a layer holds the disk, a VM starts from it, and it goes", async () => {
+  const { ctx, opts } = setup(), one = newVmName("abcd1234"), two = newVmName("abcd1234");
+  assert.notEqual(one, two);
+  await createVm(ctx, { name: one, from: image, ...opts });
+  await runInVm(ctx, one, "mkdir -p /fx/work && echo warm > /fx/work/built", { cwd: "/fx/" });
+  await saveLayer(ctx, one, "fx-abcd1234-l1");
+  await removeVm(ctx, one);
+  await createVm(ctx, { name: two, from: { layer: "fx-abcd1234-l1" }, ...opts });
+  assert.equal((await runInVm(ctx, two, "cat built")).stdout, "warm\n");
+  assert.deepEqual(await listLayers(ctx), ["fx-abcd1234-l1"]);
+  assert.equal(await removeLayer(ctx, "fx-abcd1234-l1"), true);
+  assert.equal(await removeLayer(ctx, "fx-abcd1234-l1"), false);
+  await removeVm(ctx, two);
+});
+
+test("vm: cores, memory, age and network are options of the start, below the priority of all VMs", async () => {
+  const { ctx, opts } = setup();
+  for (const [network, option] of /** @type {const} */ ([["public", "public"], ["all", "all"], ["off", "none"]])) {
+    const name = newVmName("abcd1234");
+    await createVm(ctx, { name, from: image, ...opts, network });
+    const call = msb.calls().findLast((c) => c[0] === "create") ?? [], after = (/** @type {string} */ o) => call[call.indexOf(o) + 1];
+    assert.deepEqual([after("-c"), after("-m"), after("--max-duration"), after("--net"), after("--root-disk")], ["2", "4G", "30m", option, "flat:20G"]);
+    await removeVm(ctx, name);
+  }
+  const start = ctx.calls.findLast((c) => c.cmd === "systemd-run");
+  assert.ok(start?.args.includes("--slice=factoryvms.slice"));
+});
+
+test("vm: a VM that cannot start says why, and leaves nothing", async () => {
+  const { ctx, home, opts } = setup();
+  await assert.rejects(createVm(ctx, { name: newVmName("abcd1234"), from: { layer: "fx-gone" }, ...opts }), /snapshot not found: fx-gone/);
+  assert.deepEqual(msb.vms(), []);
+  assert.equal(existsSync(join(home, ".cache/factory/vm/vms")) && (await sweepVms(ctx)).length, 0);
+});
+
+test("vm: the sweep removes the VMs of a factory that has ended, no other", async () => {
+  const { ctx, home, opts } = setup(), mine = newVmName("abcd1234"), dead = newVmName("abcd1234"), foreign = "somebodys";
+  for (const name of [mine, dead]) await createVm(ctx, { name, from: image, ...opts });
+  await ctx.run("msb", ["create", "-q", "--name", foreign, "alpine"]);
+  writeFileSync(join(home, ".cache/factory/vm/vms", `${dead}.json`), JSON.stringify({ pid: 1, boot: "another boot", ns: null, start: null }));
+  assert.deepEqual(await sweepVms(ctx), [dead]);
+  assert.deepEqual(msb.vms().sort(), [mine, foreign].sort());
+  await removeVm(ctx, mine);
+});
+
+test("vm: what a VM used, null when nobody can tell", async () => {
+  const { ctx, opts } = setup(), name = newVmName("abcd1234");
+  await createVm(ctx, { name, from: image, ...opts });
+  msb.usage({ vcpu_time_ns: 125e9, memory_host_resident_bytes: 3 * 2 ** 30 });
+  assert.deepEqual(await vmUse(ctx, name), { cpuSeconds: 125, memoryGb: 3 });
+  await removeVm(ctx, name);
+  assert.equal(await vmUse(ctx, name), null);
+});

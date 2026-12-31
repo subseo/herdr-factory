@@ -1,0 +1,152 @@
+// The microVMs of the factory: the only module that calls `msb` (microsandbox). A VM starts from an image or from a layer (a snapshot of a
+// VM's disk), runs commands and is removed; each has an owner file, so the VMs of a factory command that was killed can be found.
+import { randomBytes } from "node:crypto";
+import { access, constants, mkdir, readdir, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { FactoryError } from "./errors.js";
+import { oneLine, readJson, writeJsonAtomic } from "./files.js";
+import { isGone, ownId } from "./process-id.js";
+import { shWord } from "./send.js";
+
+/** @typedef {import("./ctx.js").Ctx} Ctx */
+/** @typedef {"public"|"all"|"off"} Network */
+/** `from`: an image with the size of its disk, or a layer. `minutes`: its longest life, whatever happens to its owner. `src`, `objects`: the folders of
+ *  a CodeState (src/vm-code.js), which the VM can only read.
+ *  @typedef {{name: string, from: {image: string, diskGb: number}|{layer: string}, cores: number, memoryGb: number, minutes: number,
+ *    network: Network, src: string, objects: string}} NewVm */
+
+/** The folders in a VM: the repo, what a step leaves for the factory, the two of the code, and the home of the user the steps run as. */
+export const GUEST = { root: "/fx", work: "/fx/work", out: "/fx/out", src: "/fx/src", objects: "/fx/objects", home: "/fx/home" };
+/** The user of the steps in a VM; `vm.setup` runs as root. */
+export const VM_USER = { name: "factory", uid: 1000 };
+/** All VMs and layers of the factory begin like this. */
+export const VM_PREFIX = "fx-";
+/** The versions this was tried with. */
+const VERSION = /^msb 0\.8\.\d+/;
+const TOOL = "microsandbox 0.8";
+const INSTALL = "https://docs.microsandbox.dev, then run factory doctor";
+/** Agents share the weight of their programs (100), the desktop has 500: a VM gets its cores before the agents. The priority sits on the slice: a
+ *  scope's own weight counts only against others in the same slice. No `-` in the name: systemd would put it below another slice. */
+const SLICE = "factoryvms.slice", WEIGHT = 1000;
+/** Every layer is a group with one member of this name. */
+const MEMBER = "one";
+/** An owner file is written before its VM: without one after this time, whoever made the VM is gone. */
+const NO_OWNER_MS = 6 * 60 * 60_000;
+
+/** @param {Pick<Ctx, "home">} ctx */
+export const vmHome = (ctx) => join(ctx.home, ".cache/factory/vm");
+/** @param {Pick<Ctx, "home">} ctx @param {string} name */
+const ownerFile = (ctx, name) => join(vmHome(ctx), "vms", `${name}.json`);
+
+/** @param {string} repoId the repo's (src/vm-layers.js) */
+export const newVmName = (repoId) => `${VM_PREFIX}${repoId}-${randomBytes(5).toString("hex")}`;
+
+const hasKvm = async () => process.platform !== "linux" || access("/dev/kvm", constants.R_OK | constants.W_OK).then(() => true, () => false);
+
+/**
+ * Throws (exit 3) unless VMs can run here. A check never goes to the host instead: green would mean something else there.
+ * @param {Ctx} ctx @param {{kvm?: () => Promise<boolean>}} [opts]
+ */
+export async function vmReady(ctx, { kvm = hasKvm } = {}) {
+  const r = await ctx.run("msb", ["--version"]), version = r.stdout.trim();
+  const why = r.code !== 0 ? `${TOOL} is not installed: install it (${INSTALL})`
+    : !VERSION.test(version) ? `${oneLine(version) || "msb without a version"} is not ${TOOL}, the version the factory works with: install that (${INSTALL})`
+      : !await kvm() ? "/dev/kvm is missing or not yours: turn on virtualisation in the BIOS, and add your user to the group kvm (sudo usermod -aG kvm $USER, then log in again)" : null;
+  if (why) throw new FactoryError(`the checks of this project run in microVMs, and ${why}`, 3);
+}
+
+/** What went wrong, without the marks of a terminal. @param {import("./ctx.js").RunResult} r */
+const reason = (r) => oneLine((r.stderr || r.stdout).trim().split("\n").at(-1) ?? "").replace(/^error: /, "") || `exit ${r.code}`;
+
+/** Is there a systemd of this user that gives the VMs their priority? @param {Ctx} ctx */
+const setPriority = async (ctx) => (await ctx.run("systemctl", ["--user", "set-property", "--runtime", SLICE, `CPUWeight=${WEIGHT}`])).code === 0;
+
+/** Starts a VM. @param {Ctx} ctx @param {NewVm} vm */
+export async function createVm(ctx, { name, from, cores, memoryGb, minutes, network, src, objects }) {
+  const start = ["create", "-q", ..."layer" in from ? ["--from-snapshot", from.layer, "--checkpoint", MEMBER] : [from.image, "--root-disk", `flat:${from.diskGb}G`],
+    "--name", name, "-c", String(cores), "-m", `${memoryGb}G`, "--max-duration", `${Math.ceil(minutes)}m`, "--net", network === "off" ? "none" : network,
+    "--mount-dir", `${src}:${GUEST.src}:ro`, "--mount-dir", `${objects}:${GUEST.objects}:ro`];
+  await writeOwner(ctx, name);
+  const r = await setPriority(ctx) ? await ctx.run("systemd-run", ["--user", "--scope", "-q", `--unit=${name}`, `--slice=${SLICE}`, "msb", ...start]) : await ctx.run("msb", start);
+  if (r.code === 0) return;
+  await removeVm(ctx, name);
+  throw new FactoryError(`the VM did not start: ${reason(r)} – run factory doctor`, 3);
+}
+
+/** @param {Ctx} ctx @param {string} name */
+async function writeOwner(ctx, name) {
+  await mkdir(join(vmHome(ctx), "vms"), { recursive: true });
+  await writeJsonAtomic(ownerFile(ctx, name), ownId());
+}
+
+/**
+ * Runs a command in a VM, through `ctx.sh`: its log, its limits and what a signal does are those of every project command. The VM's own process
+ * ends with it. @param {Ctx} ctx @param {string} name @param {string} command shell text
+ * @param {Omit<Parameters<Ctx["sh"]>[1], "cwd"|"group"> & {cwd?: string, root?: boolean}} [opts] `cwd`: in the VM, the repo when left out; `env`: all it gets of
+ *   the host's environment
+ */
+export async function runInVm(ctx, name, command, { cwd = GUEST.work, root = false, env = {}, ...limits } = {}) {
+  const given = root ? env : { HOME: GUEST.home, ...env };
+  const argv = ["msb", "exec", "--stream", "-u", root ? "root" : String(VM_USER.uid), "-w", cwd,
+    ...Object.entries(given).flatMap(([key, value]) => ["-e", `${key}=${value}`]), name, "--", "sh", "-lc", command];
+  return ctx.sh(`exec ${argv.map(shWord).join(" ")}`, { cwd: ctx.home, group: true, ...limits });
+}
+
+/** Keeps the disk of a VM as a layer; the VM goes on. @param {Ctx} ctx @param {string} name @param {string} layer a name no layer has */
+export async function saveLayer(ctx, name, layer) {
+  const r = await ctx.run("msb", ["snapshot", "create", layer, "--sandbox", name, "--name", MEMBER, "-q"]);
+  if (r.code !== 0) throw new FactoryError(`the VM could not be saved: ${reason(r)} – run factory doctor`, 3);
+}
+
+/** VMs that run from it go on: each has a disk of its own. @param {Ctx} ctx @param {string} layer @returns {Promise<boolean>} false: it is still there, or never was */
+export const removeLayer = async (ctx, layer) => (await ctx.run("msb", ["snapshot", "remove", "--all", layer])).code === 0;
+
+/** Never throws: a VM that stays goes at its longest life, and the next sweep looks for it. @param {Ctx} ctx @param {string} name */
+export async function removeVm(ctx, name) {
+  const r = await ctx.run("msb", ["rm", "-f", name]);
+  if (r.code === 0 || /not found/.test(r.stderr)) await rm(ownerFile(ctx, name), { force: true }).catch(() => {});
+}
+
+/** The names in a list `msb` gives as JSON. @param {Ctx} ctx @param {string[]} args @returns {Promise<{name: string, at: number}[]>} */
+async function names(ctx, args) {
+  const r = await ctx.run("msb", [...args, "--format", "json"]);
+  try {
+    return JSON.parse(r.stdout).flatMap((/** @type {any} */ e) => typeof e?.name === "string" && e.name.startsWith(VM_PREFIX) ? [{ name: e.name, at: Date.parse(e.created_at) }] : []);
+  } catch { return []; }
+}
+/** The factory's layers on this machine, of all projects. @param {Ctx} ctx */
+export const listLayers = async (ctx) => (await names(ctx, ["snapshot", "ls"])).map((l) => l.name);
+
+/**
+ * Removes the VMs whose factory command has ended: it was killed, or the machine was started again.
+ * @param {Ctx} ctx @returns {Promise<string[]>} their names
+ */
+export async function sweepVms(ctx) {
+  const dir = join(vmHome(ctx), "vms");
+  // The owner files first: a VM that comes meanwhile has one before it is in the list.
+  const there = await names(ctx, ["ls"]);
+  /** @type {string[]} */
+  const gone = [];
+  for (const { name, at } of there) {
+    const id = await readJson(ownerFile(ctx, name), null);
+    if (id === null ? Date.now() - at > NO_OWNER_MS : isGone(id)) gone.push(name);
+  }
+  for (const name of gone) await removeVm(ctx, name);
+  // Files whose VM never came.
+  for (const file of await readdir(dir).catch(() => /** @type {string[]} */ ([]))) {
+    const path = join(dir, file);
+    if (!there.some((vm) => `${vm.name}.json` === file) && isGone(await readJson(path, null))) await rm(path, { force: true }).catch(() => {});
+  }
+  return gone;
+}
+
+/** What a VM has used since its start. `memoryGb`: the most, because a VM gives none back to the machine. Null: nobody can tell.
+ *  @param {Ctx} ctx @param {string} name @returns {Promise<{cpuSeconds: number, memoryGb: number}|null>} */
+export async function vmUse(ctx, name) {
+  const r = await ctx.run("msb", ["metrics", name, "--format", "json"]);
+  try {
+    const all = JSON.parse(r.stdout), m = Array.isArray(all) ? all[0] : all;
+    if (typeof m.vcpu_time_ns !== "number") return null;
+    return { cpuSeconds: Math.round(m.vcpu_time_ns / 1e8) / 10, memoryGb: Math.round((m.memory_host_resident_bytes ?? 0) / 2 ** 30 * 10) / 10 };
+  } catch { return null; }
+}
