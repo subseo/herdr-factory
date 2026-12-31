@@ -1,7 +1,9 @@
 // What a step leaves in its VM for the factory, brought out as one archive: the folder /fx/out, and the screenshots. Project code wrote all of it, so
 // this module reads the archive itself: only plain files, only below the target, and only up to a size. Links and devices are left out.
-import { mkdir, open, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, normalize } from "node:path";
+import { chmod, lstat, mkdir, open, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, normalize, relative } from "node:path";
+import { copyPlainFile, filesBelow, oneLine } from "./files.js";
+import { freePlace } from "./rerun.js";
 import { shWord } from "./send.js";
 import { GUEST, fileFromVm, runInVm } from "./vm.js";
 
@@ -102,4 +104,32 @@ export async function bringOut(ctx, vm, to, { glob, paths = [] }) {
     if ((await stat(tar)).size === 0) return "its files did not come out of the VM";
     return await unpack(tar, to);
   } finally { await rm(tar, { force: true }); }
+}
+
+/** Can --bring take it: a path below the repo, and nothing of git's own? @param {string} path */
+export const isBringable = (path) => { const at = placeOf(path); return at !== null && at.split("/")[0] !== ".git"; };
+
+/**
+ * Copies files that came out of a VM into the worktree, in place of the old ones, whose mode they keep. Never through a link: what is one there is
+ * replaced, and a folder that is one is left alone.
+ * @param {string} from the folder of bringOut @param {string} dir the worktree @param {string[]} paths what was asked for
+ * @returns {Promise<{brought: string[], problems: string[]}>} sorted
+ */
+export async function bringBack(from, dir, paths) {
+  const root = join(from, "work"), asked = paths.map((p) => normalize(p).replace(/\/$/, ""));
+  const names = (await filesBelow(root)).map((f) => relative(root, f)).sort();
+  /** @type {string[]} */
+  const brought = [];
+  const problems = asked.filter((p) => !names.some((n) => n === p || n.startsWith(`${p}/`))).map((p) => `${oneLine(p)} is no file and no folder with files in the VM`);
+  for (const name of names.filter((n) => isBringable(n) && asked.some((p) => n === p || n.startsWith(`${p}/`)))) {
+    const to = join(dir, name);
+    try {
+      const mode = await lstat(to).then((s) => s.isFile() ? s.mode : null, () => null);
+      await freePlace(dir, to);
+      if (!await copyPlainFile(join(root, name), to)) throw new Error("it cannot be read");
+      if (mode !== null) await chmod(to, mode & 0o777);
+      brought.push(name);
+    } catch (e) { problems.push(`${oneLine(name)} was not copied: ${oneLine(/** @type {Error} */ (e).message)}`); }
+  }
+  return { brought, problems };
 }

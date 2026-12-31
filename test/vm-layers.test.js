@@ -30,7 +30,7 @@ async function setup(project = PROJECT, opts = {}) {
     const from = await use({ job, task }), name = newVmName("abcd1234");
     await createVm(ctx, { name, from: { layer: from.layer.name }, cores: 1, memoryGb: 1, minutes: 5, network: "off", src: home, objects: home });
     await runInVm(ctx, name, `echo ${text} >> built.log`);
-    const next = await keepLayer(ctx, { repo, from: from.layer, vmName: name, job, task, setups: from.layer.setups });
+    const next = await keepLayer(ctx, { repo, from: from.layer, vmName: name, job, task, setups: from.layer.setups, tree: "t" });
     await removeVm(ctx, name);
     await from.release();
     return next;

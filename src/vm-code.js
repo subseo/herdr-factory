@@ -81,6 +81,29 @@ export async function snapshotCode(ctx, dir, { branch, mainBranch, commit }) {
   }
 }
 
+/** How often the code is read again when it changes at the same moment. */
+const LOOKS = 3;
+
+/**
+ * Reads the code and what a check needs to know of the worktree beside it, both of the same moment.
+ * @template T @param {Ctx} ctx @param {string} dir @param {{branch: string, mainBranch: string}} names `branch`: when the worktree has none
+ * @param {(code: CodeState) => Promise<T>} read @returns {Promise<{code: CodeState, read: T}>}
+ */
+export async function readCode(ctx, dir, names, read) {
+  const branch = (await git(ctx, ["branch", "--show-current"], dir)).trim() || names.branch;
+  for (let look = 1; ; look++) {
+    const code = await snapshotCode(ctx, dir, { ...names, branch });
+    let same = false;
+    try {
+      const got = await read(code), after = await snapshotCode(ctx, dir, { ...names, branch });
+      same = after.tree === code.tree && after.head === code.head;
+      await after.dispose();
+      if (same) return { code, read: got };
+    } finally { if (!same) await code.dispose(); }
+    if (look === LOOKS) throw new FactoryError("the worktree changes all the time: run the check again when nobody writes there", 3);
+  }
+}
+
 /** Removes the folders of commands that were killed. @param {Pick<Ctx, "home">} ctx */
 export async function sweepCode(ctx) {
   const root = codeRoot(ctx);

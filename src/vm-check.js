@@ -12,43 +12,20 @@ import { firstLine, stepLines, stillLater } from "./check-text.js";
 import { CLEAN_TREE, fingerprint } from "./code-state.js";
 import { keysOf } from "./component-keys.js";
 import { loadJobConfig, validateConfig } from "./config.js";
-import { FactoryError } from "./errors.js";
 import { someOf } from "./files.js";
 import { slotRank } from "./night.js";
-import { dirtyFiles, git, headSha } from "./repo.js";
+import { dirtyFiles, headSha } from "./repo.js";
 import { secondRuns } from "./rerun.js";
 import { tasksBehind } from "./task-changes.js";
 import { uiRuns } from "./ui-run.js";
 import { vmReady } from "./vm.js";
-import { snapshotCode } from "./vm-code.js";
+import { readCode } from "./vm-code.js";
 import { sweepLayers, systemKey } from "./vm-layers.js";
 import { runInVms } from "./vm-steps.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./commands/check.js").StepResult} StepResult */
 /** @typedef {import("./check-steps.js").Check} Check */
-
-/** How often the code is read again when it changes at the same moment. */
-const LOOKS = 3;
-
-/**
- * Reads the code and what a check needs to know of the worktree beside it, both of the same moment.
- * @template T @param {Ctx} ctx @param {string} dir @param {{branch: string, mainBranch: string}} names
- * @param {(code: import("./vm-code.js").CodeState) => Promise<T>} read @returns {Promise<{code: import("./vm-code.js").CodeState, read: T}>}
- */
-async function readCode(ctx, dir, names, read) {
-  for (let look = 1; ; look++) {
-    const code = await snapshotCode(ctx, dir, names);
-    let same = false;
-    try {
-      const got = await read(code), after = await snapshotCode(ctx, dir, names);
-      same = after.tree === code.tree && after.head === code.head;
-      await after.dispose();
-      if (same) return { code, read: got };
-    } finally { if (!same) await code.dispose(); }
-    if (look === LOOKS) throw new FactoryError("the worktree changes all the time: run the check again when nobody writes there", 3);
-  }
-}
 
 /**
  * @param {Ctx} ctx
@@ -64,8 +41,7 @@ export async function checkInVms(ctx, { vm, main: readable, board, prefix, since
   const last = full ? await lastFullCheck(jobDir, prefix) : null, now = await headSha(ctx, dir);
   if (last?.ok && last.place === "vm" && last.clean === true && last.head === now && last.system === system && last.tree === await fingerprint(ctx, dir))
     return { code: 0, data: { skipped: `already checked at ${now.slice(0, 7)} (${prefix}${last.n}.json)`, head: now, ok: true }, text: `already checked at ${now.slice(0, 7)}: ${prefix}${last.n}.json is green` };
-  const branch = (await git(ctx, ["branch", "--show-current"], dir)).trim() || job.branch;
-  const { code, read } = await readCode(ctx, dir, { branch, mainBranch: repoConfig.mainBranch }, async (code) => {
+  const { code, read } = await readCode(ctx, dir, { branch: job.branch, mainBranch: repoConfig.mainBranch }, async (code) => {
     const config = await loadJobConfig(repo, dir), check = { ...about, config }, chosen = await chooseSteps(ctx, check);
     // What a live run left in the worktree is no uncommitted change.
     const outputs = new Set([...await checkOutputs(jobDir, dir)].filter((f) => !inComponent(config, f)));

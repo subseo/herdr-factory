@@ -4,13 +4,14 @@ import { appendFile, lstat, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { register } from "../cli.js";
 import { findJob, readBoard } from "../board.js";
-import { loadConfig } from "../config.js";
+import { jobVm, loadConfig } from "../config.js";
 import { NOT_A_FOLDER, designDir, irregularDesignDir, irregularFiles, listArtboards, sha256File } from "../design.js";
 import { FactoryError } from "../errors.js";
 import { readText, writeJsonAtomic, writeTextAtomic } from "../files.js";
 import { repoRoot } from "../repo.js";
 import { readUserSettings } from "../user-settings.js";
 import { limitedRun } from "../prepare.js";
+import { renderInVm } from "../vm-design.js";
 
 /** @typedef {import("../design.js").RenderFile} RenderFile */
 
@@ -124,23 +125,29 @@ register("design render", {
     const blocks = [];
     /** @type {string[]} */
     const tails = [];
-    for (const { v, width, height } of artboards) {
-      const html = join(dir, `${v}.html`), png = join(dir, `${v}.png`);
-      const sha256 = await sha256File(html);
-      // recursive: an earlier render may have left the PNG as a folder (rm never follows a link).
-      await rm(png, { force: true, recursive: true });
-      await appendFile(log, `== ${v} ==\n`);
-      const env = { FACTORY_DESIGN_HTML: html, FACTORY_DESIGN_PNG: png, FACTORY_DESIGN_WIDTH: String(width), FACTORY_DESIGN_HEIGHT: String(height) };
-      const r = await limitedRun(ctx, config, command, { cwd: repo, log, env });
-      // lstat: a PNG left as a symlink or a folder is no render.
-      const st = await lstat(png).catch(() => null);
-      const wrote = !!st?.isFile() && st.size > 0;
-      results[v] = { sha256, code: r.code, width, height, ok: r.code === 0 && wrote };
-      if (results[v].ok) continue;
-      const tail = (r.stdout + r.stderr).trimEnd().split("\n").slice(-TAIL).join("\n");
-      tails.push(tail);
-      blocks.push(`render failed for ${v}: ${r.code === 0 ? `exit 0 but no ${v}.png` : r.why ?? `exit ${r.code}`}${tail ? `\n${tail}` : ""}`);
-    }
+    /** @param {import("../vm-design.js").Render} render */
+    const renderAll = async (render) => {
+      for (const { v, width, height } of artboards) {
+        const html = join(dir, `${v}.html`), png = join(dir, `${v}.png`);
+        const sha256 = await sha256File(html);
+        // recursive: an earlier render may have left the PNG as a folder (rm never follows a link).
+        await rm(png, { force: true, recursive: true });
+        await appendFile(log, `== ${v} ==\n`);
+        const env = { FACTORY_DESIGN_HTML: html, FACTORY_DESIGN_PNG: png, FACTORY_DESIGN_WIDTH: String(width), FACTORY_DESIGN_HEIGHT: String(height) };
+        const r = await render(env, png);
+        // lstat: a PNG left as a symlink or a folder is no render.
+        const st = await lstat(png).catch(() => null);
+        const wrote = !!st?.isFile() && st.size > 0;
+        results[v] = { sha256, code: r.code, width, height, ok: r.code === 0 && wrote };
+        if (results[v].ok) continue;
+        const tail = (r.stdout + r.stderr).trimEnd().split("\n").slice(-TAIL).join("\n");
+        tails.push(tail);
+        blocks.push(`render failed for ${v}: ${r.code === 0 ? `exit 0 but no ${v}.png` : r.why ?? `exit ${r.code}`}${tail ? `\n${tail}` : ""}`);
+      }
+    };
+    const vm = jobVm(config, config);
+    if (vm) await renderInVm(ctx, { repo, config, vm, job: id, dir, command, log }, renderAll);
+    else await renderAll((env) => limitedRun(ctx, config, command, { cwd: repo, log, env }));
     const renderPath = join(dir, "render.json"), canvas = join(dir, "canvas.html");
     await writeJsonAtomic(renderPath, { command: template, renderedAt: ctx.now().toISOString(), artboards: results });
     await writeTextAtomic(canvas, canvasHtml(id, artboards, results));

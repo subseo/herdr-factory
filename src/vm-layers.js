@@ -22,8 +22,9 @@ import { takeRoom } from "./vm-pool.js";
 /** @typedef {import("./config.js").ProjectConfig} ProjectConfig */
 /**
  * `base`: the base it goes back to (its own name for a base); `system`: names the image and `vm.setup`; `locks`: only of a base, names main's lockfiles;
- * `main`: the commit of main a base has; `setups`: a key per component whose setup it has (setupKeys); `usedKb`: how full its disk is.
- * @typedef {{name: string, kind: "base"|"job"|"task", base: string, system: string, locks?: string, main?: string, job?: string, task?: string|null,
+ * `main`: the commit of main a base has; `setups`: a key per component whose setup it has (setupKeys); `usedKb`: how full its disk is;
+ * `tree`: the code it was built for.
+ * @typedef {{name: string, kind: "base"|"job"|"task", base: string, system: string, locks?: string, main?: string, job?: string, task?: string|null, tree?: string,
  *   setups: Record<string, string>, usedKb: number}} Layer
  */
 /** `ready`: its snapshot is whole; `old`: there is a newer one. @typedef {Layer & {ready: boolean, old?: true, usedAt: number, users: {token: string, id: any, at: number}[]}} Item */
@@ -136,10 +137,10 @@ async function save(ctx, repo, vmName, about, passing = false) {
 }
 
 /** The layer of a job or task after its build. @param {Ctx} ctx
- *  @param {{repo: string, from: Layer, vmName: string, job: string, task: string|null, setups: Record<string, string>, passing?: boolean}} built
+ *  @param {{repo: string, from: Layer, vmName: string, job: string, task: string|null, setups: Record<string, string>, tree: string, passing?: boolean}} built
  *   `passing`: only for the tests of this check, nobody else starts from it @returns {Promise<Held>} */
-export async function keepLayer(ctx, { repo, from, vmName, job, task, setups, passing = false }) {
-  const held = await save(ctx, repo, vmName, { kind: task === null ? "job" : "task", base: from.base, system: from.system, job, task, setups }, passing);
+export async function keepLayer(ctx, { repo, from, vmName, job, task, setups, tree, passing = false }) {
+  const held = await save(ctx, repo, vmName, { kind: task === null ? "job" : "task", base: from.base, system: from.system, job, task, setups, tree }, passing);
   await collect(ctx, repo);
   return held;
 }

@@ -295,7 +295,7 @@ test("wrong arguments: exit 2 with the usage, and nothing is written", async () 
   for (const args of [["--repeat", "0", "--", "true"], ["--repeat", "x", "--", "true"], ["--repeat", "1.5", "--", "true"], ["--queue", "short", "--", "true"], [], ["--"]]) {
     const c = s.ctx();
     assert.equal(await main(["test", "001-export", ...args], c), 2, args.join(" "));
-    assert.match(c.errors.join("\n"), /usage: factory test <job> \[--task <task>\] \[--repeat <n>\] \[--keep-going\] \[--queue mid\|long\] -- <command>$/, args.join(" "));
+    assert.match(c.errors.join("\n"), /usage: factory test <job> \[--task <task>\] \[--repeat <n>\] \[--keep-going\] \[--queue mid\|long\] \[--size small\|medium\|large\] \[--bring <path>\]… -- <command>$/, args.join(" "));
   }
   assert.deepEqual(readdirSync(s.jobDir).filter((f) => f.startsWith("test-")), []);
 });

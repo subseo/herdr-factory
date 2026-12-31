@@ -2,11 +2,13 @@
 // The steps of factory check run through loggedRun too.
 import { appendFile, mkdir, stat } from "node:fs/promises";
 import { findJob, readBoard } from "./board.js";
+import { jobVm, loadJobConfig } from "./config.js";
 import { tooMuchText } from "./ctx.js";
 import { NOT_A_FOLDER } from "./design.js";
 import { FactoryError } from "./errors.js";
 import { jobMeta } from "./job-meta.js";
 import { assertTaskId } from "./names.js";
+import { readRepoConfig } from "./queues.js";
 import { irregularJobDir, jobPaths, repoRoot, taskPaths, worktreeBase } from "./repo.js";
 import { warmBuild } from "./seed.js";
 import { shWord } from "./send.js";
@@ -24,12 +26,14 @@ export async function assertWorktree(dir, id, task) {
 /**
  * Finds what a command line names: the job, its folder (made when it is missing), the worktree to run in and the command.
  * @param {Ctx} ctx
- * @param {{id: string|undefined, task: string|undefined, words: string[], usage: string}} args `words`: what stands behind the job
- * @returns {Promise<{repo: string, board: import("./board.js").Board, job: import("./board.js").Job, jobDir: string, dir: string, command: string,
- *   temp: string, prefix: (kind: string) => string}>} `temp`: the temp folder of the job or task; `prefix`: how the names of this job's or task's
+ * @param {{id: string|undefined, task: string|undefined, words: string[], usage: string, who: string, isInVm: (main: import("./config.js").ProjectConfig|null) => boolean}} args
+ *   `words`: what stands behind the job; `who`: "this test run", for a warning; `isInVm`: does this command run in VMs when the job's checks do?
+ * @returns {Promise<{repo: string, board: import("./board.js").Board, job: import("./board.js").Job, jobDir: string, dir: string, small: boolean, command: string,
+ *   temp: string, prefix: (kind: string) => string, main: import("./config.js").ProjectConfig|null, vm: import("./config.js").VmSettings|null}>} `small`: the task of a small job
+ *   works in the job worktree; `main`: REPO's config; `vm`: it runs in VMs, and `temp` is ""; else `temp`: the temp folder of the job or task; `prefix`: how the names of this job's or task's
  *   logs of a kind begin (`live-`, `live-t1-`)
  */
-export async function jobCommand(ctx, { id, task, words, usage }) {
+export async function jobCommand(ctx, { id, task, words, usage, who, isInVm }) {
   // One word is shell text (`-- "pnpm e2e && x"`); several are an argv: a word with spaces or
   // shell characters is quoted, so `-- node "my script.js"` stays two words.
   const command = (words.length === 1 ? words[0] : words.map(shWord).join(" ")).trim();
@@ -48,9 +52,11 @@ export async function jobCommand(ctx, { id, task, words, usage }) {
   const dir = inTask ? taskPaths(wtBase, id, task).worktree : jp.worktree;
   await assertWorktree(dir, id, inTask ? task : null);
   await mkdir(jp.dir, { recursive: true });
-  const temp = await useTemp(ctx, repo, job, inTask ? taskPart(task) : JOB_PART);
-  await warmBuild(ctx, repo, jp.worktree, dir);
-  return { repo, board, job, jobDir: jp.dir, dir, command, temp, prefix: (kind) => task ? `${kind}-${task}-` : `${kind}-` };
+  // A broken project.json stops only a project that has moved: before, it was none of this command's business.
+  const main = await readRepoConfig(ctx, repo, who), config = await loadJobConfig(repo, dir).catch((e) => { if (main?.vm) throw e; return null; });
+  const vm = config && isInVm(main) ? jobVm(main, config) : null, temp = vm ? "" : await useTemp(ctx, repo, job, inTask ? taskPart(task) : JOB_PART);
+  if (!vm) await warmBuild(ctx, repo, jp.worktree, dir);
+  return { repo, board, job, jobDir: jp.dir, dir, small, main, vm, command, temp, prefix: (kind) => task ? `${kind}-${task}-` : `${kind}-` };
 }
 
 /** The seconds since `t0` (epoch ms), to a tenth. @param {number} t0 */
