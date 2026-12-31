@@ -1,6 +1,6 @@
 {
   "name": "herdr-factory",
-  "version": "0.49.0",
+  "version": "0.48.0",
   "description": "A multi-agent software factory on herdr: set it up in any repo and run its mechanical steps.",
   "license": "MIT",
   "author": "Andre Schalkau",

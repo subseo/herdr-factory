@@ -32,13 +32,13 @@ async function project(files, components, more = {}) {
 const all = (/** @type {{vm: {setup: string[]}}} */ { vm }) => vm.setup.join("\n");
 
 test("AC17 a Rust repo gets its toolchain, the libraries of its crates and its linker", async () => {
-  const s = await project({ "Cargo.toml": "[workspace]\n", "Cargo.lock": '[[package]]\nname = "openssl-sys"\n', "rust-toolchain.toml": '[toolchain]\nchannel = "1.90.0"\n', ".cargo/config.toml": 'rustflags = ["-C", "link-arg=-fuse-ld=mold"]\n' },
+  const s = await project({ "Cargo.toml": "[workspace]\n", "Cargo.lock": '[[package]]\nname = "openssl-sys"\n\n[[package]]\nname = "webkit2gtk-sys"\n', "tests/a.rs": 'Command::new("shellcheck")', "scripts/x.sh": "cat a | jq .b\n# a gawk\n", "rust-toolchain.toml": '[toolchain]\nchannel = "1.90.0"\n', ".cargo/config.toml": 'rustflags = ["-C", "link-arg=-fuse-ld=mold"]\n' },
     { core: { paths: ["**"], test: "cargo test --workspace" } });
   const found = await s.found();
   assert.equal(found.vm.on, false);
-  assert.match(all(found), /apt-get install .*git .*libssl-dev mold/);
+  assert.match(all(found), /apt-get install .*git .* jq shellcheck libssl-dev libwebkit2gtk-4\.1-dev mold/);
   assert.match(all(found), /rustup\.rs .*--default-toolchain 1\.90\.0 -c rustfmt -c clippy/);
-  assert.doesNotMatch(all(found), /node|podman/);
+  assert.doesNotMatch(all(found), /node|podman|gawk/);
 });
 
 test("AC17 a Node repo with Playwright gets its Node, its package manager and the browsers of the locked version", async () => {

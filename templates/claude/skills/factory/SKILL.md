@@ -63,7 +63,7 @@ them: never wake one with `hc send`.
    (until then `factory approve`, `rework`, `hold`, `capability approve` and `findings` with
    decisions refuse). Exit 3 that says the manager is live → ask the human, then
    `factory manager claim --takeover`. Tell the human each `warning:` line it prints.
-   Then, if doctor named `factory config --queue auto`: run it (exit 3: go on).
+   Then run each `factory config … auto` that doctor named (exit 3: go on).
 3. **Your name** (once per session; see below): rename your herdr tab and pane to it (both ids:
    the entry in `herdr-app ls` whose terminal is `$HC_TERMINAL_ID`):
    `herdr-app do tab.rename '{"id":"<tab id>","name":"<name>"}'`,

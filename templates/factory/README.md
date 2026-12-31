@@ -260,15 +260,14 @@ Each AC in `spec.md` names the test that proves it:
   failed (`whole: false`) counts for no `--full` check. One that is `flaky` during the job and then
   red there most likely has a test that fails only after another one: look for the cause with the
   whole step, alone it is green. Green in the second run means **flaky** (not after too much RAM): the check is green, and `factory followups` makes it a follow-up.
-- **Queues**: each step waits for a slot in its queue, `short`, `mid` or `long` (`queue` of its
-  component; slots and minutes in `queues`), as REPO's `project.json` says, not your
-  worktree's. stderr says what it waits for; a merging job's step goes first, a fill job's
-  last. `factory live` runs one app at a time (`maxLive`, default 1).
+- **Queues**: each step waits for a slot of `short`, `mid` or `long` (`queues`), as REPO's `project.json`
+  says, not your worktree's; a merging job's step goes first, a fill job's last. `factory live` runs one app at a time.
 - `time limit: …`: the step ran too long for its queue and was ended. Find what hangs.
 - Commit before a check: the gate only counts committed work. Never commit, merge or edit
   tracked files in its worktree while it runs or waits: that stops it, or it does not count.
-- Exit 3 without a `check-<n>.json`: the terminal says why and what to do. The next check reuses
-  finished steps while their code is the same.
+- **With `vm` in `project.json`** (not `"on": false`) steps run in microVMs, on the state at the check's start: you
+  may edit meanwhile. The worktree has no build: run every test with `factory test`.
+- Exit 3 without a `check-<n>.json`: the terminal says why and what to do.
 - Every step runs with `CI=true` (a command that must not see it starts with `env -u CI`).
 
 ## Fast checks

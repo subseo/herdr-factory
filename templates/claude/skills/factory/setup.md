@@ -56,7 +56,8 @@ the template): a new tool.
      and the human confirmed;
    - write `factory/local/factory-debugger.md` (below);
    - do "Project setup" in `factory/README.md` for the existing code: `project.json`, the
-     component files, the UI test setup and `design.render` if there is a web UI;
+     component files, the UI test setup and `design.render` if there is a web UI. Checks in microVMs, when the human wants them:
+     `factory vm init`, `factory vm try` until every step is green, `factory vm on`;
    - ask the human to read the new files like code, and suggest the commit (`.claude/` and
      `factory/`, and the UI test setup); after the commit, `factory doctor`. Worktrees only see
      what is committed on `{{mainBranch}}`.

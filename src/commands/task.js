@@ -140,7 +140,8 @@ register("task start", {
     });
     // The small job skips ensureWorktree: its developer works in the job worktree, guarded again here.
     if (small) await guardPushes(ctx, jp.worktree);
-    if (created && !small) await seed(ctx, jp.worktree, tp.worktree, config.seed);
+    // In VMs the build is in their layers (src/vm-layers.js): the worktree holds only the code.
+    if (created && !small && !config.vm) await seed(ctx, jp.worktree, tp.worktree, config.seed);
     const tab = newId("tb");
     const message = [`Job ${job.id}, task ${task.id}, component ${task.component}. REPO=${repo}. JOB=${jp.dir}.`,
       `Lead: ${job.lead}. Test terminal: ${testsTerminal}.`,

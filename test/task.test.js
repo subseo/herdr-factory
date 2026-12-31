@@ -265,3 +265,14 @@ test("no task starts while a spec, design or findings check waits for the human;
   patchJob(s, (j) => { j.waitingFor = "escalate"; });
   assert.equal(await main(["task", "start", "001-export", "t1-contract"], s.ctx()), 0);
 });
+
+test("a task worktree gets the job's build folder, but none when the checks run in VMs", async () => {
+  for (const vm of [undefined, { image: "debian:trixie" }]) {
+    const { ctx, wt } = await setup();
+    const job = join(wt, "factory-001-export");
+    writeFiles(job, { "factory/project.json": JSON.stringify({ ...CONFIG, seed: [{ dir: "target" }], ...(vm ? { vm } : {}) }), "target/app": "built\n" });
+    const c = ctx();
+    assert.equal(await main(["task", "start", "001-export", "t1-contract"], c), 0, c.errors.join("\n"));
+    assert.equal(c.calls.some((x) => x.cmd === "flock" && x.args.includes("cp")), !vm);
+  }
+});

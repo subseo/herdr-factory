@@ -110,11 +110,14 @@ With several jobs the machine runs out before the models do. What helped:
 - **Repeat only what failed** (by itself for Playwright, elsewhere with a command you name), but never before the merge: there the whole step runs.
 - **A time limit on every check step**, and a watch that says when a job stands still.
 - **Order by importance.** The job that merges goes first.
-- **Temp files of tests in RAM**, only while a test step runs. Tests that make many small files wait for a busy disk, not for the
+- **A microVM per test step**, if you want it. A test then finds a clean machine with fixed cores, a warm build and nothing of the test before it, and leaves nothing. It is made from a copy-on-write disk
+  in about a second. Times become comparable, because each step always has the same cores.
+- **Expensive tests in the background.** A program, not an agent, runs what the tasks' checks left out, on cores nobody needs, and speaks up only when something is red.
+- **Temp files of tests in RAM** (without VMs), only while a test step runs. Tests that make many small files wait for a busy disk, not for the
   processor. RAM is scarcer than disk, so there are limits: a step gets it only when enough is free, a step that takes too much is ended
   and runs again on disk, and the CLI remembers which step that was. When in doubt it is the disk, never a failed check.
 
-*Code: `src/task-budget.js`, `src/queues.js`, `src/slots.js`, `src/check-reuse.js`, `src/rerun.js`, `src/pick-tests.js`, `src/ram-temp.js`. All kinds of tests in one table:
+*Code: `src/task-budget.js`, `src/queues.js`, `src/slots.js`, `src/check-reuse.js`, `src/rerun.js`, `src/pick-tests.js`, `src/ram-temp.js`, `src/vm-check.js`, `src/vm-pool.js`, `src/runner.js`. All kinds of tests in one table:
 [manual](manual.md#checks).*
 
 ## Follow-ups wait

@@ -277,6 +277,8 @@ it, read that file and handle its `text` like the message (once per `since`).
    `factory report <job-id> "<job-id> ready to merge – details in JOB/integration.md"` and end your
    turn. `factory merge` ends you and cleans up the job: nothing more to do.
 
+`Runner: red on the job branch …`: a test that task checks had left out. Read the log, send it to the owning developer (its task is merged: a fix task), go on with the rest. `factory gate` needs it green.
+
 `<check> is slow: …` from the manager: read the end of `JOB/<check>.log` and when it was last written (`ls -l`).
 Only when it has been silent far longer than this step normally is, `hc kill` its test terminal and have the owning
 developer find out what hangs; the next check reuses the finished steps. Else leave it: its time limit ends it.

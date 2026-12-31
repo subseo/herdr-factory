@@ -93,7 +93,7 @@ Rules:
   `git checkout`, never from a copy.
 - A test in a loop, or a whole suite outside `factory check`: run
   `factory test <job> --task <task> [--repeat <n>] -- <command>` in your test terminal, like the check. A single
-  run of a few tests needs nothing.
+  run of a few tests needs nothing, unless `factory/project.json` has `vm` (not `"on": false`): then run every test this way, and `--bring <path>` for files it must write.
 - Set `state`, `done`, `doing`, `next` with `factory status set <job> developer-<task> <key>=<value>…`
   at the start and after every step (never sed, echo or a heredoc). No herdr task notes: the status file is your notes.
 - Start no agents and no subagents. Never answer a permission dialog for a person.

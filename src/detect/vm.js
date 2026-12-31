@@ -11,8 +11,11 @@ import { git } from "../repo.js";
 const IMAGE = "debian:trixie";
 /** What a build and its tests nearly always need; a small image has none of it. */
 const BASE = ["git", "curl", "ca-certificates", "xz-utils", "unzip", "procps", "build-essential", "pkg-config"];
-/** Programs the commands name, and their packages. @type {Record<string, string>} */
-const TOOLS = { jq: "jq", shellcheck: "shellcheck", sqlite3: "sqlite3", cmake: "cmake", protoc: "protobuf-compiler", rsync: "rsync", zip: "zip", python3: "python3", ffmpeg: "ffmpeg", psql: "postgresql-client" };
+/** Programs that the commands, a script or a string in the code name, and their packages. @type {Record<string, string>} */
+const TOOLS = { dash: "dash", busybox: "busybox", gawk: "gawk", bc: "bc", jq: "jq", shellcheck: "shellcheck", sqlite3: "sqlite3", cmake: "cmake", protoc: "protobuf-compiler", rsync: "rsync", zip: "zip", python3: "python3", ffmpeg: "ffmpeg", psql: "postgresql-client" };
+/** Crates that link a library of the system, and the package that has it. */
+const CRATES = [["openssl-sys", "libssl-dev"], ["libsqlite3-sys", "libsqlite3-dev"], ["glib-sys", "libglib2.0-dev"], ["gtk-sys", "libgtk-3-dev"], ["webkit2gtk-sys", "libwebkit2gtk-4.1-dev"],
+  ["soup3-sys", "libsoup-3.0-dev"], ["libdbus-sys", "libdbus-1-dev"], ["alsa-sys", "libasound2-dev"], ["libudev-sys", "libudev-dev"], ["libappindicator-sys", "libayatana-appindicator3-dev"]];
 const SOCKET = "/run/podman.sock";
 /** A version or a channel that may stand in a command. */
 const PLAIN = /^[\w.+-]+$/;
@@ -35,16 +38,19 @@ export async function vmFor(ctx, repo, config) {
   const named = (/** @type {string} */ name) => files.filter((f) => posix.basename(f) === name && !/(^|\/)(node_modules|vendor|fixtures?|testdata)\//.test(f)).sort((a, b) => a.length - b.length);
   const read = (/** @type {string} */ file) => readMaybe(join(repo, file));
   const first = async (/** @type {string[]} */ names) => { for (const n of names) for (const f of named(n)) { const text = (await read(f)).trim(); if (text) return text; } return ""; };
+  // What a test starts stands only in its code: Command::new("shellcheck"). One package too many does no harm.
+  const words = Object.keys(TOOLS).join("|"), grep = async (/** @type {string[]} */ args) => (await ctx.run("git", ["grep", "-hoIE", ...args], { cwd: repo })).stdout;
+  const started = new Set([...(await grep([`["'](${words})["']`])).matchAll(/["'](\w+)["']/g), ...(await grep([`(^|[|;&(])\\s*(${words})\\s`, "--", "*.sh"])).matchAll(/(\w+)\s*$/gm)].map((m) => m[1]));
   const uses = (/** @type {string} */ word) => new RegExp(`(^|[\\s;&|(/])${word}\\b`, "m").test(commands);
   /** @type {string[]} */
-  const notes = [], tools = Object.entries(TOOLS).flatMap(([word, name]) => uses(word) ? [name] : []);
+  const notes = [], tools = Object.entries(TOOLS).flatMap(([word, name]) => started.has(word) || uses(word) ? [name] : []);
   /** @type {string[]} */
   const setup = [], start = [];
 
   if (named("Cargo.toml").length || uses("cargo")) {
     const [file, lock, cargo] = [await first(["rust-toolchain.toml", "rust-toolchain"]), await first(["Cargo.lock"]), `${await read(".cargo/config.toml")}\n${await read(".cargo/config")}`];
     const channel = /channel\s*=\s*"([^"]+)"/.exec(file)?.[1] ?? (/^\S+$/.test(file) ? file : "stable");
-    for (const [name, needs] of [["openssl-sys", "libssl-dev"], ["libsqlite3-sys", "libsqlite3-dev"]]) if (lock.includes(`name = "${name}"`)) tools.push(needs);
+    for (const [name, needs] of CRATES) if (lock.includes(`name = "${name}"`)) tools.push(needs);
     for (const linker of ["mold", "clang", "lld"]) if (new RegExp(`\\b${linker}\\b`).test(cargo)) tools.push(linker);
     setup.push(`curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain ${PLAIN.test(channel) ? channel : "stable"} -c rustfmt -c clippy && ln -sf "$HOME"/.cargo/bin/* /usr/local/bin/`);
   }

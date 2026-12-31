@@ -7,40 +7,36 @@ not written down (0.9.0 is everything up to 2026-12-15).
 After 0.44.0 every section has the same form, and the notes of the GitHub release are made from it: a
 summary, then what applies of Before you update, New, Changed, Fixed and Security.
 
-## 0.49.0 – 2026-12-31
+## 0.48.0 – 2026-12-31
 
-The check of a task has a budget of 5 minutes for tests. Longer test steps run once for the whole job instead of once per task, so a job waits much less for its checks.
+Checks and tests can run in microVMs: nothing of them stays on your machine, each step has fixed cores and memory, and long tests run in the background. The check of a task has a budget now, in every project, so a job waits much less for its checks.
 
 ### Before you update
 
-- Run `factory update` in each project, so the agents know what a check means by `left for the job's check`. The budget itself counts from the next check on, also for jobs that run already.
-- From now on a fault in a long test shows in the check of the job, after its tasks are merged, and no longer in the check of the task. `"taskBudget": 0` in the `factory/project.json` of your main checkout keeps the old way.
+- Run `factory update` in each project, so the agents know the new rules. The budget counts from the next check on, also for jobs that run already.
+- From now on a fault in a long test shows after the tasks are merged, and no longer in the check of the task. `"taskBudget": 0` in the `factory/project.json` of your main checkout keeps the old way.
 - UI tests over 5 minutes are left out of task checks as a whole when nobody knows what each of them uses. With the recorder in your Playwright tests ("Which UI tests a task check runs" in the manual) the tests a task changed still run there.
+- MicroVMs are off until you switch them on, project by project: install [microsandbox](https://docs.microsandbox.dev) 0.8, then `factory vm init`, `factory vm try` and, when every step is green, `factory vm on`. They are tested on Linux only.
+- In a project that uses them, `queues.*.slots`, `maxChecks`, `minFreeGb` and `tempInRam` have no effect, and open jobs use VMs only after `factory job rebase`.
 
 ### New
 
-- `taskBudget` in `factory/project.json`: the minutes of `test` and `e2e` steps in a task's check, 5 when it is not set. The quick steps run first; the others are named as `left for the job's check`. Nothing is left out in a small job (size S), in a job with one task, or for a step that was red in the newest check of the job or the task.
+- **Checks in microVMs.** With `vm` in `factory/project.json` every step of `factory check`, `factory test` and `factory design render` runs in a small virtual machine of its own, which is there in about a second with a warm build and gone afterwards.
+  Before, tests left files and processes behind and slowed each other down. `factory vm` shows and cleans up what they keep on the disk.
+- All VMs together use at most two thirds of the cores and half of the memory. `"vm": {"cores": n, "memoryGb": n}` in `~/.config/factory/settings.json` sets another share.
+- Each `test` and `e2e` step has a VM of 2, 4 or 8 cores. The factory measures which one fits; `factory config --size` sets it by hand.
+- In VMs a time limit counts what a step used, not how long it took: a busy machine no longer ends a test that would have been green.
+- `factory runner` runs in the background what task checks left out, in VMs nobody else needs, and tells the lead when something is red. It starts and ends by itself.
+- `factory checks --same [days]` shows how much the times of a step differ on the same files, in the same size, on the same machine.
+- `taskBudget` in `factory/project.json`: the minutes of `test` and `e2e` steps in a task's check, 5 when it is not set. The quick steps run first; the others are named as `left for the job's check`. Nothing is left out in a small job (size S), in a job with one task, or for a step that was red in the newest check of the job or the task. In VMs it counts cores too.
 - `"inTask": { "test": "always" }` or `"never"` in a component, also for `e2e`: the step runs in every task check, or in none.
 - `factory check <job> --task <task> --all` runs all steps, whatever they take.
 - When the check of a job is red, it names the tasks that changed the files of the red step.
-- `factory checks --spent` shows how often task checks left a step out, and how often the job's check then found it red.
+- `factory checks --spent [days]` lists the check steps of the project by minutes, over all its jobs and for the last 7 days unless you give a number: runs, red, reused, picked and left out, the median, and the minutes that ran again on files that were green before.
 
 ### Changed
 
-- `factory doctor` says when a long UI step is left out of the task checks because of the budget.
-
-## 0.48.0 – 2026-12-31
-
-One command shows where the check time of a project went, and how much of it ran again on files that were green before.
-
-### New
-
-- `factory checks --spent [days]` lists the check steps of the project by minutes, over all its jobs and for the last 7 days unless you give a number: runs, red, reused and picked ones, and the median.
-  Below it stand the minutes that ran again on files that were green before.
-- `factory doctor` shows those minutes as a hint, from 30 on and without what `--full` checks repeat.
-
-### Changed
-
+- `factory doctor` checks microsandbox, KVM and the free space of a project with `vm`. It also says when a long UI step is left out of the task checks because of the budget, and names the minutes that ran again unchanged, from 30 on and without what `--full` checks repeat.
 - `factory checks` with a word behind it that it does not know, like `factory checks shop`, now says how it is used; before, it ignored the word.
 
 ## 0.47.0 – 2026-12-31

@@ -1217,7 +1217,7 @@ test("queue AC5 the manager fills missing queues by itself; the project setup le
   const flat = (/** @type {string} */ dest) => all[dest].replace(/\s+/g, " ");
   // After the claim: before it, a new terminal is not the manager yet and factory config refuses.
   const step2 = /^2\. \*\*One manager[\s\S]*?(?=\n3\. )/m.exec(all[".claude/skills/factory/SKILL.md"])?.[0].replace(/\s+/g, " ") ?? "";
-  assert.match(step2, /`factory manager claim` .* Then, if doctor named `factory config --queue auto`: run it \(exit 3: go on\)\.$/);
+  assert.match(step2, /`factory manager claim` .* Then run each `factory config … auto` that doctor named \(exit 3: go on\)\.$/);
   // factory doctor calls a file git does not ignore uncommitted: a lock left by a stopped command must not stop the manager there.
   assert.match(all["factory/.gitignore"], /^\*\.lock$/m);
   const manual = readFileSync(new URL("../docs/manual.md", import.meta.url), "utf8").replace(/\s+/g, " ");
@@ -1350,4 +1350,13 @@ test("bug-jobs AC9 the prompts agree: who starts a bug job, what the lead report
   has("night", flat(".claude/skills/factory/night.md"), ["| diagnosis check | `PROVEN`", '--fix <n> --night "<why>"', "`NOT PROVEN`, `NO BUG` and an only-analyse job always"]);
   has("setup", flat(".claude/skills/factory/setup.md"), ["## What the debugger needs", "`factory/local/factory-debugger.md`", "which real accounts and keys the debugger may use", "never the values"]);
   has("README", flat("factory/README.md"), ["## Bug jobs", "diagnosis.md", "factory approve <job> --fix <n|none>", "(diagnose…)"]);
+});
+
+test("checks in VMs: every agent knows how to run a test there, and the lead knows the runner's message", () => {
+  const flat = (/** @type {string} */ dest) => all[dest].replace(/\s+/g, " ");
+  assert.match(flat("factory/README.md"), /With `vm` in `project\.json`\*\* .*run every test with `factory test`/);
+  assert.match(flat(".claude/agents/factory-developer.md"), /unless `factory\/project\.json` has `vm` .*run every test this way, and `--bring <path>`/);
+  const said = "Runner: red on the job branch";
+  assert.ok(all[".claude/agents/factory-lead.md"].includes(said));
+  assert.ok(readFileSync(new URL("../src/runner.js", import.meta.url), "utf8").includes(said));
 });

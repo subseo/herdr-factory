@@ -2265,7 +2265,7 @@ Anlass: Die Analysen Ende Dezember brauchten eigene Skripte.
 - **Die Zeit eines Laufs ist die seiner Datei.** Eine Startzeit steht nicht im Ergebnis. Zwei Checks, die sich überschneiden, können darum als Wiederholung zählen, obwohl der zweite nichts wiederverwenden konnte.
 - **Der Hinweis in `factory doctor` enthält nur eine Zahl.** Ergebnisdateien kann jeder Agent schreiben, und den Hinweis liest der Manager.
 
-## Ein Budget für den Check eines Tasks (0.49.0, 2026-12-31)
+## Ein Budget für den Check eines Tasks (0.48.0, 2026-12-31)
 
 Anlass: In einem Projekt lief in 41 % der aktiven Zeit nur ein Task-Check, und sonst passierte im Job nichts. Zwei lange Testschritte machten 74 % der Check-Zeit aus, und jeder Task ließ sie neu laufen.
 
@@ -2279,3 +2279,24 @@ Anlass: In einem Projekt lief in 41 % der aktiven Zeit nur ein Task-Check, und s
 - **Läufe über dem Zeitlimit zählen nicht für die übliche Zeit.** Ein überlasteter Rechner würde sonst einen kurzen Schritt aus jedem Task-Check werfen. Für die Queues zählen sie weiter.
 - **Die Einstellung kommt aus dem Haupt-Checkout,** wie die der Queues. Sie gilt damit sofort für laufende Jobs, und kein Branch kann sein eigenes Budget ändern.
 - **Die Tasks kommen aus den Merge-Commits, nicht aus dem Plan.** Der Plan sagt, was ein Task ändern sollte. Der Merge sagt, was er geändert hat.
+
+## Checks und Tests in microVMs (0.48.0, 2026-12-31)
+
+Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Vergleich war nicht möglich. Tests hinterließen Dateien und Prozesse auf dem Rechner. Und das Zeitlimit traf Tests, die nur auf einen Kern warteten.
+
+- **Eine neue VM pro Test-Schritt, aus einem Snapshot.** Verworfen: das Worktree in eine VM einhängen (gemessen 1,5- bis 3-mal langsamer, und die Build-Ordner blieben auf dem Rechner) und eine VM, die für alle Checks
+  weiterläuft (Tests stören sich dort wie vorher auf dem Rechner).
+- **Nur `src/vm.js` kennt `msb`.** microsandbox ist jung. Ein anderes Werkzeug ersetzt nur dieses Modul.
+- **Kein stiller Rückfall auf den Rechner.** Fehlt `msb` oder KVM, endet der Check mit Exit 3. Grün hieße sonst einmal „in der sauberen VM“ und einmal „auf diesem Rechner“.
+- **`vm init` schreibt die Einstellung ausgeschaltet.** Sonst stünde ein laufendes Projekt still, solange in der VM ein Werkzeug fehlt. `vm try` zeigt das vorher.
+- **`network`, `user` und `env` zählen nur aus main.** Kein Branch öffnet das Netz oder holt eine Variable des Rechners in eine VM. Image, Setup und Start kommen mit dem Code des Jobs und brauchen wie andere geänderte Checks die Freigabe des Menschen.
+- **`--full` beginnt immer bei der Basis,** nie beim Stand eines Tasks. Vor dem Merge steckt so nichts aus einem früheren Lauf in der VM.
+- **Tests laufen nie in der VM, aus der ein Stand gespeichert wird.** Sonst sähe ein Test, was ein anderer hinterlassen hat.
+- **Ein Schritt, der versionierte Dateien schreibt, ist rot.** Spätere Schritte wären sonst grün für Code, den das Worktree nicht hat.
+- **Drei feste Größen statt freier Zahlen.** Gleiche Größe heißt vergleichbare Zeit. Eine Größe steigt von selbst nur wegen Speicher, nie wegen Tempo.
+- **Kein VM-Manager als Dienst.** Der Pool sind Dateien mit einem Lock, wie vorher die Slots. Stirbt ein Prozess, ist sein Platz frei.
+- **Niemand hält eine VM, während er auf eine andere wartet.** Sonst könnten zwei Checks einander für immer blockieren.
+- **Limit und Budget rechnen in CPU-Zeit und Kernen.** Beides bedeutet damit auf einem schnellen und einem langsamen Rechner dasselbe. Wie viel ein Lauf brauchte, liest die CLI in der VM: Nur dort steht, wie lange er auf einen Kern gewartet hat.
+- **Der Runner ist ein Programm, kein Agent.** Teure Tests zu starten braucht kein Urteil. Er läuft zuletzt und macht jedem Check Platz. Das Gate zählt ihn nicht: Es liest nur den Check des Jobs, der seine grünen Ergebnisse übernimmt.
+- **Das Archiv aus der VM liest die CLI selbst.** Projektcode hat es geschrieben, und `tar` folgt Links je nach Version anders.
+- **Der alte Weg bleibt für Projekte ohne `vm`,** bekommt aber nichts Neues.
