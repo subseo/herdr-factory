@@ -51,7 +51,7 @@ src/*.js             config (project.json schema), board (with its lock), backlo
                      (running-checks.js), what ended runs left running (leftovers.js), the watch's lines about both
                      (check-watch.js), the results and
                      the finished steps a check keeps (check-partial.js), the code a check saw (code-state.js), which
-                     finished steps count for it (check-reuse.js), the rerun of only what failed (rerun.js), the UI tests of a task's check (ui-run.js; its rules in
+                     finished steps count for it (check-reuse.js), the rerun of only what failed (rerun.js), what a task's check leaves for the job's (task-budget.js), which tasks changed a component (task-changes.js), the UI tests of a task's check (ui-run.js; its rules in
                      pick-tests.js, what each test used in test-map.js, who imports a file in spec-imports.js, the red ones in red-tests.js),
                      measured step times and temp sizes (step-times.js), where the check time went (time-spent.js), the queue that fits them (step-queue.js), a test step's temp folder in RAM (ram-temp.js), changing project.json with one
                      commit (project-file.js), what repeats a red step in a check (last-failed.js),
@@ -119,6 +119,8 @@ CHANGELOG.md         one section per version (see Conventions: Versions)
   `removeAtExit` in `src/ctx.js`): only what the board says is done, never below a link, never what is in use or has another owner, and it never fails its command (`kept` or a warning).
 - **A step that ran only some tests** has `picked`, `leftOut` or `cut` (`isCut` in `src/affected.js`): it counts only for the same choice of the same task, and for no
   measured time. A job's own check and `--full` never choose. What decides a choice lies in JOB, where any agent can write: it may shorten a task's check, never one the gate or the merge reads.
+- **A step a task's check left out** (`later`, `src/task-budget.js`) is no green step: it stands in no `steps`, and only the job's own check, which leaves nothing out, counts for the gate.
+  `taskBudget` and `inTask` come from REPO's `project.json`, never from a branch.
 - **Ending project commands**: a command that may leave processes behind runs with `ctx.sh`'s `group`, one
   with a time limit with `timeoutMs` (it includes `group`; `code` 124 and `timedOut`). After a signal `sh`
   never resolves: write what must survive before you call it. `maxBytes` ends one that prints too much (`code` 125, `tooMuch`), `endWhen` one when a promise resolves (125, `ended`). Signal handlers live only in `src/ctx.js`.

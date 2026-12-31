@@ -2264,3 +2264,17 @@ Anlass: Die Analysen Ende Dezember brauchten eigene Skripte.
   nichts über den Grund, auch nicht pro Test gerechnet. „Ran again unchanged“ hat das Problem nicht, denn es zählt nur Läufe auf denselben Dateien.
 - **Die Zeit eines Laufs ist die seiner Datei.** Eine Startzeit steht nicht im Ergebnis. Zwei Checks, die sich überschneiden, können darum als Wiederholung zählen, obwohl der zweite nichts wiederverwenden konnte.
 - **Der Hinweis in `factory doctor` enthält nur eine Zahl.** Ergebnisdateien kann jeder Agent schreiben, und den Hinweis liest der Manager.
+
+## Ein Budget für den Check eines Tasks (0.49.0, 2026-12-31)
+
+Anlass: In einem Projekt lief in 41 % der aktiven Zeit nur ein Task-Check, und sonst passierte im Job nichts. Zwei lange Testschritte machten 74 % der Check-Zeit aus, und jeder Task ließ sie neu laufen.
+
+- **Nach gemessener Zeit, nicht nach einer Liste.** Eine Liste teurer Tests müsste jemand pflegen. Die Zeiten stehen schon in den Ergebnisdateien, und wächst ein Test, fällt er von selbst aus dem Budget.
+- **Das Budget kürzt nur Task-Checks.** Der Check des Jobs und `--full` lassen alles laufen. Ein Fehler fällt also später auf, kommt aber nicht durch Gate oder Merge.
+- **Der Preis ist die spätere Meldung.** In der Nachrechnung an echten Checks fielen 229 Läufe weg, und 82 davon waren rot. Darum nennt der Check des Jobs die Tasks, die die roten Dateien geändert haben, und
+  `--spent` zählt, wie oft ein weggelassener Schritt danach rot war.
+- **Was im Check des Jobs rot war, wird nicht weggelassen.** Sonst bekäme der Developer nach der Reparatur Grün, ohne dass der Test lief, und der Job stünde wieder vor demselben roten Check. Doppelte Zeit
+  kostet das selten: Der Check des Jobs übernimmt das grüne Ergebnis, solange sich die Dateien nicht ändern.
+- **Läufe über dem Zeitlimit zählen nicht für die übliche Zeit.** Ein überlasteter Rechner würde sonst einen kurzen Schritt aus jedem Task-Check werfen. Für die Queues zählen sie weiter.
+- **Die Einstellung kommt aus dem Haupt-Checkout,** wie die der Queues. Sie gilt damit sofort für laufende Jobs, und kein Branch kann sein eigenes Budget ändern.
+- **Die Tasks kommen aus den Merge-Commits, nicht aus dem Plan.** Der Plan sagt, was ein Task ändern sollte. Der Merge sagt, was er geändert hat.

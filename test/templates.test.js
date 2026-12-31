@@ -357,6 +357,10 @@ test("the manager uses factory go, the spec check and the walking skeleton", () 
 test("the developer knows S jobs, bugfixes and the skeleton", () => {
   const d = all[".claude/agents/factory-developer.md"];
   assert.ok(d.includes("`left out` were red before your task"));
+  // The words factory check prints (src/task-budget.js, src/commands/check.js).
+  assert.ok(d.replace(/\s+/g, " ").includes("Steps it names as `left for the job's check` run after the merge: run the tests of the files you changed with `factory test`, never such a step as a whole."));
+  assert.ok(all[".claude/agents/factory-lead.md"].replace(/\s+/g, " ").includes("A red step names the tasks that changed its files: send it to the one whose change the log points to."));
+  for (const s of ["`taskBudget`", "`inTask`", "`--all`"]) assert.ok(all["factory/README.md"].includes(s), s);
   assert.ok(all[".claude/agents/factory-lead.md"].replace(/\s+/g, " ").includes("never write such a list yourself. The job's own check runs every one. A task that repairs them has their test files in its line."));
   for (const s of ["job worktree", "bugfix", "skeleton", "factory/project.json"]) assert.ok(d.includes(s), s);
 });

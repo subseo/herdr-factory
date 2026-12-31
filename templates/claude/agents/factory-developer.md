@@ -87,6 +87,8 @@ Rules:
   wait again), read the `check-<task>-<n>.json`, then `hc rm <test terminal>`; fix until it
   is green (`verification-before-completion`). On a red test find the cause first
   (`systematic-debugging`). UI tests it names as `left out` were red before your task: they are not yours.
+  Steps it names as `left for the job's check` run after the merge: run the tests of the files you changed
+  with `factory test`, never such a step as a whole.
 - Break code on purpose, to see a test fail, only when your work is committed; undo it with
   `git checkout`, never from a copy.
 - A test in a loop, or a whole suite outside `factory check`: run

@@ -7,6 +7,27 @@ not written down (0.9.0 is everything up to 2026-12-15).
 After 0.44.0 every section has the same form, and the notes of the GitHub release are made from it: a
 summary, then what applies of Before you update, New, Changed, Fixed and Security.
 
+## 0.49.0 – 2026-12-31
+
+The check of a task has a budget of 5 minutes for tests. Longer test steps run once for the whole job instead of once per task, so a job waits much less for its checks.
+
+### Before you update
+
+- From now on a fault in a long test shows in the check of the job, after its tasks are merged, and no longer in the check of the task. `"taskBudget": 0` in the `factory/project.json` of your main checkout keeps the old way.
+- UI tests over 5 minutes are left out of task checks as a whole in a project that does not use the recorder of 0.47.0. With it, the tests a task changed still run there.
+
+### New
+
+- `taskBudget` in `factory/project.json`: the minutes of `test` and `e2e` steps in a task's check, 5 when it is not set. The quick steps run first; the others are named as `left for the job's check`.
+- `"inTask": { "test": "always" }` or `"never"` in a component, also for `e2e`: the step runs in every task check, or in none.
+- `factory check <job> --task <task> --all` runs all steps, whatever they take.
+- When the check of a job is red, it names the tasks that changed the files of the red step.
+- `factory checks --spent` shows how often task checks left a step out, and how often the job's check then found it red.
+
+### Changed
+
+- `factory doctor` says when a long UI step is left out of the task checks because of the budget.
+
 ## 0.48.0 – 2026-12-31
 
 One command shows where the check time of a project went, and how much of it ran again on files that were green before.

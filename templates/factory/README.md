@@ -239,12 +239,14 @@ Each AC in `spec.md` names the test that proves it:
 - `[manual]`: only what needs a person's eyes or hands, never a check an agent can do.
 
 `factory check`:
-- **During the job** `factory check <job>` (`--task <task>`: one task's worktree) runs what
-  the diff touches: the components whose `paths` match. A file in no component counts for
+- **During the job** `factory check <job>` (`--task <task>`: one task's worktree) runs the
+  components whose `paths` match the diff. A file in no component counts for
   all of them, unless it matches `ignore` in `project.json` (default `**/*.md`, `**/*.mdx`):
   then for none. `factory gate` accepts a green check at HEAD that covers the diff.
-- **UI tests in a task's check**: only those its changes can concern, in doubt all; those red since
-  another task are `left out`. The job's own check runs all.
+- **UI tests in a task's check**: those its changes can concern, in doubt all; those red since another
+  task are `left out`.
+- **Its budget**: 5 minutes of `test` and `e2e` steps (`taskBudget`), quick ones first; the others are `left for
+  the job's check`, which runs them. A component's `inTask` (`always`, `never`) and `--all` override it.
 - **After the rebase** in the merge queue `factory check <job> --full` runs every component;
   `factory merge` needs it green at the branch tip.
 - Steps that were green on the same code in any worktree of the job are **reused** (a task check counts for the job check after `factory task merge`, but no UI step that ran a part).
@@ -252,24 +254,22 @@ Each AC in `spec.md` names the test that proves it:
   `paths` plus files in no component that are not ignored), even if other components
   changed, also while the step ran. The repo `gate` steps and `--full` checks still need a step that ran on the same
   code (never one reused this way, marked `byKey`). `setup` is reused only from a check in
-  the same worktree: after `factory task merge` the job check runs setup in the job worktree.
+  the same worktree.
 - A failed `test` or `e2e` step runs once more: in a `--full` check the whole step, else only what
   failed when that is known (Playwright, or `rerun`). A step that got green by repeating only what
   failed (`whole: false`) counts for no `--full` check. One that is `flaky` during the job and then
   red there most likely has a test that fails only after another one: look for the cause with the
-  whole step, alone it is green. Green in the second run means **flaky** (not after too much RAM): the check is green, and `factory followups` turns it into a follow-up by itself
-  (it goes to the triage once 3 jobs had it).
+  whole step, alone it is green. Green in the second run means **flaky** (not after too much RAM): the check is green, and `factory followups` makes it a follow-up.
 - **Queues**: each step waits for a slot in its queue, `short`, `mid` or `long` (`queue` of its
   component; slots and minutes in `queues`), as REPO's `project.json` says, not your
   worktree's. stderr says what it waits for; a merging job's step goes first, a fill job's
   last. `factory live` runs one app at a time (`maxLive`, default 1).
-- `time limit: …`: the step ran too long for its queue and was ended. Find out what hangs.
+- `time limit: …`: the step ran too long for its queue and was ended. Find what hangs.
 - Commit before a check: the gate only counts committed work. Never commit, merge or edit
   tracked files in its worktree while it runs or waits: that stops it, or it does not count.
 - Exit 3 without a `check-<n>.json`: the terminal says why and what to do. The next check reuses
   finished steps while their code is the same.
-- Every step runs with `CI=true` (no TTY in a background terminal; a command that must not
-  see it starts with `env -u CI`).
+- Every step runs with `CI=true` (a command that must not see it starts with `env -u CI`).
 
 ## Fast checks
 
