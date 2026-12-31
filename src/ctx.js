@@ -1,6 +1,6 @@
 // Everything a command touches outside its own arguments, so tests can replace it.
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { accessSync, constants, readdirSync, readFileSync, statSync } from "node:fs";
 import { appendFile, readFile, statfs } from "node:fs/promises";
 import { constants as osConstants, cpus, homedir, totalmem } from "node:os";
 import { createInterface } from "node:readline/promises";
@@ -39,7 +39,8 @@ import { findHerdrRun } from "./herdr-run.js";
  *   end of input (Ctrl-D) or Ctrl-C, without writing anything.
  * @property {(ms: number) => Promise<void>} sleep  waits; tests replace it so they never wait
  * @property {() => Promise<number|null>} freeGb  the memory programs can still take on this machine, in GB; null when it is not known
- * @property {() => {cores: number, memoryGb: number, cpu: string}} machine  what this machine has; `cpu`: the name of its processor
+ * @property {() => {cores: number, memoryGb: number, cpu: string, kvm: boolean}} machine  what this machine has; `cpu`: the name of
+ *   its processor; `kvm`: can this user start VMs (only Linux can say no)
  * @property {(path: string) => Promise<number|null>} freeDiskGb  what is free on the disk that holds the path; null: not known
  * @property {() => Promise<{path: string, type: string, options: string[], sizeGb: number, freeGb: number}|null>} ramDir  /dev/shm: the file system
  *   there, how it is mounted, how big it is and what is free; null: this machine has none (src/ram-temp.js decides whether it can be used)
@@ -326,8 +327,12 @@ async function freeGb() {
   return kb && Number(kb[1]) / 1024 / 1024;
 }
 
+function hasKvm() {
+  if (process.platform !== "linux") return true;
+  try { accessSync("/dev/kvm", constants.R_OK | constants.W_OK); return true; } catch { return false; }
+}
 /** @type {Ctx["machine"]} */
-const machine = () => ({ cores: cpus().length, memoryGb: totalmem() / 1024 ** 3, cpu: cpus()[0]?.model.trim() ?? "unknown" });
+const machine = () => ({ cores: cpus().length, memoryGb: totalmem() / 1024 ** 3, cpu: cpus()[0]?.model.trim() ?? "unknown", kvm: hasKvm() });
 
 /** @type {Ctx["freeDiskGb"]} */
 const freeDiskGb = (path) => statfs(path).then(({ bavail, bsize }) => bavail * bsize / 1024 ** 3, () => null);

@@ -19,16 +19,16 @@ const image = { image: "debian:trixie", diskGb: 20 };
 
 test("vm: the tool is ready with a version that was tried, else exit 3 and what to do", async () => {
   const { ctx } = setup();
-  await vmReady(ctx, { kvm: async () => true });
+  await vmReady(ctx);
   for (const version of ["0.7.9", "0.9.0", "1.0.0", "x"]) {
     process.env.FAKE_MSB_VERSION = version;
-    await assert.rejects(vmReady(ctx, { kvm: async () => true }), (/** @type {any} */ e) => e.code === 3 && /microsandbox 0\.8/.test(e.message));
+    await assert.rejects(vmReady(ctx), (/** @type {any} */ e) => e.code === 3 && /microsandbox 0\.8/.test(e.message));
   }
   delete process.env.FAKE_MSB_VERSION;
-  await assert.rejects(vmReady(ctx, { kvm: async () => false }), (/** @type {any} */ e) => e.code === 3 && /\/dev\/kvm/.test(e.message));
+  await assert.rejects(vmReady(fakeCtx({ cwd: ctx.cwd, machine: { kvm: false } })), (/** @type {any} */ e) => e.code === 3 && /\/dev\/kvm/.test(e.message));
   const none = fakeCtx({ cwd: ctx.cwd });
   none.run = async () => ({ code: 127, stdout: "", stderr: "ENOENT" });
-  await assert.rejects(vmReady(none, { kvm: async () => true }), (/** @type {any} */ e) => e.code === 3 && /is not installed/.test(e.message));
+  await assert.rejects(vmReady(none), (/** @type {any} */ e) => e.code === 3 && /is not installed/.test(e.message));
 });
 
 test("vm: a command arrives as it is, with only the environment it is given, its exit code and its output in the log", async () => {

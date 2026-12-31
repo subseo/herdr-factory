@@ -1,7 +1,7 @@
 // The microVMs of the factory: the only module that calls `msb` (microsandbox). A VM starts from an image or from a layer (a snapshot of a
 // VM's disk), runs commands and is removed; each has an owner file, so the VMs of a factory command that was killed can be found.
 import { randomBytes } from "node:crypto";
-import { access, constants, mkdir, readdir, rm } from "node:fs/promises";
+import { mkdir, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { FactoryError } from "./errors.js";
 import { oneLine, readJson, writeJsonAtomic } from "./files.js";
@@ -41,17 +41,15 @@ const ownerFile = (ctx, name) => join(vmHome(ctx), "vms", `${name}.json`);
 /** @param {string} repoId the repo's (src/vm-layers.js) */
 export const newVmName = (repoId) => `${VM_PREFIX}${repoId}-${randomBytes(5).toString("hex")}`;
 
-const hasKvm = async () => process.platform !== "linux" || access("/dev/kvm", constants.R_OK | constants.W_OK).then(() => true, () => false);
-
 /**
  * Throws (exit 3) unless VMs can run here. A check never goes to the host instead: green would mean something else there.
- * @param {Ctx} ctx @param {{kvm?: () => Promise<boolean>}} [opts]
+ * @param {Ctx} ctx
  */
-export async function vmReady(ctx, { kvm = hasKvm } = {}) {
+export async function vmReady(ctx) {
   const r = await ctx.run("msb", ["--version"]), version = r.stdout.trim();
   const why = r.code !== 0 ? `${TOOL} is not installed: install it (${INSTALL})`
     : !VERSION.test(version) ? `${oneLine(version) || "msb without a version"} is not ${TOOL}, the version the factory works with: install that (${INSTALL})`
-      : !await kvm() ? "/dev/kvm is missing or not yours: turn on virtualisation in the BIOS, and add your user to the group kvm (sudo usermod -aG kvm $USER, then log in again)" : null;
+      : !ctx.machine().kvm ? "/dev/kvm is missing or not yours: turn on virtualisation in the BIOS, and add your user to the group kvm (sudo usermod -aG kvm $USER, then log in again)" : null;
   if (why) throw new FactoryError(`the checks of this project run in microVMs, and ${why}`, 3);
 }
 
@@ -85,12 +83,16 @@ async function writeOwner(ctx, name) {
  * @param {Omit<Parameters<Ctx["sh"]>[1], "cwd"|"group"> & {cwd?: string, root?: boolean}} [opts] `cwd`: in the VM, the repo when left out; `env`: all it gets of
  *   the host's environment
  */
-export async function runInVm(ctx, name, command, { cwd = GUEST.work, root = false, env = {}, ...limits } = {}) {
-  const given = root ? env : { HOME: GUEST.home, ...env };
-  const argv = ["msb", "exec", "--stream", "-u", root ? "root" : String(VM_USER.uid), "-w", cwd,
-    ...Object.entries(given).flatMap(([key, value]) => ["-e", `${key}=${value}`]), name, "--", "sh", "-lc", command];
-  return ctx.sh(`exec ${argv.map(shWord).join(" ")}`, { cwd: ctx.home, group: true, ...limits });
-}
+export const runInVm = async (ctx, name, command, { cwd = GUEST.work, root = false, env = {}, ...limits } = {}) =>
+  ctx.sh(`exec ${execWords(name, command, { cwd, root, env })}`, { cwd: ctx.home, group: true, ...limits });
+
+/** @param {string} name @param {string} command @param {{cwd: string, root: boolean, env: Record<string, string>}} opts */
+const execWords = (name, command, { cwd, root, env }) => ["msb", "exec", "--stream", "-u", root ? "root" : String(VM_USER.uid), "-w", cwd,
+  ...Object.entries(root ? env : { HOME: GUEST.home, ...env }).flatMap(([key, value]) => ["-e", `${key}=${value}`]), name, "--", "sh", "-lc", command].map(shWord).join(" ");
+
+/** Writes what a command in a VM prints into a file here, byte for byte, up to `maxBytes`. @param {Ctx} ctx @param {string} name @param {string} command @param {string} file @param {number} maxBytes */
+export const fileFromVm = (ctx, name, command, file, maxBytes) =>
+  ctx.sh(`${execWords(name, command, { cwd: `${GUEST.root}/`, root: true, env: {} })} 2>/dev/null | head -c ${maxBytes} > ${shWord(file)}`, { cwd: ctx.home, timeoutMs: 10 * 60_000 });
 
 /** Keeps the disk of a VM as a layer; the VM goes on. @param {Ctx} ctx @param {string} name @param {string} layer a name no layer has */
 export async function saveLayer(ctx, name, layer) {
