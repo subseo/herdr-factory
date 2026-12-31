@@ -8,7 +8,7 @@ import { checksLine, machineChecks, stepText, timeText } from "../running-checks
 import { holderLabel } from "../slots.js";
 import { repoRoot } from "../repo.js";
 import { duration } from "../step-queue.js";
-import { slowerText, spentTime, stepName } from "../time-spent.js";
+import { spentTime, stepName } from "../time-spent.js";
 
 /** @typedef {import("../running-checks.js").Entry} Entry */
 
@@ -48,7 +48,7 @@ const withoutCommand = ({ work, ...entry }) =>
 /** The days --spent looks at without a number, and the most it takes. */
 const DAYS = 7, MAX_DAYS = 90;
 /** So many steps get a line of their own. */
-const MAX_STEPS = 15, MAX_SLOWER = 5;
+const MAX_STEPS = 15;
 
 /** Minutes for the eye. @param {number} n */
 const min = (n) => `${Math.round(n)} min`;
@@ -56,7 +56,7 @@ const min = (n) => `${Math.round(n)} min`;
 const some = (n, what) => n ? `${n} ${what}` : "";
 
 /** @param {import("../time-spent.js").Spent} spent @returns {string[]} */
-function spentLines({ days, checks, minutes, steps, again, slower }) {
+function spentLines({ days, checks, minutes, steps, again }) {
   const last = `the last ${days === 1 ? "day" : `${days} days`}`;
   if (!steps.length) return [`${last}: no check has a result`];
   const more = steps.slice(MAX_STEPS);
@@ -65,9 +65,7 @@ function spentLines({ days, checks, minutes, steps, again, slower }) {
       s.median === null ? "" : `median ${duration(s.median)}`, cut(oneLine(s.command), 2 * MAX_CELL)])),
     ...more.length ? [`and ${more.length} more step${more.length === 1 ? "" : "s"}: ${min(more.reduce((n, s) => n + s.minutes, 0))}`] : [],
     ...again.minutes >= 1 ? [`ran again unchanged: ${min(again.minutes)} on files that were green before${again.full >= 1 ? `, ${Math.round(again.full)} of them in --full checks, which repeat everything` : ""}`
-      + ` (most: ${stepName(again.steps[0])} ${min(again.steps[0].minutes)})`] : [],
-    ...slower.slice(0, MAX_SLOWER).map((s) => `slower than before: ${slowerText(s, days)} (${cut(oneLine(s.command), 2 * MAX_CELL)})`),
-    ...slower.length > MAX_SLOWER ? [`and ${slower.length - MAX_SLOWER} more step${slower.length - MAX_SLOWER === 1 ? " is" : "s are"} slower`] : []];
+      + ` (most: ${stepName(again.steps[0])} ${min(again.steps[0].minutes)})`] : []];
 }
 
 register("checks", {

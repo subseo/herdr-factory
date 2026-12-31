@@ -9,13 +9,13 @@ summary, then what applies of Before you update, New, Changed, Fixed and Securit
 
 ## 0.48.0 – 2026-12-31
 
-One command shows where the check time of a project went, and names a step that got much slower.
+One command shows where the check time of a project went, and how much of it ran again on files that were green before.
 
 ### New
 
 - `factory checks --spent [days]` lists the check steps of the project by minutes, over all its jobs and for the last 7 days unless you give a number: runs, red, reused and picked ones, and the median.
-  Below it stand two findings: the minutes that ran again on files that were green before, and each step that takes at least twice as long as in the days before.
-- `factory doctor` shows the largest of these findings as a hint, from 30 minutes on.
+  Below it stand the minutes that ran again on files that were green before.
+- `factory doctor` shows those minutes as a hint, from 30 on and without what `--full` checks repeat.
 
 ### Changed
 

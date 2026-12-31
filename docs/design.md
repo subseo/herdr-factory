@@ -2256,10 +2256,11 @@ Tests, die schon vor dem Task rot waren: Jeder Developer suchte die Ursache neu.
 
 ## Wofür die Check-Zeit draufgeht (0.48.0, 2026-12-31)
 
-Anlass: Die Analysen Ende Dezember brauchten eigene Skripte. Dass Tests seit 0.40.0 auf der Platte viel länger dauerten, fiel erst nach Tagen auf.
+Anlass: Die Analysen Ende Dezember brauchten eigene Skripte.
 
 - **`factory checks --spent` statt eines neuen Befehls.** Es ist dieselbe Frage, nur im Rückblick. Es liest die Ergebnisdateien, die es schon gibt, und schreibt keine neuen.
 - **`--full`-Checks stehen bei „ran again unchanged“ extra.** Sie wiederholen absichtlich alles: In einem echten Projekt waren das 401 von 440 Minuten. Für `factory doctor` zählen sie darum nicht.
-- **„Slower than before“ vergleicht gleich lange Zeiträume.** Erst ab 3 Läufen auf beiden Seiten, dem Doppelten und 10 verlorenen Minuten. Sonst wäre ein Formatter ein Finding, der statt 0,1 nun 0,2 s braucht.
+- **Kein Vergleich mit den Tagen davor.** „Slower than before“ war gebaut und kam vor dem Release wieder heraus: Zwischen zwei Wochen ändern sich Code, Tests, Factory und Last zugleich. Eine längere Zeit sagt darum
+  nichts über den Grund, auch nicht pro Test gerechnet. „Ran again unchanged“ hat das Problem nicht, denn es zählt nur Läufe auf denselben Dateien.
 - **Die Zeit eines Laufs ist die seiner Datei.** Eine Startzeit steht nicht im Ergebnis. Zwei Checks, die sich überschneiden, können darum als Wiederholung zählen, obwohl der zweite nichts wiederverwenden konnte.
-- **`factory doctor` nennt nur das größte Finding, und nur mit einem Schritt aus der Config.** Ergebnisdateien kann jeder Agent schreiben, und den Hinweis liest der Manager. Eine lange Liste liest niemand; alles andere zeigt der Befehl.
+- **Der Hinweis in `factory doctor` enthält nur eine Zahl.** Ergebnisdateien kann jeder Agent schreiben, und den Hinweis liest der Manager.
