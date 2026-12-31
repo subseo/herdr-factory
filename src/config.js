@@ -7,8 +7,9 @@ import { isObject, isStrings } from "./files.js";
 /** @typedef {"short"|"mid"|"long"} Queue */
 /** @typedef {{test?: string|null, e2e?: string|null}} Rerun per step the command that runs only what failed; null: off, the whole step runs again */
 /** @typedef {{paths: string[], setup: string|null, gate: string[], test: string|null, e2e: string|null,
- *   queue: {gate: Queue, test: Queue, e2e: Queue}, rerun: Rerun|null, pick: {e2e: boolean}}} Component `queue`: where each kind of step waits;
+ *   queue: {gate: Queue, test: Queue, e2e: Queue}, rerun: Rerun|null, pick: {e2e: boolean}, inTask: InTask}} Component `queue`: where each kind of step waits;
  *   `pick`: does the check of a task run only the tests its changes can concern (src/ui-run.js) */
+/** What the check of a task does with a step, whatever its budget says (src/task-budget.js). @typedef {{test?: "always"|"never", e2e?: "always"|"never"}} InTask */
 /** @typedef {{always?: boolean, paths?: string[]}} ReviewerRule */
 /** @typedef {{dir: string, lock: string|null}} SeedEntry */
 /**
@@ -20,6 +21,7 @@ import { isObject, isStrings } from "./files.js";
  * @property {Record<Queue, {slots: number, minutes: number}>} queues   steps that run at once on this machine, and the time limit of one run
  * @property {boolean} tempInRam test steps have their temp folder in RAM when the machine has room (src/ram-temp.js)
  * @property {number} minFreeGb a mid or long step waits for this much free memory while another one runs; 0: no such wait
+ * @property {number} taskBudget minutes of test steps in the check of a task, the others are left for the job's check; 0: no such budget
  * @property {number} maxLive app runs (live environments) at once on this machine
  * @property {Record<string, Component>} components
  * @property {string[]} gate
@@ -132,6 +134,8 @@ export function validateConfig(raw) {
   if (!Number.isFinite(minFreeGb) || minFreeGb < 0) bad("minFreeGb", "must be a number ≥ 0");
   const tempInRam = r.tempInRam ?? true;
   if (typeof tempInRam !== "boolean") bad("tempInRam", "must be true or false");
+  const taskBudget = r.taskBudget ?? 5;
+  if (!Number.isFinite(taskBudget) || taskBudget < 0) bad("taskBudget", "must be a number ≥ 0");
 
   /** @type {Record<string, Component>} */
   const components = {};
@@ -169,8 +173,16 @@ export function validateConfig(raw) {
       else if (typeof on !== "boolean") bad(`${at}.pick.e2e`, "must be true or false");
       else pick.e2e = on;
     }
+    /** @type {InTask} */
+    const inTask = {};
+    if (c.inTask != null && !isObject(c.inTask)) bad(`${at}.inTask`, "must be an object");
+    else for (const [step, value] of Object.entries(c.inTask ?? {})) {
+      if (step !== "test" && step !== "e2e") bad(`${at}.inTask.${step}`, "unknown step (use test, e2e)");
+      else if (value !== "always" && value !== "never") bad(`${at}.inTask.${step}`, "must be always or never");
+      else inTask[step] = value;
+    }
     components[name] = { paths: c.paths, setup: c.setup ?? null, gate: c.gate ?? [], test: c.test ?? null, e2e: c.e2e ?? null, queue,
-      rerun: Object.keys(rerun).length ? rerun : null, pick };
+      rerun: Object.keys(rerun).length ? rerun : null, pick, inTask };
   }
 
   const gate = r.gate ?? [];
@@ -232,7 +244,7 @@ export function validateConfig(raw) {
 
   if (problems.length) throw new FactoryError(`factory/project.json has problems:\n  ${problems.join("\n  ")}`);
   // any: seed entries were checked above (dir, lock).
-  return { version: 1, mainBranch, maxParallel, ...(maxChecks !== undefined ? { maxChecks } : {}), queues, minFreeGb, tempInRam, maxLive, components, gate, ignore, reviewers,
+  return { version: 1, mainBranch, maxParallel, ...(maxChecks !== undefined ? { maxChecks } : {}), queues, minFreeGb, tempInRam, taskBudget, maxLive, components, gate, ignore, reviewers,
     seed: seed.map((/** @type {any} */ s) => ({ dir: s.dir, lock: s.lock ?? null })), screenshots, models, effort, hotspots, lanes, design, ...(app ? { app } : {}) };
 }
 

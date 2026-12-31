@@ -69,6 +69,19 @@ test("queues, step queues and minFreeGb: a wrong value is named", () => {
   for (const [raw, message] of cases) assert.throws(() => validateConfig({ version: 1, ...raw }), message);
 });
 
+test("budget taskBudget and inTask: defaults, what the file sets, and a wrong value is named", () => {
+  const of = (/** @type {object} */ more, /** @type {object} */ component = {}) => validateConfig({ version: 1, components: { app: { paths: ["a/**"], ...component } }, ...more });
+  const c = of({});
+  assert.deepEqual([c.taskBudget, c.components.app.inTask], [5, {}]);
+  const set = of({ taskBudget: 0 }, { inTask: { test: "always", e2e: "never" } });
+  assert.deepEqual([set.taskBudget, set.components.app.inTask], [0, { test: "always", e2e: "never" }]);
+  assert.deepEqual(validateConfig(JSON.parse(JSON.stringify(set))), set);
+  for (const taskBudget of [-1, "5"]) assert.throws(() => of({ taskBudget }), /taskBudget: must be a number ≥ 0/);
+  assert.throws(() => of({}, { inTask: { gate: "never" } }), /components\.app\.inTask\.gate: unknown step \(use test, e2e\)/);
+  assert.throws(() => of({}, { inTask: { test: "no" } }), /components\.app\.inTask\.test: must be always or never/);
+  assert.throws(() => of({}, { inTask: [] }), /components\.app\.inTask: must be an object/);
+});
+
 /** A project whose component ui has this `rerun`. @param {unknown} rerun */
 const withRerun = (rerun) => validateConfig({ version: 1, components: { ui: { paths: ["ui/**"], e2e: "all", rerun } } });
 

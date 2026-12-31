@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, symlinkSync, utimesSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stepKey } from "../src/affected.js";
-import { muchTemp, stepTimes, testNeededMuch } from "../src/step-times.js";
+import { muchTemp, stepTimes, testNeededMuch, usualTimes } from "../src/step-times.js";
 
 const repoDir = () => mkdtempSync(join(tmpdir(), "fx-times-"));
 /** Writes factory/jobs/<job>/<name> with the file time `at` (seconds). */
@@ -133,4 +133,18 @@ test("pick a run of only some tests says nothing about the step's time, and none
   const other = repoDir();
   result(other, "check-t1-1.json", [step(5, { ...cuts[0], tempGb: 2 })]);
   assert.deepEqual([...await muchTemp(other)], [stepKey(step(1))], "one that needed much itself counts");
+});
+
+test("budget AC11 the usual time counts only whole green runs: one over its limit may only have met a busy machine", async () => {
+  const repo = repoDir(), key = stepKey(step(0));
+  result(repo, "check-1.json", [step(100)], 1);
+  result(repo, "check-2.json", [step(300)], 2);
+  result(repo, "check-3.json", [step(1800, { code: 124, timedOut: true })], 3);
+  result(repo, "check-4.json", [step(5, { code: 1 })], 4);
+  result(repo, "check-t1-a-1.json", [step(7, { picked: { specs: 1, of: 9 } })], 5);
+  result(repo, "check-5.json", "no json", 6);
+  assert.deepEqual([...await usualTimes(repo)], [[key, 200]]);
+  const slow = repoDir();
+  result(slow, "check-1.json", [step(1800, { code: 124, timedOut: true })]);
+  assert.equal((await usualTimes(slow)).size, 0);
 });

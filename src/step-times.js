@@ -77,20 +77,27 @@ export function wholeRun(step) {
 
 /**
  * The median seconds of the newest 20 whole runs of each step.
- * @param {string} repo @returns {Promise<StepTime[]>}
+ * @param {string} repo @param {{green?: boolean}} [opts] `green`: without the runs over the time limit @returns {Promise<StepTime[]>}
  */
-export async function stepTimes(repo) {
+export async function stepTimes(repo, { green = false } = {}) {
   /** @type {Map<string, {component: string|null, kind: string, command: string, seconds: number[]}>} */
   const steps = new Map();
   for await (const { step } of resultSteps(repo)) {
     const { component, kind, command } = step, time = wholeRun(step);
-    if (time === null) continue;
+    if (time === null || (green && step.code !== 0)) continue;
     const key = stepKey(step), times = steps.get(key) ?? { component, kind, command, seconds: [] };
     steps.set(key, times);
     if (times.seconds.length < NEWEST) times.seconds.push(time);
   }
   return [...steps.values()].map(({ seconds, ...step }) => ({ ...step, median: median(seconds), runs: seconds.length }));
 }
+
+/**
+ * What each step usually takes, seconds by stepKey, for the budget of a task's check (task-budget.js). Runs over the time limit do not count
+ * here: a busy machine makes a quick step time out, and then the task checks would leave it out.
+ * @param {string} repo @returns {Promise<Map<string, number>>}
+ */
+export const usualTimes = async (repo) => new Map((await stepTimes(repo, { green: true })).map((t) => [stepKey(t), t.median]));
 
 /**
  * The steps that needed much RAM for their temp files in one of their newest 20 runs (stepKey). Every run counts, also one on disk: so after 20
