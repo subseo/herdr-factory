@@ -82,7 +82,7 @@ test("without the RAM it is the folder on disk, and the log says why", async (t)
   const b = bench(t);
   const temp = await b.open({ much: async () => true });
   assert.deepEqual(temp.next().env, { TMPDIR: b.disk });
-  assert.equal(await temp.leaveFull(), null);
+  assert.equal(await temp.toDisk(), null);
   assert.deepEqual(await temp.end(true), {});
   assert.ok(existsSync(b.disk));
   assert.match(b.log(), /# temp: disk \(one of its last 20 runs needed more than 1 GB\)/);
@@ -111,17 +111,17 @@ test("a RAM folder nobody may write to: the disk", async (t) => {
 test("AC4 a RAM folder that ran full: the next run works on disk", async (t) => {
   const b = bench(t, { free: [30, 30, 0.1] });
   const temp = await b.open(), { TMPDIR } = temp.next().env;
-  assert.equal(await temp.leaveFull(), "it needed too much RAM for its temp files");
+  assert.deepEqual(await temp.toDisk(), { why: "it needed too much RAM for its temp files", full: true });
   assert.deepEqual(temp.next().env, { TMPDIR: b.disk });
   assert.ok(!existsSync(TMPDIR));
   assert.match(b.log(), /# temp: disk \(it needed too much RAM for its temp files\)/);
-  assert.deepEqual(await temp.end(false).then(({ ramFull, onDisk }) => ({ ramFull, onDisk })), { ramFull: true, onDisk: true });
+  assert.deepEqual(await temp.end(false).then(({ ramFull, movedToDisk }) => ({ ramFull, movedToDisk })), { ramFull: true, movedToDisk: true });
 });
 
 test("room enough: the second run keeps the folder of the first", async (t) => {
   const b = bench(t, { free: [30, 30, 0.3] });
   const temp = await b.open(), env = temp.next().env;
-  assert.equal(await temp.leaveFull(), null);
+  assert.equal(await temp.toDisk(), null);
   assert.deepEqual(temp.next().env, env);
   assert.equal((await temp.end(true)).ramFull, undefined);
 });
@@ -133,7 +133,7 @@ test("a test that filled the RAM and deleted its files again is noticed all the 
   const temp = await b.open();
   t.mock.timers.tick(2000);
   await new Promise((r) => setImmediate(r));
-  assert.equal(await temp.leaveFull(), "it needed too much RAM for its temp files");
+  assert.deepEqual(await temp.toDisk(), { why: "it needed too much RAM for its temp files", full: true });
   await temp.end(true);
 });
 
@@ -168,8 +168,8 @@ test("a step that uses more than 4 GB is ended, with little free memory one that
     t.mock.timers.tick(2000);
     await settle();
     assert.equal(over, ended, `${kb} KB, memory ${memory.at(-1)}`);
-    assert.equal(await temp.leaveFull(), ended ? "it needed too much RAM for its temp files" : null);
-    assert.equal(temp.next().endWhen === undefined, ended, "on disk nothing ends it");
+    assert.equal((await temp.toDisk())?.full, ended ? true : kb > GB ? false : undefined);
+    assert.equal(temp.next().endWhen === undefined, kb > GB, "on disk nothing ends it");
     await temp.end(true);
   }
 });
@@ -226,7 +226,7 @@ test("after too much RAM not even a process that works on keeps the folder", asy
   const processes = [];
   const b = bench(t, { processes, free: [30, 30, 0.1] }), temp = await b.open(), { TMPDIR } = temp.next().env;
   processes.push({ pid: 7, run: "/r", command: "writer", temp: TMPDIR });
-  assert.notEqual(await temp.leaveFull(), null);
+  assert.notEqual(await temp.toDisk(), null);
   assert.ok(!existsSync(TMPDIR));
   await temp.end(true);
 });
@@ -281,5 +281,70 @@ test("looks never overlap", async (t) => {
   go();
   await settle();
   assert.equal(most, 1);
+  await temp.end(false);
+});
+
+test("a red run that left more than 1 GB: the next one gets the disk, else both together could pass 4 GB; the RAM was not full", async (t) => {
+  const b = bench(t, { du: () => 2.4 * GB }), temp = await b.open(), { TMPDIR } = temp.next().env;
+  assert.deepEqual(await temp.toDisk(), { why: "it left more than 1 GB in RAM", full: false });
+  assert.deepEqual([temp.next(), existsSync(TMPDIR)], [{ env: { TMPDIR: b.disk } }, false]);
+  assert.match(b.log(), /# temp: disk \(it left more than 1 GB in RAM\)/);
+  assert.deepEqual(await temp.end(true), { tempGb: 2.4, movedToDisk: true });
+});
+
+test("a signal while the folder is cleaned up still takes it: it is on the list until it is gone", async (t) => {
+  if (process.getuid?.() === 0) return t.skip("root may delete everything");
+  const b = bench(t), temp = await b.open(), { run } = b.c;
+  /** @type {number[]} */
+  const listed = [];
+  // A folder without rights makes the removal ask for `find`: a look into the middle of it.
+  b.c.run = async (cmd, args, opts) => { if (cmd === "find") listed.push(b.atExit.length); return run(cmd, args, opts); };
+  mkdirSync(join(temp.next().env.TMPDIR, "locked/in"), { recursive: true });
+  chmodSync(join(temp.next().env.TMPDIR, "locked"), 0o500);
+  await temp.end(false);
+  assert.deepEqual([listed, b.atExit, b.folders()], [[1], [], []]);
+});
+
+test("a signal while a process gets its moment to end takes the folder too; one that stays for the process is off the list", async (t) => {
+  /** @type {any[]} */
+  const processes = [];
+  const b = bench(t, { processes }), temp = await b.open();
+  processes.push({ pid: 7, run: "/r", command: "daemon", temp: temp.next().env.TMPDIR });
+  /** @type {number[]} */
+  const listed = [];
+  b.c.sleep = async () => { listed.push(b.atExit.length); };
+  await temp.end(false);
+  assert.deepEqual([listed, b.atExit], [[1, 1, 1, 1], []]);
+});
+
+test("empty: a process that still works in the folder keeps its files", async (t) => {
+  /** @type {any[]} */
+  const processes = [];
+  const b = bench(t, { processes }), temp = await b.open(), { TMPDIR } = temp.next().env;
+  writeFileSync(join(TMPDIR, "port"), "4000");
+  processes.push({ pid: 7, run: "/r", command: "daemon", temp: TMPDIR });
+  await temp.empty();
+  assert.deepEqual(readdirSync(TMPDIR), ["port"]);
+  processes.pop();
+  await temp.empty();
+  assert.deepEqual(readdirSync(TMPDIR), []);
+  await temp.end(false);
+});
+
+test("a step that begins takes what a killed check left, without podman: it has its slot already", async (t) => {
+  const b = bench(t), dead = join(b.root, "mr001-t9-dead"), { run } = b.c;
+  mkdirSync(join(dead, "t/locked/in"), { recursive: true });
+  mkdirSync(join(b.root, "mr001-t8-dead/t"), { recursive: true });
+  for (const dir of [dead, join(b.root, "mr001-t8-dead")]) writeFileSync(join(dir, "owner.json"), JSON.stringify({ process: { pid: 1, boot: "another boot" } }));
+  chmodSync(b.root, 0o700);
+  /** @type {string[]} */
+  const ran = [];
+  // No chmod helps: only podman could still delete it.
+  b.c.run = async (cmd, args, opts) => { ran.push([cmd, ...args].join(" ")); return cmd === "find" ? { code: 1, stdout: "", stderr: "" } : run(cmd, args, opts); };
+  if (process.getuid?.() !== 0) chmodSync(join(dead, "t/locked"), 0o500);
+  const temp = await b.open();
+  assert.ok(!b.folders().includes("mr001-t8-dead"));
+  assert.deepEqual(ran.filter((r) => r.includes("podman")), []);
+  if (process.getuid?.() !== 0) chmodSync(join(dead, "t/locked"), 0o700);
   await temp.end(false);
 });

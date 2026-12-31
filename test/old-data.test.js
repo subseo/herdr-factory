@@ -388,6 +388,8 @@ test("AC5 the sweep takes the folders in RAM of dead checks, and nothing else th
   assert.ok(existsSync(join(other, "owner.json")));
   assert.match(real.output.join("\n"), /kept .*t3-left: process 77 still works in it/);
   assert.match(real.output.join("\n"), /kept .*t4-none: its owner\.json does not say whose it is/);
+  assert.match(real.output.join("\n"), /kept .*t5-nobody: nobody can tell from here whether its check still runs/);
+  assert.doesNotMatch(real.output.join("\n"), /t2-works/);
 });
 
 test("AC5 a link in the place of the folder in RAM: nothing behind it goes", async () => {

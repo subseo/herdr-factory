@@ -48,19 +48,21 @@ test("a small job's task works in the job worktree and has the job's folder", as
 });
 
 /**
- * A job on a machine with a RAM folder, an ordinary one here. `free`: its room at each look, the last one stays.
+ * A job on a machine with a RAM folder, an ordinary one here. `free`: its room at each look, the last one stays; `duGb`: what `du` says about every folder.
  * @param {Record<string, any>} component @param {object} [more] of project.json
  */
 async function ramJob(component, more = {}) {
   const s = await startedJob({ config: { version: 1, components: { core: { paths: ["src/**"], ...component } }, ...more } });
   commit(s.jobWt, { "src/x.ts": "x" });
   const shm = mkdtempSync(join(tmpdir(), "fx-shm-"));
-  const run = async (/** @type {string[]} */ args, free = [30]) => {
+  const run = async (/** @type {string[]} */ args, free = [30], /** @type {number|undefined} */ duGb = undefined) => {
     const c = s.ctx({ freeGb: 20, ramDir: () => ({ path: shm, type: "tmpfs", options: ["rw"], sizeGb: 30, freeGb: free.length > 1 ? free.shift() : free[0] }) });
+    const { run: real } = c;
+    if (duGb !== undefined) c.run = async (cmd, a, opts) => cmd === "du" ? { code: 0, stdout: `${duGb * 1024 ** 2}\tx\n`, stderr: "" } : real(cmd, a, opts);
     const code = await main([args[0], "--json", ...args.slice(1)], c);
     return { code, r: lastJson(c), log: readFileSync(lastJson(c).log, "utf8") };
   };
-  return { ...s, shm, run, check: (free = [30]) => run(["check", "001-export"], free), disk: temp(s.home, "job"),
+  return { ...s, shm, run, check: (free = [30], /** @type {number|undefined} */ duGb = undefined) => run(["check", "001-export"], free, duGb), disk: temp(s.home, "job"),
     /** Every folder a command told, and that none is left. */
     seen: () => { assert.deepEqual(readdirSync(shm).flatMap((d) => readdirSync(join(shm, d))), [], "nothing stays in RAM"); return told(s.jobDir); } };
 }
@@ -140,7 +142,7 @@ test("the RAM ran full in the second run: the check says so, and nothing about a
   const s = await ramJob({ test: `${TELL}; exit 1` });
   // Looks: two before the step, one after each run.
   const { r, log } = await s.check([30, 30, 30, 0.1]);
-  assert.deepEqual([r.steps[0].ramFull, "onDisk" in r.steps[0]], [true, false], log);
+  assert.deepEqual([r.steps[0].ramFull, "movedToDisk" in r.steps[0]], [true, false], log);
   const c = s.ctx({ freeGb: 20, ramDir: (() => { let n = 0; return () => ({ path: s.shm, type: "tmpfs", options: ["rw"], sizeGb: 30, freeGb: n++ > 2 ? 0.1 : 30 }); })() });
   rmSync(join(s.jobDir, "check-1.json"));
   await main(["check", "001-export"], c);
@@ -171,6 +173,70 @@ test("factory test: red with a full RAM says to run it again, and that run works
   assert.match(c.output.join("\n"), /it needed too much RAM for its temp files: run it again, it works on disk then/);
   await s.run(["test", "001-export", "--", `${TELL}; exit 1`]);
   assert.equal(s.seen()[1], s.disk);
+});
+
+/** Hangs in RAM, green on disk: only the CLI can end it there. */
+const HANGS_IN_RAM = `${TELL}; case "$TMPDIR" in */factory-*) sleep 20;; esac`;
+
+test("a step that uses more than 4 GB while it runs is ended, and runs again on disk as a whole", async () => {
+  const s = await ramJob({ test: HANGS_IN_RAM });
+  const { code, r, log } = await s.check([30, 30, 20], 5);
+  assert.equal(code, 0, log);
+  assert.match(log, /→ ended, exit 125 \(.*\n\n# temp: disk \(it needed too much RAM.*\n\n# rerun after exit 125, the whole step: it needed too much RAM/);
+  const [one, two] = s.seen(), { tempGb, ramFull, movedToDisk, flaky } = r.steps[0];
+  assert.ok(inRam(s, one));
+  assert.equal(two, s.disk);
+  assert.deepEqual({ tempGb, ramFull, movedToDisk, flaky }, { tempGb: 5, ramFull: true, movedToDisk: true, flaky: undefined });
+});
+
+test("factory test: a run that uses more than 4 GB is ended too", async () => {
+  const s = await ramJob({ test: "true" });
+  const { code, r, log } = await s.run(["test", "001-export", "--", HANGS_IN_RAM], [30, 30, 20], 5);
+  assert.deepEqual([code, r.runs[0].code, r.ramFull], [1, 125, true]);
+  assert.match(log, /→ ended, exit 125 /);
+  assert.ok(inRam(s, s.seen()[0]));
+});
+
+test("a red run that left more than 1 GB: the second one has the disk, and green is flaky as always", async () => {
+  const s = await ramJob({ test: RED_ONCE });
+  const { code, r, log } = await s.check([30], 2.4);
+  assert.equal(code, 0, log);
+  const [one, two] = s.seen(), { ramFull, movedToDisk, flaky } = r.steps[0];
+  assert.ok(inRam(s, one));
+  assert.equal(two, s.disk);
+  assert.deepEqual({ ramFull, movedToDisk, flaky }, { ramFull: undefined, movedToDisk: true, flaky: { code: 1 } });
+});
+
+test("factory test --keep-going: no word about the disk when a run was red there too", async () => {
+  const s = await ramJob({ test: "true" });
+  const text = async (/** @type {string} */ command) => {
+    let n = 0;
+    const c = s.ctx({ freeGb: 20, ramDir: () => ({ path: s.shm, type: "tmpfs", options: ["rw"], sizeGb: 30, freeGb: n++ > 1 ? 0.1 : 30 }) });
+    assert.equal(await main(["test", "001-export", "--repeat", "3", "--keep-going", "--", command], c), 1);
+    return c.output.join("\n");
+  };
+  assert.doesNotMatch(await text("exit 1"), /run it again/);
+  assert.match(await text('case "$TMPDIR" in */factory-*) exit 1;; esac'), /1 red.*\nit needed too much RAM for its temp files: run it again/);
+});
+
+test("factory test: tempInRam: false keeps the disk; an error in its run leaves no folder", async () => {
+  const off = await ramJob({ test: "true" }, { tempInRam: false });
+  await off.run(["test", "001-export", "--", TELL]);
+  assert.deepEqual(off.seen(), [off.disk]);
+  const s = await ramJob({ test: "true" });
+  const c = s.ctx({ freeGb: 20, ramDir: () => ({ path: s.shm, type: "tmpfs", options: ["rw"], sizeGb: 30, freeGb: 30 }) });
+  let folder = "";
+  c.sh = async (_, opts) => { folder = opts.env?.TMPDIR ?? ""; throw new Error("no shell"); };
+  await main(["test", "001-export", "--", "true"], c).catch(() => 1);
+  assert.ok(inRam(s, folder), folder);
+  assert.ok(!existsSync(join(folder, "..")));
+});
+
+test("tempInRam counts as the main checkout says it, not the job's branch", async () => {
+  const s = await ramJob({ test: TELL });
+  commit(s.jobWt, { "factory/project.json": JSON.stringify({ version: 1, tempInRam: false, components: { core: { paths: ["src/**"], test: TELL } } }) });
+  await s.check();
+  assert.ok(inRam(s, s.seen()[0]));
 });
 
 /** A ctx whose copy-on-write copy is a plain one: the temp folder of the tests may be a tmpfs, which has no reflinks.

@@ -10,13 +10,14 @@ import { makeOwn, tempEnv } from "./temp-folder.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {NonNullable<Awaited<ReturnType<Ctx["ramDir"]>>>} Ram */
-/** What a step did with the RAM: `tempGb`: what its runs left there; `ramFull`: it was too much, so one of its runs was red or ended; `onDisk`: the
- *  second run had the disk. @typedef {{tempGb?: number, ramFull?: true, onDisk?: true}} RamUse */
+/** What a step did with the RAM: `tempGb`: what its runs left there (none: it had the disk from the start); `ramFull`: it was too much, so one of
+ *  its runs was red or ended; `movedToDisk`: the runs after that one had the disk. @typedef {{tempGb?: number, ramFull?: true, movedToDisk?: true}} RamUse */
 /**
  * @typedef {object} StepTemp
  * @property {() => {env: {TMPDIR: string}, endWhen?: Promise<void>}} next  what the next run gets (Ctx.sh): `endWhen`: it needs too much
- * @property {() => Promise<void>} empty  between two runs that are to begin alike
- * @property {() => Promise<string|null>} leaveFull  after a red run: when the RAM ran full, the next one gets the disk; then why, else null
+ * @property {() => Promise<void>} empty  between two runs that are to begin alike. Not while a process still works in the folder
+ * @property {() => Promise<{why: string, full: boolean}|null>} toDisk  after a red run: when it needed too much RAM (`full`: it may be red because
+ *   of that) or left much there, the next one gets the disk; null: it stays in RAM
  * @property {(red: boolean) => Promise<RamUse>} end  removes the folder in RAM. Call it whatever happened. `red`: the last run was
  */
 
@@ -32,7 +33,7 @@ const LOOK_MS = 2000;
 /** So many of its newest runs say how much a step needs (src/step-times.js). */
 export const LAST_RUNS = 20;
 
-/** For a red run that had no second one on disk. */
+/** For a step that is red, but not on disk. */
 export const RAM_FULL = "it needed too much RAM for its temp files: run it again, it works on disk then";
 
 /** Did this run need more RAM than a step may? What a file says, so anything. @param {Record<string, unknown>} run */
@@ -91,7 +92,9 @@ export async function sweepRam(ctx, { dryRun = false, quick = false } = {}) {
   for (const path of (await foldersIn(root)).sort()) {
     const owner = await readRamOwner(path);
     if (!owner) { result.kept.push({ path, why: "its owner.json does not say whose it is: delete the folder yourself when no check runs" }); continue; }
-    if (isGone(owner.process) !== true) continue;
+    const gone = isGone(owner.process);
+    if (gone === null) result.kept.push({ path, why: "nobody can tell from here whether its check still runs: delete the folder yourself when no check runs" });
+    if (gone !== true) continue;
     const pid = await userOf(ctx, path);
     if (pid !== undefined) { result.kept.push({ path, why: `process ${pid} still works in it` }); continue; }
     const kb = await sizeOf(ctx, path), failed = dryRun ? null : await removeOwned(ctx, path, { quick });
@@ -139,7 +142,7 @@ export async function stepTemp(ctx, { disk, log, on, much }) {
   const tell = (/** @type {string} */ text) => appendFile(log, `\n# temp: ${text}\n`);
   if (!ram || folder === null) {
     await tell(`disk (${why})`);
-    return { next: () => ({ env: tempEnv(disk) }), empty: async () => {}, leaveFull: async () => null, end: async () => ({}) };
+    return { next: () => ({ env: tempEnv(disk) }), empty: async () => {}, toDisk: async () => null, end: async () => ({}) };
   }
 
   const mine = folder, inside = join(mine, "t");
@@ -172,17 +175,21 @@ export async function stepTemp(ctx, { disk, log, on, much }) {
     if (left) return;
     left = true;
     clearInterval(looks);
-    tempGb = Math.round(await size() * 1000) / 1000;
-    keep();
-    // One that is just ending gets a moment. After too much RAM nothing may keep it.
-    let pid = full ? undefined : await userOf(ctx, mine);
-    for (let i = 0; pid !== undefined && i < 4; i++) {
-      await ctx.sleep(500);
-      pid = await userOf(ctx, mine);
+    try {
+      tempGb = Math.round(await size() * 1000) / 1000;
+      // One that is just ending gets a moment. After too much RAM nothing may keep it.
+      let pid = full ? undefined : await userOf(ctx, mine);
+      for (let i = 0; pid !== undefined && i < 4; i++) {
+        await ctx.sleep(500);
+        pid = await userOf(ctx, mine);
+      }
+      if (pid !== undefined) return void await tell(`process ${pid} still works in ${mine}: the folder goes after it`).catch(() => {});
+      const failed = await removeOwned(ctx, mine);
+      if (failed) ctx.err(`${mine} cannot be deleted (${failed}): it holds memory until you delete it or restart the machine`);
+    } finally {
+      // Last: a signal meanwhile takes what is still there.
+      keep();
     }
-    if (pid !== undefined) return tell(`process ${pid} still works in ${mine}: the folder goes after it`).catch(() => {});
-    const failed = await removeOwned(ctx, mine);
-    if (failed) ctx.err(`${mine} cannot be deleted (${failed}): it holds memory until you delete it or restart the machine`);
   };
   try { await tell("RAM"); }
   catch (e) {
@@ -193,24 +200,26 @@ export async function stepTemp(ctx, { disk, log, on, much }) {
   return {
     next: () => moved ? { env: tempEnv(disk) } : { env: tempEnv(inside), endWhen: tooMuch },
     empty: async () => {
-      if (moved) return;
+      // A daemon of the run before may have its socket there.
+      if (moved || await userOf(ctx, mine) !== undefined) return;
       await remove(ctx, inside);
       await mkdir(inside, { recursive: true, mode: 0o700 });
     },
-    leaveFull: async () => {
+    toDisk: async () => {
       if (moved) return null;
       await look();
-      if (!full) return null;
+      // Much, but not too much: with the files of the next run it could be.
+      if (!full && await size() <= MUCH_GB) return null;
       moved = true;
       await leave();
-      const reason = "it needed too much RAM for its temp files";
-      await tell(`disk (${reason})`);
-      return reason;
+      const why = full ? "it needed too much RAM for its temp files" : `it left more than ${MUCH_GB} GB in RAM`;
+      await tell(`disk (${why})`);
+      return { why, full };
     },
     end: async (red) => {
       if (!left && red) await look();
       await leave();
-      return { tempGb, ...(moved || (full && red) ? { ramFull: true } : {}), ...(moved ? { onDisk: true } : {}) };
+      return { tempGb, ...(full && (moved || red) ? { ramFull: true } : {}), ...(moved ? { movedToDisk: true } : {}) };
     },
   };
 }

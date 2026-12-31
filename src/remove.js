@@ -1,4 +1,4 @@
-// Deletes a folder that tests or a container wrote, and says how big one is. For src/old-data.js and src/ram-temp.js.
+// Deletes a folder that tests or a container wrote, and says how big one is. For src/old-data.js, src/ram-temp.js and factory cleanup.
 import { lstat, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -18,6 +18,7 @@ const podmanHung = new WeakSet();
 /** Deletes a path, never what a link in it points to. @param {Ctx} ctx @param {string} path an absolute one
  *  @param {{quick?: boolean}} [opts] `quick`: without podman, which can take minutes @returns {Promise<string|null>} why it is still there */
 export async function remove(ctx, path, { quick = false } = {}) {
+  // Not rmSync: that one also deletes what is mounted below; this one stops there (EBUSY).
   const go = () => rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).then(() => null, (e) => String(e.code ?? e.message));
   let failed = await go();
   if (failed === null || !(await lstat(path).catch(() => null))?.isDirectory()) return failed;

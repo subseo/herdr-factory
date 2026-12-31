@@ -40,7 +40,7 @@ import { muchTemp } from "../step-times.js";
 /** @typedef {import("../affected.js").Step} Step */
 /** @typedef {import("../config.js").ProjectConfig} ProjectConfig */
 /** How a step ended. `seconds`: all its runs; `runs`: each of them when it ran twice; `timedOut`: its last run was over the time limit; `tooMuch`: it printed too much;
- *  `tempGb`, `ramFull`, `onDisk`: its temp folder in RAM (RamUse in ram-temp.js);
+ *  `tempGb`, `ramFull`, `movedToDisk`: its temp folder in RAM (RamUse in ram-temp.js);
  *  `retried`: the second run was red too; `firstCode`: the exit code of the first run when the second was over the limit.
  *  `whole`: only of a step with `rerun`: the run that counts was the whole step, not only what had failed (check-reuse.js goes by it).
  *  @typedef {{code: number, seconds: number, timedOut?: true, tooMuch?: true, flaky?: {code: number}, retried?: true, firstCode?: number, runs?: number[], whole?: boolean} & import("../ram-temp.js").RamUse} StepRun */
@@ -153,9 +153,9 @@ async function assertCurrent(ctx, steps, { dir, jobDir, job, taskId, small, main
  * Runs a step. A red test or e2e step runs once more right away, with the full time limit again: a flake need not cost a
  * whole new check. With `rerun` (`second`) that is only what failed, when the first run's list can be used. A run over its limit is
  * not repeated: it would most likely hang again. Before every second run comes a `look` at the code: it may be green only for an edit
- * that is taken back before the step ends. When the RAM folder ran full, the whole step runs again on disk; green then, it is not called flaky.
+ * that is taken back before the step ends. When it needed too much RAM or left much there, the whole step runs again on disk; green after too much RAM, it is not called flaky.
  * @param {Ctx} ctx @param {Step} step
- * @param {{cwd: string, logFile: string, timeoutMs: number, env: Record<string, string>, temp: Pick<StepTemp, "next"|"leaveFull">,
+ * @param {{cwd: string, logFile: string, timeoutMs: number, env: Record<string, string>, temp: Pick<StepTemp, "next"|"toDisk">,
  *   look: import("../rerun.js").Look, second?: SecondRun, whyWhole?: string, nextRun: () => Promise<void>}} opts `whyWhole`: why a step without `rerun` runs again as a whole, for the log;
  *   `nextRun`: right before the second run @returns {Promise<StepRun>}
  */
@@ -169,18 +169,18 @@ async function runStep(ctx, step, { cwd, logFile, timeoutMs, env, temp, look, se
   const whole = (/** @type {boolean} */ is) => step.rerun === undefined ? {} : { whole: is };
   const first = await run();
   if (first.code === 0 || first.timedOut || first.tooMuch || (step.kind !== "test" && step.kind !== "e2e")) return { ...first, ...whole(true) };
-  const full = await temp.leaveFull();
-  const why = full ?? await second?.unusable(first.code) ?? null;
+  const moved = await temp.toDisk();
+  const why = moved?.why ?? await second?.unusable(first.code) ?? null;
   // With or without `rerun`, and after the screenshots are set aside, which takes time: a commit ends the check here.
   const changes = await look();
   const next = await second?.next(why, changes);
-  const because = next ? next.why : full ?? whyWhole;
+  const because = next ? next.why : moved?.why ?? whyWhole;
   const what = next?.command ? `, only what failed: ${next.command}` : because ? `, the whole step: ${because}` : "";
   await appendFile(logFile, `\n# rerun after exit ${first.code}${what}\n`);
   await nextRun();
   const again = await run(next?.command);
   return { ...again, ...whole(next?.command === undefined), runs: [first.seconds, again.seconds], seconds: Math.round((first.seconds + again.seconds) * 10) / 10,
-    ...(again.code === 0 ? full ? {} : { flaky: { code: first.code } } : { retried: true, ...(again.timedOut ? { firstCode: first.code } : {}) }) };
+    ...(again.code === 0 ? moved?.full ? {} : { flaky: { code: first.code } } : { retried: true, ...(again.timedOut ? { firstCode: first.code } : {}) }) };
 }
 
 register("check", {
@@ -293,7 +293,7 @@ register("check", {
     const filesNow = async () => ({ tracked: await trackedChanges(ctx, dir),
       untracked: new Map([...await untrackedStamps(ctx, dir)].filter(([f]) => inComponent(config, f))) });
     let waitedMs = 0;
-    const onDisk = { next: () => ({ env: tempEnv(temp) }), leaveFull: async () => null };
+    const onDisk = { next: () => ({ env: tempEnv(temp) }), toDisk: async () => null };
     /** The steps that need too much room for the RAM, read when the first one asks. @type {Set<string>|undefined} */
     let much;
     /**
@@ -484,7 +484,7 @@ register("check", {
       ...results.filter((r) => r.timedOut).map((r) => `  time limit: ${r.command} [${r.component ?? "repo"} ${r.kind}] stopped after ${placeOf(repoConfig, r).minutes} min: find out what hangs, do not just run it again${r.firstCode === undefined ? "" : ` (the first run failed with exit ${r.firstCode})`}`),
       ...results.filter((r) => r.tooMuch).map((r) => `  too much output: ${r.command} [${r.component ?? "repo"} ${r.kind}] stopped after ${tooMuchText()}: find out what prints so much`),
       ...failed.map((r) => `  failed: ${r.command} [${r.component ?? "repo"} ${r.kind}] exit ${r.code}`),
-      ...results.some((r) => r.code !== 0 && r.ramFull && !r.onDisk) ? [`  ${RAM_FULL}`] : [],
+      ...results.some((r) => r.code !== 0 && r.ramFull && !r.movedToDisk) ? [`  ${RAM_FULL}`] : [],
       ...cameLine ? [cameLine] : [],
       ...backLine ? [backLine] : full && !clean ? [`  uncommitted changes in the worktree${named(dirty)}: factory merge does not take this check${foreign.size ? ", no later check reuses its steps" : ""} – commit them${came.length || passed.length ? `, or ${ignoreIt}` : ""}, then run factory check ${id} --full again`]
         : foreign.size ? [`  untracked files changed between the steps${named(foreign)}: no later check reuses its steps`] : [],
