@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeCtx } from "./helpers/fake-ctx.js";
 import { installMsb } from "./helpers/vm-setup.js";
-import { createVm, listLayers, removeLayer, removeVm, runInVm, saveLayer, sweepVms, vmHome, vmReady, newVmName } from "../src/vm.js";
+import { createVm, freeForVms, listLayers, removeLayer, removeVm, runInVm, saveLayer, sweepVms, vmHome, vmReady, newVmName } from "../src/vm.js";
 
 const msb = installMsb();
 const setup = () => {
@@ -65,6 +65,33 @@ test("vm: a layer holds the disk, a VM starts from it, and it goes", async () =>
   assert.equal(await removeLayer(ctx, "fx-abcd1234-l0123456789"), true);
   assert.equal(await removeLayer(ctx, "fx-abcd1234-l0123456789"), true, "gone is gone");
   await removeVm(ctx, two);
+});
+
+test("vm: a layer goes also when a newer one was made from it, and the newer one still starts", async () => {
+  const { ctx, opts } = setup(), [one, two, three] = [1, 2, 3].map(() => newVmName("abcd1234")), [low, high] = ["fx-abcd1234-laaaaaaaaaa", "fx-abcd1234-lbbbbbbbbbb"];
+  await createVm(ctx, { name: one, from: image, ...opts });
+  await runInVm(ctx, one, "mkdir -p /fx/work && echo warm > /fx/work/built", { cwd: "/fx/" });
+  await saveLayer(ctx, one, low);
+  await createVm(ctx, { name: two, from: { layer: low }, ...opts });
+  await saveLayer(ctx, two, high);
+  assert.equal(await removeLayer(ctx, low), true);
+  assert.deepEqual(await listLayers(ctx), [high]);
+  await createVm(ctx, { name: three, from: { layer: high }, ...opts });
+  assert.equal((await runInVm(ctx, three, "cat built")).stdout, "warm\n");
+  for (const name of [one, two, three]) await removeVm(ctx, name);
+  await removeLayer(ctx, high);
+});
+
+test("vm: what is free is that of the fuller disk, when the VMs have one of their own", async () => {
+  const { ctx, home } = setup(), own = join(home, ".microsandbox");
+  ctx.freeDiskGb = async (path) => path === own ? 30 : path === home ? 50 : null;
+  assert.equal(await freeForVms(ctx), 50, "it has no folder yet");
+  mkdirSync(own);
+  assert.equal(await freeForVms(ctx), 30);
+  ctx.freeDiskGb = async (path) => path === own ? 300 : 50;
+  assert.equal(await freeForVms(ctx), 50, "the disk of the VMs may be a file on the other one");
+  ctx.freeDiskGb = async () => null;
+  assert.equal(await freeForVms(ctx), null);
 });
 
 test("vm: writes do not wait for this machine's disk, only a layer is on it before it is saved", async () => {

@@ -24,7 +24,7 @@ import { git, hasCommits, isTracked, repoRoot, untrack, worktreeBase, worktrees 
 import { shWord } from "../send.js";
 import { duration, measuredSteps, MIN_RUNS, missingQueues } from "../step-queue.js";
 import { measuredSizes, missingSizes } from "../step-size.js";
-import { vmProblem } from "../vm.js";
+import { copiesInFull, freeForVms, vmProblem } from "../vm.js";
 import { allLayers } from "../vm-layers.js";
 import { vmOfMachine } from "../vm-pool.js";
 import { tempHint } from "../temp-folder.js";
@@ -103,9 +103,6 @@ async function stepTimeHints(config, repo, steps) {
   return hints;
 }
 
-/** Copies of a disk cost nothing on these. */
-const COW = ["btrfs", "xfs", "apfs", "zfs", "bcachefs"];
-
 /** What each VM copies on such a disk: this project's newest base. @param {Ctx} ctx @param {string} repo */
 async function baseSize(ctx, repo) {
   const base = (await allLayers(ctx, repo).catch(() => [])).findLast((l) => l.kind === "base" && l.ready && !l.old && !l.own && typeof l.diskKb === "number");
@@ -123,13 +120,13 @@ async function vmChecks(ctx, config, repo, check, hints) {
     else if (!why) hints.push("hint: the checks run on this machine itself: factory vm init moves them into microVMs, which leave no files and have fixed cores and memory");
     return;
   }
-  const free = await ctx.freeDiskGb(ctx.home);
+  const free = await freeForVms(ctx);
   const share = await vmOfMachine(ctx).catch((e) => /** @type {Error} */ (e).message);
   check(typeof share === "string" ? "microVMs" : `microVMs (${share.cores} cores, ${share.memoryGb} GB)`, !why && typeof share !== "string" && (free ?? Infinity) >= share.minFreeDiskGb,
     why ?? (typeof share === "string" ? share : `only ${Math.floor(free ?? 0)} GB are free on the disk: checks in VMs stop below ${share.minFreeDiskGb} (factory cleanup, factory vm clean)`));
   if (why) return;
-  const { code, stdout } = await ctx.run("stat", ["-f", "-c", "%T", ctx.home]), disk = stdout.trim();
-  if (code === 0 && disk && !COW.includes(disk)) hints.push(`hint: ${oneLine(disk)} cannot copy a disk without its content (btrfs, XFS and APFS can): each start of a VM takes longer and more space${await baseSize(ctx, repo)}`);
+  const disk = await copiesInFull(ctx);
+  if (disk) hints.push(`hint: ${disk} cannot copy a disk without its content (btrfs, XFS and APFS can): each VM and each state a check saves takes longer and more space${await baseSize(ctx, repo)}`);
   /** @type {Record<string, any>} */
   const raw = await readJson(join(repo, "factory/project.json"), {});
   // Only what somebody has chosen: factory init writes the defaults too.

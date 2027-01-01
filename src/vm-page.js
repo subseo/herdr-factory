@@ -3,6 +3,7 @@ import { isObject } from "./files.js";
 import { measuredSizes } from "./step-size.js";
 import { duration, measuredSteps, MIN_RUNS } from "./step-queue.js";
 import { readUserSettings } from "./user-settings.js";
+import { freeForVms } from "./vm.js";
 import { layersGb } from "./vm-layers.js";
 import { boundsOf, defaultsOf, forChecks, poolState, sizeOf, vmOfMachine } from "./vm-pool.js";
 
@@ -19,7 +20,7 @@ async function machineOf(ctx) {
   };
   const used = (/** @type {"cores"|"memoryGb"} */ key) => [...running, ...left].reduce((n, h) => n + h[key], 0);
   return { cores: { ...value("cores"), used: used("cores") }, memoryGb: { ...value("memoryGb"), used: used("memoryGb") }, minFreeDiskGb: value("minFreeDiskGb"),
-    freeDiskGb: Math.floor(await ctx.freeDiskGb(ctx.home) ?? 0) || null, running: running.length, waiting: waiting.length, keepsRoom: forChecks(now).cores < now.cores };
+    freeDiskGb: Math.floor(await freeForVms(ctx) ?? 0) || null, running: running.length, waiting: waiting.length, keepsRoom: forChecks(now).cores < now.cores };
 }
 
 /** @param {Ctx} ctx @param {string} repo @param {ProjectConfig} config */

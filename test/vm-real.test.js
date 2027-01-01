@@ -17,7 +17,7 @@ test("vm, for real: an image, a command, a layer, a VM from it, and nothing left
   process.env.FAKE_MSB = "the real one";
   const ctx = fakeCtx({ cwd: home, home });
   const opts = { cores: 2, memoryGb: 2, minutes: 5, network: /** @type {const} */ ("off"), src, objects };
-  const id = "0000beef", one = newVmName(id), two = newVmName(id), [layer, upper] = ["1", "2"].map((n) => `fx-${id}-l${n.repeat(10)}`);
+  const id = "0000beef", one = newVmName(id), two = newVmName(id), three = newVmName(id), [layer, upper] = ["1", "2"].map((n) => `fx-${id}-l${n.repeat(10)}`);
   await vmReady(ctx);
   try {
     await createVm(ctx, { name: one, from: { image: "debian:trixie", diskGb: 4 }, ...opts });
@@ -40,9 +40,11 @@ test("vm, for real: an image, a command, a layer, a VM from it, and nothing left
     const [low, high] = [await layerKb(ctx, layer), await layerKb(ctx, upper)];
     assert.ok(low && high && high - low > 25_000, `a layer counts those it stands on: ${low} and ${high} kB`);
     assert.deepEqual((await listLayers(ctx))?.filter((l) => l.startsWith(`fx-${id}`)).sort(), [layer, upper]);
-    assert.equal(await removeLayer(ctx, layer), false, "another layer stands on it");
+    assert.equal(await removeLayer(ctx, layer), true, "also when another layer came from it");
+    await createVm(ctx, { name: three, from: { layer: upper }, ...opts });
+    assert.match((await runInVm(ctx, three, "cat a; ls -s big")).stdout, /^1000 [^]*big$/m);
   } finally {
-    for (const name of [one, two]) await removeVm(ctx, name);
+    for (const name of [one, two, three]) await removeVm(ctx, name);
     for (const name of [upper, layer]) assert.equal(await removeLayer(ctx, name), true);
   }
   assert.deepEqual((await listLayers(ctx))?.filter((l) => l.startsWith(`fx-${id}`)), []);

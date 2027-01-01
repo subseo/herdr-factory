@@ -1356,7 +1356,7 @@ disk that already holds the tools and a warm build, and removed after the step. 
 step has fixed cores and memory, so its times can be compared.
 
 You need [microsandbox](https://docs.microsandbox.dev) 0.8 (`msb`; the factory never installs it) and KVM (`/dev/kvm` must be yours). A disk that can copy without cost
-(btrfs, XFS, APFS) makes each start fast. On another one (ext4) each VM copies the whole base first; `factory doctor` says how much that is. Used on Linux only: microsandbox also runs on macOS with Apple Silicon and on Windows, but nobody has tried the factory's checks there.
+(btrfs, XFS, APFS) makes each start fast. On another one (ext4) each VM, and each state a check saves, is a full copy that takes minutes and as much space as the base; `factory doctor` says how much that is. What helps there: a small base (see debug info below), and `~/.microsandbox` on a btrfs or XFS disk of its own. Used on Linux only: microsandbox also runs on macOS with Apple Silicon and on Windows, but nobody has tried the factory's checks there.
 
 **Move a project over**
 1. `factory vm init` writes `vm` into `factory/project.json`, from the stack it finds (Rust, Node with pnpm and Playwright, Python, Go, containers), and commits it. It is still off.
@@ -1388,9 +1388,9 @@ rm -rf /run/podman.sock /run/containers /run/libpod; (env -u CONTAINER_HOST podm
 
 **What is in a VM.** The first check builds the *base*: the image, `vm.setup`, the repo at `main`, each component's `setup` and its tests compiled. A task starts from its own last state (else its job's, else the base),
 so it compiles only what changed. A `--full` check always starts from the base and runs every `setup`; the other checks run one again when its command, a lockfile or manifest of its component, or a file the command names has changed.
-These states are called layers; they lie in `~/.microsandbox`, share most of their space, and go with their task, their job, or when a
-newer base replaces them. Each stands on the one before and keeps what was written there, so a layer that takes more than twice the space of the base is not built on: the next check starts from the base. `factory vm` lists them, `factory vm build` makes a new base, `factory vm clean` removes all of this project but those in use.
-Each check also removes layers of repos that are gone, and of other projects what nobody used for 3 days. It wants 20 GB of free disk before it starts (`minFreeDiskGb`), and takes unused layers of other projects before it stops for want of it.
+These states are called layers; they lie in `~/.microsandbox`, share most of their space (not on ext4), and go when a newer one of the same task or job replaces them, with their task or job, or when a
+newer base replaces them. Each keeps what was written in those before it, so a layer that takes more than twice the space of the base is not built on: the next check starts from the base. `factory vm` lists them, `factory vm build` makes a new base, `factory vm clean` removes all of this project but those in use.
+Each check also removes layers of repos that are gone, and of other projects what nobody used for 3 days. It wants 20 GB of free disk before it starts (`minFreeDiskGb`), on ext4 also the size of the copy it makes next, and removes unused layers of this project and of others before it stops for want of it. A state is saved only when its copy has room. When `~/.microsandbox` is on a disk of its own, the fuller one of that and your home folder's counts.
 When less than half of that is free while a VM runs (10 GB; never under 5), its run ends with exit 3, and so does one that fails on a disk that is full by then: that is no red step. On btrfs, what programs write
 counts at once: `df` shows it up to a minute late, so it may show more room than the factory.
 

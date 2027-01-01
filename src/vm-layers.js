@@ -12,7 +12,8 @@ import { exists, isObject, oneLine, readJson, writeJsonAtomic } from "./files.js
 import { withLock } from "./lock.js";
 import { isGone, ownId } from "./process-id.js";
 import { mainSha } from "./repo.js";
-import { VM_PREFIX, createVm, endVm, layerKb, listLayers, newVmName, removeLayer, runInVm, saveLayer, sweepVms, vmHome } from "./vm.js";
+import { leastWhileRunning } from "./vm-limits.js";
+import { VM_PREFIX, copiesInFull, createVm, endVm, freeForVms, layerKb, listLayers, newVmName, removeLayer, runInVm, saveLayer, sweepVms, vmHome } from "./vm.js";
 import { changedInVm, bringIn, snapshotCode, sweepCode } from "./vm-code.js";
 import { diskOf, fullText, installTools, setupKeys, vmRun } from "./vm-guest.js";
 import { GaveWay, takeRoom, vmOfMachine } from "./vm-pool.js";
@@ -23,9 +24,9 @@ import { GaveWay, takeRoom, vmOfMachine } from "./vm-pool.js";
 /**
  * `base`: the base it goes back to (its own name for a base); `system`: names the image and `vm.setup`; `locks`: only of a base, names main's lockfiles;
  * `main`: the commit of main a base has; `own`: the job it is for, nobody else starts from it; `setups`: a key per component whose setup it has (setupKeys); `usedKb`: how full its disk is;
- * `diskKb`: what it takes of this machine's disk with those it stands on, null: nobody can say; `ownKb`: of that what is not its parent's; `tree`: the code it was built for; `made`: when, epoch ms.
+ * `diskKb`: what it takes of this machine's disk with those it stands on, null: nobody can say; `ownKb`: of that what is not its parent's; `parent`: the layer its VM came from; `tree`: the code it was built for; `made`: when, epoch ms.
  * @typedef {{name: string, kind: "base"|"job"|"task", base: string, system: string, locks?: string, main?: string, job?: string, task?: string|null, tree?: string,
- *   own?: string, setups: Record<string, string>, usedKb: number, diskKb?: number|null, ownKb?: number|null, made?: number}} Layer
+ *   own?: string, setups: Record<string, string>, usedKb: number, diskKb?: number|null, ownKb?: number|null, parent?: string, made?: number}} Layer
  */
 /** `format`: FORMAT of the factory that made it; `ready`: its snapshot is whole; `old`: there is a newer one. @typedef {Layer & {format?: number, ready: boolean, old?: true, usedAt: number, users: {token: string, id: any, at: number}[]}} Item */
 /** @typedef {{repo: string, items: Item[], building: {key: string, id: any, at: number}|null}} State */
@@ -86,7 +87,7 @@ function isOver(item, all) {
     ? !all.some((o) => o !== item && o.base === item.name) : Date.now() - item.usedAt > IDLE_MS;
 }
 
-/** Removes layers, the newest first: msb keeps one as long as another stands on it. @param {Ctx} ctx @param {string[]} names in the order they were made @returns {Promise<string[]>} those that are gone */
+/** Removes layers, the newest first. @param {Ctx} ctx @param {string[]} names in the order they were made @returns {Promise<string[]>} those that are gone */
 async function removeLayers(ctx, names) {
   /** @type {string[]} */
   const gone = [];
@@ -94,11 +95,20 @@ async function removeLayers(ctx, names) {
   return gone;
 }
 
+/** What a layer shared with those made from it stays on the disk when it goes: the first of them counts it from now on. @param {Item[]} items @param {string} name */
+function passOn(items, name) {
+  const from = items.find((i) => i.name === name), [heir, ...rest] = items.filter((i) => i.parent === name);
+  if (!from || !heir) return;
+  if (heir.ownKb != null) heir.ownKb = Math.min(heir.diskKb ?? Infinity, heir.ownKb + (from.ownKb ?? 0));
+  heir.parent = from.parent;
+  for (const i of rest) i.parent = heir.name;
+}
+
 /** Removes the layers that are over, and those `also` names when nobody uses them. @param {Ctx} ctx @param {string} repo @param {(item: Item) => boolean} [also] */
 async function collect(ctx, repo, also = () => false) {
   const over = await inState(ctx, repo, (state) => {
     const all = state.items.filter((i) => !i.users.length && (isOver(i, state.items) || also(i)));
-    // msb keeps a base another layer stands on: given up now it would free nothing, and the next check would build a new one.
+    // A base another layer comes from stays: without it the next job would build a new one.
     const over = all.filter((i) => i.old || i.kind !== "base" || !state.items.some((o) => o.base === i.name && !all.includes(o) && o !== i));
     // From here on nobody takes them; one that is killed now leaves them to the next look.
     for (const i of over) i.old = true;
@@ -107,7 +117,10 @@ async function collect(ctx, repo, also = () => false) {
   if (!over.length) return;
   // One that is still there stays on the list, and the next look tries again.
   const gone = await removeLayers(ctx, over);
-  if (gone.length) await inState(ctx, repo, (state) => { state.items = state.items.filter((i) => !gone.includes(i.name) || i.users.length); });
+  if (gone.length) await inState(ctx, repo, (state) => {
+    for (const name of gone) passOn(state.items, name);
+    state.items = state.items.filter((i) => !gone.includes(i.name) || i.users.length);
+  });
 }
 
 /** @param {Ctx} ctx @param {string} repo @param {Item} item part of the state that is written now @returns {Held} */
@@ -131,9 +144,10 @@ async function save(ctx, repo, vmName, vm, about, passing = false, parent = null
   const { usedKb, isFull } = await diskOf(ctx, vmName);
   // No VM would start from it.
   if (isFull) throw new FactoryError(fullText(vm), 3);
+  await assertDisk(ctx, repo, { copyKb: usedKb, isStart: false });
   const held = await inState(ctx, repo, (state) => {
     /** @type {Item} */
-    const item = { ...about, format: FORMAT, name, base: about.base ?? name, usedKb, made: Date.now(), ready: false, usedAt: Date.now(), users: [] };
+    const item = { ...about, ...(parent ? { parent: parent.name } : {}), format: FORMAT, name, base: about.base ?? name, usedKb, made: Date.now(), ready: false, usedAt: Date.now(), users: [] };
     state.items.push(item);
     return hold(ctx, repo, item);
   });
@@ -143,7 +157,7 @@ async function save(ctx, repo, vmName, vm, about, passing = false, parent = null
     throw e;
   }
   const diskKb = held.layer.diskKb = await layerKb(ctx, name);
-  // msb keeps a parent as long as a child is there, so each part is some layer's own.
+  // So each part is some layer's own; passOn keeps that when the parent goes.
   const ownKb = diskKb === null ? null : Math.max(0, diskKb - (parent?.diskKb ?? 0));
   await inState(ctx, repo, (state) => {
     for (const i of state.items) {
@@ -173,11 +187,18 @@ async function otherRepos(ctx, repo) {
   return all;
 }
 
-/** Stops before a disk is full: first the layers nobody uses go, this repo's, then those of others, their bases last. @param {Ctx} ctx @param {string} repo */
-async function assertDisk(ctx, repo) {
-  const { minFreeDiskGb: least } = await vmOfMachine(ctx), free = async () => await ctx.freeDiskGb(ctx.home) ?? least;
+/**
+ * Stops before a disk is full: first the layers nobody uses go, this repo's of other settings, its others, then those of other repos, their bases last.
+ * @param {Ctx} ctx @param {string} repo @param {{copyKb: number, isStart?: boolean, system?: string}} next `copyKb`: the disk that is copied next, which takes room only where
+ *   a copy is written in full; `isStart`: false for a check that runs, which may go down to where withSpace ends one; `system`: this project's now
+ */
+async function assertDisk(ctx, repo, { copyKb, isStart = true, system }) {
+  const { minFreeDiskGb } = await vmOfMachine(ctx), stays = isStart ? minFreeDiskGb : leastWhileRunning(minFreeDiskGb);
+  const copy = copyKb && await copiesInFull(ctx) ? Math.ceil(copyKb / 2 ** 20) : 0, least = stays + copy, free = async () => await freeForVms(ctx) ?? least;
   if (await free() >= least) return;
   const isBuild = (/** @type {Item} */ i) => i.kind !== "base", others = await otherRepos(ctx, repo);
+  if (system) await collect(ctx, repo, (i) => i.system !== system);
+  if (await free() >= least) return;
   await collect(ctx, repo, isBuild);
   for (const which of [isBuild, () => true]) for (const other of others) {
     if (await free() >= least) return;
@@ -185,7 +206,7 @@ async function assertDisk(ctx, repo) {
     await collect(ctx, other.repo, which).catch(() => {});
   }
   const left = await free();
-  if (left < least) throw new FactoryError(`only ${Math.floor(left)} GB are free on the disk, and checks in VMs need ${least} (factory settings --vm-free-disk): make room (factory cleanup, or factory vm clean), then run the command again`, 3);
+  if (left < least) throw new FactoryError(`only ${Math.floor(left)} GB are free on the disk, and checks in VMs need ${least}${copy ? ` (${stays} that stay free, ${copy} for a copy of the VM's disk)` : ""} (factory settings --vm-free-disk): make room (factory cleanup, or factory vm clean), then run the command again`, 3);
 }
 
 /** Once nobody could say what a layer takes of the disk: without that it could grow without end. @param {Ctx} ctx @param {string} repo @param {string} system */
@@ -198,12 +219,12 @@ async function measure(ctx, repo, system) {
 /**
  * The layer a check starts from, held until its `release`: the task's own, else its job's, else the base; with `full` always the base. A layer with
  * another system in it (the image or the setup has changed) is not taken, and neither is one that takes over twice the base's space of this disk: each
- * stands on the one before, with all that was ever written there.
+ * keeps all that was ever written in those before it.
  * @param {Ctx} ctx @param {Wish} wish @returns {Promise<Held>}
  */
 export async function useLayer(ctx, wish) {
   const { repo, vm, job, task, full } = wish, system = systemKey(vm);
-  await assertDisk(ctx, repo);
+  await assertDisk(ctx, repo, { system, copyKb: Math.max(0, ...(await allLayers(ctx, repo)).filter((i) => i.ready && !i.old && i.system === system && (i.kind === "base" || i.job === job)).map((i) => i.diskKb ?? 0)) });
   if (!full) await measure(ctx, repo, system);
   const own = full ? null : await inState(ctx, repo, ({ items }) => {
     const usable = items.filter((i) => i.ready && !i.old && i.system === system && i.job === job);
@@ -336,7 +357,7 @@ export async function sweepLayers(ctx, repo) {
     if (state.building && !isUsing(state.building)) state.building = null;
     return new Set(state.items.map((i) => i.name));
   });
-  // Nobody knows which stands on which: again as long as one goes.
+  // One that fails now may go in the next round: again as long as one goes.
   for (let left = there.filter((name) => !known.has(name)), before = Infinity; left.length && left.length < before;) {
     const gone = await removeLayers(ctx, left);
     before = left.length;
@@ -353,7 +374,7 @@ export async function sweepLayers(ctx, repo) {
 /** What the layers take of this machine's disk, in GB: `own` of this repo, `all` of every one. @param {Ctx} ctx @param {string} repo */
 export async function layersGb(ctx, repo) {
   // Nobody noted the own part of an older one: then it is what it takes beyond its base.
-  const partOf = (/** @type {Item} */ i, /** @type {Item[]} */ items) => i.ownKb ?? Math.max(0, (i.diskKb ?? 0) - (i.kind === "base" ? 0 : items.find((b) => b.name === i.base)?.diskKb ?? 0));
+  const inFull = await copiesInFull(ctx) !== null, partOf = (/** @type {Item} */ i, /** @type {Item[]} */ items) => inFull ? i.diskKb ?? 0 : i.ownKb ?? Math.max(0, (i.diskKb ?? 0) - (i.kind === "base" ? 0 : items.find((b) => b.name === i.base)?.diskKb ?? 0));
   const gb = (/** @type {Item[]} */ items) => items.reduce((n, i) => n + partOf(i, items), 0) / 2 ** 20;
   const own = gb(await allLayers(ctx, repo)), others = (await otherRepos(ctx, repo)).map((o) => gb(o.items));
   return { own: Math.round(own), all: Math.round(others.reduce((n, v) => n + v, own)) };

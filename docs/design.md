@@ -2374,3 +2374,13 @@ Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Verglei
 - **Wer auf `standard` schaltet, gibt frei, was nur auf seinen Blick wartet.** Was der Approver von Hand geprüft haben will, wartet weiter. Der Text des nächsten Releases nennt, was niemand angesehen hat.
 - **Ein strengerer Modus gilt sofort, ein lockerer nur für neue Jobs.** Sonst könnte ein kurzer Wechsel einen Job durchlassen, der in der Nacht gebaut wurde.
 - **Staging wird auch geprüft, wenn es still ist.** Nach 30 Minuten ohne Arbeit und mit ausgelassenen Schritten läuft der Check. Dann stört er niemanden, und ein Fehler liegt nicht bis zum zehnten Merge.
+
+## VM-Stände auf einer Platte ohne copy-on-write (0.52.1, 2027-01-02)
+
+Entwickelt und gemessen war alles auf btrfs. Auf ext4 füllte ein Projekt in einer halben Stunde über 300 GB.
+
+- **Ein abgelöster Stand geht sofort, auch wenn ein neuerer aus ihm entstanden ist.** `msb snapshot remove --all` verweigert das, `--checkpoint one --force` nicht: Jeder Stand hat seine eigene Kopie der Platte, der neuere startet weiter (mit dem echten msb 0.8.7 geprüft, `test/vm-real.test.js`). Übrig bleibt eine leere Gruppe, die `--all` danach löscht.
+- **Was er mit dem nächsten geteilt hat, zählt ab dann bei diesem** (`passOn`). Sonst würde die Anzeige auf btrfs mit jedem Check kleiner als das, was wirklich belegt ist.
+- **Ob eine Kopie Platz kostet, sagt das Dateisystem** (`copiesInFull`), nicht eine Messung: btrfs, XFS, APFS, ZFS und bcachefs teilen, alle anderen gelten als volle Kopie.
+- **Vor dem Start muss der freie Platz plus eine Kopie da sein, vor dem Speichern die Hälfte plus eine Kopie.** Die Hälfte ist dieselbe Grenze, unter der ein laufender Check endet. Zwei Kopien, die im selben Moment beginnen, sehen einander nicht: Dagegen hilft nur mehr freier Platz oder ein Dateisystem, das teilt.
+- **Es zählt die vollere von zwei Platten**, der mit dem Home-Ordner und der mit `~/.microsandbox`: Die zweite kann als Datei auf der ersten liegen.

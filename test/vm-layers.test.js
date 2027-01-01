@@ -133,17 +133,17 @@ test("AC16 layers: a layer that takes twice the base's space of this disk starts
   assert.equal((await s.use({ task: "t1" })).layer.kind, "base");
 });
 
-test("layers: those a layer stands on go with it, and stay on the list until they are gone", async () => {
+test("layers: an older state goes as soon as nobody uses it, also while the newer one is in use", async () => {
   const s = await setup(), held = [];
   for (const text of ["one", "two", "three"]) held.push(await s.check("1", "t1", text));
   const listed = async () => (await allLayers(s.ctx, s.repo)).map((l) => l.name).sort();
   await held[0].release();
   await held[1].release();
-  assert.equal(s.layers().length, 4, "msb keeps them: the third stands on both");
+  assert.deepEqual(s.layers(), [held[0].layer.base, held[2].layer.name].sort());
   assert.deepEqual(await listed(), s.layers(), "nothing on the disk is forgotten");
   await held[2].release();
   await dropLayers(s.ctx, s.repo, { job: "1" });
-  assert.deepEqual([s.layers(), await listed()], [[held[0].layer.base], [held[0].layer.base]], "all at once, the newest first");
+  assert.deepEqual([s.layers(), await listed()], [[held[0].layer.base], [held[0].layer.base]], "and the last one with its job");
 });
 
 test("layers: what an older factory made is not used and goes, and a size nobody could measure is measured later", async () => {
@@ -267,4 +267,77 @@ test("layers: those an older factory measured count with what they take beyond t
   for (const i of old.items) delete i.ownKb;
   writeFileSync(file, JSON.stringify(old));
   assert.deepEqual(await layersGb(s.ctx, s.repo), { own: 1300, all: 1300 });
+});
+
+test("layers: a task keeps one state, each check takes the one before away", async () => {
+  const s = await setup();
+  for (const text of ["a", "b", "c"]) await (await s.check("1", "t1", text)).release();
+  assert.equal(s.layers().length, 2, "the base and its newest");
+  const next = await s.use({ task: "t1" });
+  assert.equal(s.inLayer(next.layer.name, "work/built.log"), "a\nb\nc\n");
+  await next.release();
+});
+
+test("layers: what a state shared with the next one still counts when it is gone", async () => {
+  const s = await setup();
+  msb.onDisk(1000 * 2 ** 20);
+  await (await s.use()).release();
+  for (const gb of [1300, 1400]) {
+    msb.onDisk(gb * 2 ** 20);
+    await (await s.check("1", "t1", "x")).release();
+  }
+  assert.equal(s.layers().length, 2);
+  assert.deepEqual(await layersGb(s.ctx, s.repo), { own: 1400, all: 1400 });
+});
+
+test("layers: a disk that writes each copy in full holds every layer whole, and the next copy needs room too", async () => {
+  let free = 1000;
+  const s = await setup(PROJECT, { diskGb: () => free });
+  msb.fileSystem("ext2/ext3");
+  try {
+    msb.onDisk(48 * 2 ** 20);
+    await (await s.use()).release();
+    await (await s.check("1", "t1", "x")).release();
+    assert.deepEqual(await layersGb(s.ctx, s.repo), { own: 96, all: 96 });
+    free = 68;
+    await (await s.use({ task: "t1" })).release();
+    free = 67;
+    await assert.rejects(s.use({ task: "t1" }), /only 67 GB are free on the disk, and checks in VMs need 68 \(20 that stay free, 48 for a copy of the VM's disk\)/);
+    msb.fileSystem("xfs");
+    await (await s.use({ task: "t1" })).release();
+  } finally { msb.fileSystem("btrfs"); }
+});
+
+test("layers: a state is saved only when its copy has room, and nothing half is left", async () => {
+  let free = 1000;
+  const s = await setup(PROJECT, { diskGb: () => free }), { ctx, repo } = s;
+  const from = await s.use({ task: "t1" }), name = newVmName("abcd1234");
+  await createVm(ctx, { name, from: { layer: from.layer.name }, cores: 1, memoryGb: 1, minutes: 5, network: "off", src: s.home, objects: s.home });
+  const keep = () => keepLayer(ctx, { repo, vm: /** @type {any} */ (validateConfig(PROJECT).vm), from: from.layer, vmName: name, job: "1", task: "t1", setups: {}, tree: "t" });
+  msb.fileSystem("ext2/ext3");
+  msb.used(30 * 2 ** 20);
+  try {
+    free = 39;
+    await assert.rejects(keep(), (/** @type {any} */ e) => e.code === 3 && /need 40 \(10 that stay free, 30 for a copy/.test(e.message));
+    assert.equal(s.layers().length, 1);
+    free = 40;
+    await (await keep()).release();
+    assert.equal(s.layers().length, 2);
+  } finally {
+    msb.fileSystem("btrfs");
+    msb.used(1_000_000);
+    await removeVm(ctx, name);
+    await from.release();
+  }
+});
+
+test("layers: for want of room those of other settings go first, also their base", async () => {
+  let free = () => 100;
+  const s = await setup(PROJECT, { diskGb: () => free() });
+  await (await s.use({}, { ...PROJECT, vm: { ...PROJECT.vm, setup: ["echo old"] } })).release();
+  await (await s.check("1", "t1", "x")).release();
+  assert.equal(s.layers().length, 3);
+  free = () => s.layers().length === 3 ? 15 : 25;
+  await (await s.use({ task: "t1" })).release();
+  assert.deepEqual((await allLayers(s.ctx, s.repo)).map((i) => i.kind), ["base", "task"]);
 });

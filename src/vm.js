@@ -124,11 +124,37 @@ export async function saveLayer(ctx, name, layer) {
   if (r.code !== 0) throw new FactoryError(`the VM could not be saved: ${reason(r)} – run factory doctor`, 3);
 }
 
-/** VMs that run from it go on: each has a disk of its own. msb refuses while another layer stands on it: remove the newest first.
- *  @param {Ctx} ctx @param {string} layer @returns {Promise<boolean>} is it gone */
+/** VMs that run from it go on, and so do layers made from it: each has a disk of its own. @param {Ctx} ctx @param {string} layer @returns {Promise<boolean>} is it gone */
 export async function removeLayer(ctx, layer) {
-  const r = await ctx.run("msb", ["snapshot", "remove", "--all", layer]);
-  return r.code === 0 || /not found|No such file/.test(r.stderr);
+  const all = async () => {
+    const r = await ctx.run("msb", ["snapshot", "remove", "--all", layer]);
+    return r.code === 0 || /not found|No such file/.test(r.stderr);
+  };
+  if (await all()) return true;
+  // msb keeps a whole group while another layer came from it, but gives up its one member; what is left then is an empty group.
+  return (await ctx.run("msb", ["snapshot", "remove", layer, "--checkpoint", MEMBER, "--force"])).code === 0 && all();
+}
+
+/** Where msb keeps its disks; the home folder as long as it has none. It may be a disk of its own. @param {Ctx} ctx */
+async function disksOf(ctx) {
+  const path = join(ctx.home, ".microsandbox");
+  return await stat(path).then(() => true, () => false) ? path : ctx.home;
+}
+
+/** What is free for VMs, in GB: of the disk theirs are on and of the home folder's, the fuller one (that one may hold the other as a file).
+ *  @param {Ctx} ctx @returns {Promise<number|null>} null: nobody can say */
+export async function freeForVms(ctx) {
+  const free = (await Promise.all([ctx.home, await disksOf(ctx)].map((path) => ctx.freeDiskGb(path)))).filter((gb) => gb !== null);
+  return free.length ? Math.min(...free) : null;
+}
+
+/** A copy of a disk costs nothing on these. */
+const COW = ["btrfs", "xfs", "apfs", "zfs", "bcachefs"];
+/** The file system that writes every copy of a VM's disk in full, so each VM and each layer takes all its space; null: copies cost nothing, or nobody can say.
+ *  @param {Ctx} ctx @returns {Promise<string|null>} */
+export async function copiesInFull(ctx) {
+  const { code, stdout } = await ctx.run("stat", ["-f", "-c", "%T", await disksOf(ctx)]), name = oneLine(stdout.trim());
+  return code === 0 && name && !COW.includes(name) ? name : null;
 }
 
 /** What a layer takes of this machine's disk, with all it stands on; layers share that, so two of them take less than their sum.

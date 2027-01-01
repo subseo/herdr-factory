@@ -228,8 +228,14 @@ test("a run ends at half of the disk that is to stay free; one that fails on a d
   const ask = async (/** @type {number} */ free, /** @type {number} */ code) => {
     const c = s.ctx();
     // Enough at the start; nobody looks before the run is over.
-    let asked = 0;
-    c.freeDiskGb = async () => asked++ ? free : 100;
+    let hasRun = false;
+    const { sh } = c;
+    c.sh = async (command, opts) => {
+      const r = await sh(command, opts);
+      hasRun ||= command.includes("Input/output error");
+      return r;
+    };
+    c.freeDiskGb = async () => hasRun ? free : 100;
     c.every = () => () => {};
     assert.equal(await main(["check", "001-export"], c), code, c.output.join("\n"));
     return [...c.errors, ...c.output].join("\n");
