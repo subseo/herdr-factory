@@ -9,7 +9,7 @@ import "../src/commands/index.js";
 import { fakeCtx } from "./helpers/fake-ctx.js";
 import { commit, git, makeRepo, writeFiles } from "./helpers/git-repo.js";
 import { hcRunOutput } from "./helpers/fixtures.js";
-import { CONFIG, lastJson, startedJob } from "./helpers/job-setup.js";
+import { CONFIG, lastJson, setManager, startedJob } from "./helpers/job-setup.js";
 
 const read = (/** @type {string} */ p) => readFileSync(p, "utf8");
 const REVIEWERS = { code: { always: true }, architecture: { always: true }, security: { paths: ["src/api/**"] }, ux: { paths: ["ui/**"] } };
@@ -111,6 +111,7 @@ test("merge puts follow-ups under ## Triage as [?] lines, not as open jobs", asy
 async function backlogRepo(/** @type {string} */ backlog) {
   const repo = await makeRepo("r", { "factory/project.json": JSON.stringify({ version: 1, components: { app: { paths: ["**"], test: "true" } } }),
     "factory/backlog.md": backlog });
+  setManager(repo);
   const home = mkdtempSync(join(tmpdir(), "fx-home-"));
   const ctx = () => fakeCtx({ cwd: repo, home, env: { HC_TERMINAL_ID: "t2y" },
     responses: { hc: { run: (args) => ({ code: 0, stdout: hcRunOutput(args[args.indexOf("--name") + 1]), stderr: "" }),

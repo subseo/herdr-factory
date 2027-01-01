@@ -14,6 +14,7 @@ import { activeNight, scopeLines } from "../night.js";
 import { newJobPreset, readPresetsSafe } from "../presets.js";
 import { openQuestions } from "../questions.js";
 import { repoRoot } from "../repo.js";
+import { autoState } from "../mode.js";
 import { duration, measuredSteps, MIN_RUNS } from "../step-queue.js";
 import { isChecking, isStaging, stagingNote, stagingOf } from "../staging.js";
 import { readUserSettings } from "../user-settings.js";
@@ -118,7 +119,7 @@ register("band", {
       const jobs = status.jobs;
       const data = { manager: true,
         summary: jobs.map(summaryOf).join(" · "), now: nowOf(jobs), idle: status.idle, ...(isStaging(config) ? { staging: stagingNote(board, config, isChecking(stagingOf(board))) } : {}),
-        settings: { auto: board.auto, night: await nightOf(repo, board, now), maxParallel: config.maxParallel, preset: preset.name, presetSource: preset.source, presets, resume: settings.resume === true,
+        settings: { auto: autoState(board, now), night: await nightOf(repo, board, now), maxParallel: config.maxParallel, preset: preset.name, presetSource: preset.source, presets, resume: settings.resume === true,
           // Reads the results of every check: only while the Settings tab is open.
           ...(values.steps ? await stepSettings(repo, config) : {}) },
         questions: await openQuestions(ctx, repo, board, now),

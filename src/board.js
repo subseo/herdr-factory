@@ -97,6 +97,8 @@ import { withLock } from "./lock.js";
  *   one now: the job is paused (src/restart.js). Missing: started by an older factory, or the run was not known
  * @property {true} [stateCheck] approve or rework ended the pause, and the lead has not got the restart line yet: its next message begins with it
  * @property {string} [mergedAt] ISO time of factory merge; missing in jobs merged before 0.40.0
+ * @property {import("./mode.js").Mode} [mode] how the human worked when it started (src/mode.js): a looser mode later changes nothing about it. Missing: started by an older factory
+ * @property {true} [fullCheck] the human wants everything checked before its merge: set only by factory job full (manager only)
  * @property {true} [repair] it repairs the staging branch: it merges while that is red, with a check of everything. Set by factory job new --repair (manager only)
  * @property {string[]} [heldMessages] what other commands wanted to tell the lead while the job was paused; factory job start sends them
  */
@@ -126,7 +128,7 @@ import { withLock } from "./lock.js";
  * @property {string|null} until ISO time
  * @property {string|null} ended ISO time
  * @property {string|null} why it ended
- * @property {{on: boolean, left: number|null}} autoBefore the autopilot before the run
+ * @property {Board["auto"]} autoBefore the autopilot before the run
  * @property {string[]} linesBefore the backlog's titles at the start: the report names what is new
  * @property {{points: string[], words: string}|null} accepted what night check found and the human accepted (--anyway)
  * @property {{at: string, job: string, check: string, choice: string, why: string}[]} decisions decided for the human
@@ -178,7 +180,7 @@ import { withLock } from "./lock.js";
  * @property {string[]} queue
  * @property {string[]} mergeQueue
  * @property {Job[]} jobs
- * @property {{on: boolean, left: number|null}} auto   the autopilot; left = jobs it may still start (null: no limit)
+ * @property {{on: boolean, left: number|null, mode?: import("./mode.js").AutoMode}} auto   the autopilot; left = jobs it may still start (null: no limit); mode: also while it is off, the last one
  * @property {Question[]} questions
  * @property {{component: string, setup: string, job: string, reason: "new"|"changed"}[]} pendingSetups
  * @property {number} nextQuestion the number of the next q<n>

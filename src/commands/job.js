@@ -13,6 +13,7 @@ import { codexBlocker } from "../harness.js";
 import { hcList, isShell, ownTerminal } from "../herdr.js";
 import { openLead, reopenLead } from "../lead-start.js";
 import { assertManager } from "../manager.js";
+import { modeNow, stricter } from "../mode.js";
 import { advanceMergeQueue } from "../merge-queue.js";
 import { nextJobId, terminalName } from "../names.js";
 import { activeNight, roomToFill } from "../night.js";
@@ -71,10 +72,10 @@ export async function ensureWorktree(ctx, repo, branch, worktree, from) {
  * `night`: the night run it belongs to, unless that ended meanwhile.
  * `fill`: it fills a free slot of that run; refused (exit 3) when the run ended or the slot is gone.
  * @param {string} repo @param {string} feature
- * @param {{capability?: string|null, preset?: string|null, specCheck?: boolean, design?: boolean, review?: string[]|null, diagnose?: "fix"|"only"|null, repair?: boolean, brief?: string|null, night?: string|null, fill?: boolean}} [opts]
+ * @param {{capability?: string|null, preset?: string|null, specCheck?: boolean, design?: boolean, review?: string[]|null, diagnose?: "fix"|"only"|null, repair?: boolean, mode?: import("../mode.js").Mode, brief?: string|null, night?: string|null, fill?: boolean}} [opts]
  * @returns {Promise<string>} the job id
  */
-export async function createJob(repo, feature, { capability = null, preset = null, specCheck = false, design = false, review = null, diagnose = null, repair = false, brief = null, night = null, fill = false } = {}) {
+export async function createJob(repo, feature, { capability = null, preset = null, specCheck = false, design = false, review = null, diagnose = null, repair = false, brief = null, night = null, fill = false, mode } = {}) {
   const { maxParallel } = fill ? await loadConfig(repo) : { maxParallel: 0 };
   let id = "";
   const type = fixedType({ review, ...(diagnose ? { diagnose } : {}) });
@@ -84,7 +85,7 @@ export async function createJob(repo, feature, { capability = null, preset = nul
     if (fill && !(inRun && roomToFill(b, maxParallel, holdsSlot))) throw new FactoryError("the night run ended or its slots are taken: nothing started", 3);
     if (inRun) b.night?.jobs.push(id);
     b.jobs.push({ id, feature, branch: `factory/${id}`, stage: "queued", capability, waitingFor: null,
-      lead: null, space: null, preset, specCheck, ...(design ? { design: true } : {}), ...(brief ? { brief } : {}), review, ...(diagnose ? { diagnose } : {}), ...(type ? { type } : {}), ...(repair ? { repair: true } : {}),
+      lead: null, space: null, preset, specCheck, ...(design ? { design: true } : {}), ...(brief ? { brief } : {}), review, ...(diagnose ? { diagnose } : {}), ...(type ? { type } : {}), ...(mode ? { mode } : {}), ...(repair ? { repair: true } : {}),
       ...(inRun ? { night, specReview: true, ...(fill ? { fill: true } : {}) } : {}) });
     b.queue.push(id);
   });
@@ -161,7 +162,7 @@ export async function startJob(ctx, id) {
     const known = (await ctx.run("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: repo })).code === 0;
     await codexTrustCheck(ctx, repo, await codexBlocker(ctx, repo, known ? branch : config.mainBranch));
   }
-  const oldPreset = job.preset ?? null;
+  const oldPreset = job.preset ?? null, oldMode = job.mode;
   // Take the slot before the slow part, under the board's lock: two starts at once can't both get the last one.
   if (!resumed) await updateBoard(repo, (b) => {
     const j = findJob(b, id);
@@ -173,6 +174,8 @@ export async function startJob(ctx, id) {
     if (j.fill && j.night === activeNight(b, ctx.now())?.run && !roomToFill(b, config.maxParallel, holdsSlot))
       throw new FactoryError("no free slot to fill: one stays free for the night run", 3);
     j.stage = "spec";
+    // The autopilot's last job has the mode already: it has gone off since.
+    j.mode = stricter(j.mode ?? "manual", modeNow(b, ctx.now()));
     j.preset = preset.name;
     if (codexRole(preset, "test-writer")) j.testWriter = true;
     b.queue = b.queue.filter((q) => q !== id);
@@ -185,6 +188,8 @@ export async function startJob(ctx, id) {
       const j = findJob(b, id);
       j.stage = "queued";
       j.preset = oldPreset;
+      if (oldMode) j.mode = oldMode;
+      else delete j.mode;
       delete j.testWriter;
       if (!b.queue.includes(id)) b.queue.unshift(id);
     });

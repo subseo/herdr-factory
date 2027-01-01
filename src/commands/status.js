@@ -18,6 +18,7 @@ import { verdictOf } from "../review-files.js";
 import { builtCaps, builtText } from "../cap-done.js";
 import { capProgress } from "../capabilities.js";
 import { autoText, untriaged } from "./next.js";
+import { autoState } from "../mode.js";
 import { idleOf } from "../idle.js";
 import { typeOf, typeTag } from "../job-label.js";
 import { SIZE_ORDER } from "../job-meta.js";
@@ -240,6 +241,6 @@ register("status", {
       `queue: ${board.queue.join(", ") || "–"}   merge queue: ${board.mergeQueue.join(", ") || "–"}`, ...(line ? [line] : []), autoText(board.auto),
       `preset for new jobs: ${preset.name} (${preset.source === "project" ? "this project" : "this machine"})`,
       ...(triage ? [`${triage} follow-up${triage === 1 ? " waits" : "s wait"} for triage: factory triage`] : [])].join("\n");
-    return { data: { idle, jobs, queue: board.queue, mergeQueue: board.mergeQueue, ...(checks ? { checks } : {}), ...(main ? { staging: stagingState(board, main, checking) } : {}), managerAddress: board.managerAddress, auto: board.auto, ...(night ? { night } : {}), preset, triage, capabilities, undelivered: undelivered.map((q) => q.id) }, text };
+    return { data: { idle, jobs, queue: board.queue, mergeQueue: board.mergeQueue, ...(checks ? { checks } : {}), ...(main ? { staging: stagingState(board, main, checking) } : {}), managerAddress: board.managerAddress, auto: autoState(board, ctx.now()), ...(night ? { night } : {}), preset, triage, capabilities, undelivered: undelivered.map((q) => q.id) }, text };
   },
 });
