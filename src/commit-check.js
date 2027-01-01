@@ -53,6 +53,3 @@ export async function checkCommit(ctx, { repo, name, folder, sha, command, steps
     if (fresh) await ctx.run("git", ["worktree", "remove", "--force", dir], { cwd: repo });
   }
 }
-
-/** What is red in it, a step that did not run too. @param {Pick<CheckData, "steps"|"notRun">} data @returns {import("./board.js").Red["steps"]} */
-export const redSteps = ({ steps, notRun = [] }) => [...steps.filter((st) => st.code !== 0), ...notRun].map(({ component, kind, command }) => ({ component, kind, command }));

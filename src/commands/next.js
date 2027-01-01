@@ -15,8 +15,9 @@ import { activeNight, nextNightLine, scopeLines, waitingForHuman } from "../nigh
 import { closeNight, nightOver } from "../night-run.js";
 import { repoRoot } from "../repo.js";
 import { pausedJobs, pausedText } from "../restart.js";
+import { stagingOf } from "../staging.js";
 import { startWatch } from "../watch-start.js";
-import { createJob, holdsSlot, startJob } from "./job.js";
+import { createJob, holdsSlot, isActive, repairMayStart, startJob } from "./job.js";
 
 /** @typedef {import("../board.js").Board} Board */
 
@@ -72,6 +73,11 @@ export async function autopilotStep(ctx, repo, board, config) {
   if (board.night?.ended && !board.night.reported) return { why: "the night run ended and nobody made its report", run: report };
   if (!board.auto.on || board.questions.some((q) => q.job === null && q.answer === null)) return null;
   const night = activeNight(board, ctx.now());
+  // While staging is red nothing else merges: its repair takes no slot of theirs.
+  const repair = board.jobs.find((j) => j.repair && j.stage === "queued" && repairMayStart(board, j));
+  if (repair) return { why: `${repair.id} repairs the staging branch`, run: `factory job start ${repair.id}` };
+  const { red } = stagingOf(board);
+  if (red && !board.jobs.some((j) => j.repair && isActive(j.stage))) return { why: `staging is red (${red.check}) and no job repairs it`, run: 'factory job new --repair --diagnose "<what is red>", then factory job start <id>' };
   const human = waitingForHuman(board, night).length;
   if (Math.max(human, board.jobs.filter((j) => holdsSlot(j.stage)).length) >= config.maxParallel) return null;
   const text = (await readText(join(repo, "factory/backlog.md"))) ?? "";

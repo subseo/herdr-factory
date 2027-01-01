@@ -5,26 +5,12 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/cli.js";
 import { commit, git, writeFiles } from "./helpers/git-repo.js";
-import { CONFIG, lastJson, patchJob, startedJob } from "./helpers/job-setup.js";
-import { STAGING, patchBoard, stagingJob } from "./helpers/staging-setup.js";
+import { CONFIG, patchJob, startedJob } from "./helpers/job-setup.js";
+import { STAGING, mergingJob as changed, run, stagingJob } from "./helpers/staging-setup.js";
 
 const ID = "001-export";
-/** @param {any} s @param {string[]} args @returns {Promise<{code: number, data: any, c: any}>} */
-async function run(s, ...args) {
-  const c = s.ctx(), code = await main([...args, "--json"], c);
-  return { code, data: lastJson(c), c };
-}
 const stepsIn = (/** @type {any} */ s, /** @type {number} */ n) => JSON.parse(readFileSync(join(s.jobDir, `check-${n}.json`), "utf8"));
 const names = (/** @type {any} */ r) => r.steps.map((/** @type {any} */ st) => `${st.component ?? "repo"} ${st.kind}`);
-
-/** A job with a change of its own, ready to merge but for its check. @param {Record<string, string>} [files] @param {object} [config] */
-async function changed(files = { "src/types.ts": "b\n" }, config = {}) {
-  const s = await stagingJob({ config: { gate: ["true # gate"], ...config } });
-  commit(s.jobWt, files);
-  writeFiles(s.jobDir, { "spec.md": "spec", "decision.md": "APPROVE", "follow-ups.md": "None.\n" });
-  patchBoard(s, (b) => { b.jobs[0].stage = "merging"; b.mergeQueue = [ID]; });
-  return s;
-}
 
 test("without staging --merge says what to run, and beside --full or --task it is no command", async () => {
   const off = await startedJob();

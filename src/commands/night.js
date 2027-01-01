@@ -16,7 +16,7 @@ import { nightFile } from "../job-meta.js";
 import { assertManager, isManager } from "../manager.js";
 import { jobNames } from "../names.js";
 import { PARKED, activeNight, canFill, endNight, inScope, parseUntil, scopeLines } from "../night.js";
-import { closeNight, nightOver } from "../night-run.js";
+import { checkStagingFor, closeNight, nightOver } from "../night-run.js";
 import { nightReport } from "../night-report.js";
 import { featuresRead, fillAnswers, parseNightQuestions } from "../night-questions.js";
 import { endedJob } from "../questions.js";
@@ -209,6 +209,8 @@ register("night start", {
     const warnings = [];
     const noWatch = await startWatch(ctx, repo);
     if (noWatch) warnings.push(noWatch);
+    const notChecked = await checkStagingFor(ctx, repo, "a night run starts");
+    if (notChecked) warnings.push(notChecked);
     const live = new Set((await hcList(ctx).catch(() => [])).map((t) => t.name));
     const night = /** @type {import("../board.js").Night} */ (after.night);
     for (const j of after.jobs) {
@@ -264,7 +266,8 @@ register("night stop", {
       run = b.night.run;
       endNight(b, ctx.now().toISOString(), "stopped");
     });
-    return { data: { run, auto: b.auto }, text: `night run ${run} ended – factory night report shows what it did` };
+    const warning = await checkStagingFor(ctx, repo, "the night run has ended");
+    return { data: { run, auto: b.auto, ...(warning ? { warnings: [warning] } : {}) }, text: `night run ${run} ended – factory night report shows what it did${warning ? `\nwarning: ${warning}` : ""}` };
   },
 });
 

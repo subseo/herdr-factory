@@ -2,7 +2,7 @@
 // its own; it ends when nothing is due. What it finds goes on the board: a check that was cut off left nothing there, so the next command that looks starts it again.
 import { readBoard, updateBoard } from "./board.js";
 import { settleCaps } from "./cap-done.js";
-import { checkCommit, redSteps } from "./commit-check.js";
+import { checkCommit } from "./commit-check.js";
 import { loadConfig, loadJobConfig } from "./config.js";
 import { componentsFor } from "./affected.js";
 import { oneLine, someOf } from "./files.js";
@@ -11,7 +11,7 @@ import { advanceMergeQueue } from "./merge-queue.js";
 import { isGone, ownId } from "./process-id.js";
 import { projectCode } from "./project-code.js";
 import { mainSha } from "./repo.js";
-import { change, checkDue, noteGreen, noteRed, queueClosed, sameCode, stagingOf, suspects } from "./staging.js";
+import { change, checkDue, noteGreen, noteRed, queueClosed, redSteps, sameCode, stagingOf, suspects } from "./staging.js";
 import { tellManager } from "./tell-manager.js";
 import { keepMaps } from "./test-map.js";
 import { stepName } from "./time-spent.js";

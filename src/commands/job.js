@@ -23,7 +23,7 @@ import { conflictFiles, git, headSha, jobDirs, jobPaths, mainSha, repoRoot, work
 import { isFromBefore, storeStart, pausedJobs, startText } from "../restart.js";
 import { checkTargets } from "../review-target.js";
 import { CLI_RETRY, sendWithRetry } from "../send.js";
-import { mergeCheckCommand } from "../staging.js";
+import { isStaging, mergeCheckCommand } from "../staging.js";
 import { readUserSettings } from "../user-settings.js";
 import { startWatch } from "../watch-start.js";
 import { seed } from "../seed.js";
@@ -32,6 +32,9 @@ import { seed } from "../seed.js";
 
 /** Active stages: everything between start and merge, waiting ones too (the job comes back). */
 export const isActive = (/** @type {string} */ stage) => !["queued", "merged", "split"].includes(stage);
+
+/** A repair starts beyond maxParallel, one at a time: the jobs that wait for a green staging hold their slots. @param {import("../board.js").Board} board @param {import("../board.js").Job} job */
+export const repairMayStart = (board, job) => job.repair === true && !board.jobs.some((j) => j.id !== job.id && j.repair && holdsSlot(j.stage));
 
 /** Stages that count against maxParallel: a job waiting for another job or for the human gives its slot
  * back (nobody works on it; merge or approve brings it back above the limit if need be). */
@@ -63,14 +66,15 @@ export async function ensureWorktree(ctx, repo, branch, worktree, from) {
  * `specCheck`: the human checks the spec before the plan, also at size M.
  * `design`: the human picks an artboard before the plan (the key is written only when true).
  * `diagnose`: a bug job, the cause comes before the spec ("only": the human wants just the analysis).
+ * `repair`: it mends the staging branch, so it merges while that is red and starts when all slots are taken.
  * `review`: the checked review targets (checkTargets), or null for a normal job.
  * `night`: the night run it belongs to, unless that ended meanwhile.
  * `fill`: it fills a free slot of that run; refused (exit 3) when the run ended or the slot is gone.
  * @param {string} repo @param {string} feature
- * @param {{capability?: string|null, preset?: string|null, specCheck?: boolean, design?: boolean, review?: string[]|null, diagnose?: "fix"|"only"|null, brief?: string|null, night?: string|null, fill?: boolean}} [opts]
+ * @param {{capability?: string|null, preset?: string|null, specCheck?: boolean, design?: boolean, review?: string[]|null, diagnose?: "fix"|"only"|null, repair?: boolean, brief?: string|null, night?: string|null, fill?: boolean}} [opts]
  * @returns {Promise<string>} the job id
  */
-export async function createJob(repo, feature, { capability = null, preset = null, specCheck = false, design = false, review = null, diagnose = null, brief = null, night = null, fill = false } = {}) {
+export async function createJob(repo, feature, { capability = null, preset = null, specCheck = false, design = false, review = null, diagnose = null, repair = false, brief = null, night = null, fill = false } = {}) {
   const { maxParallel } = fill ? await loadConfig(repo) : { maxParallel: 0 };
   let id = "";
   const type = fixedType({ review, ...(diagnose ? { diagnose } : {}) });
@@ -80,20 +84,20 @@ export async function createJob(repo, feature, { capability = null, preset = nul
     if (fill && !(inRun && roomToFill(b, maxParallel, holdsSlot))) throw new FactoryError("the night run ended or its slots are taken: nothing started", 3);
     if (inRun) b.night?.jobs.push(id);
     b.jobs.push({ id, feature, branch: `factory/${id}`, stage: "queued", capability, waitingFor: null,
-      lead: null, space: null, preset, specCheck, ...(design ? { design: true } : {}), ...(brief ? { brief } : {}), review, ...(diagnose ? { diagnose } : {}), ...(type ? { type } : {}),
+      lead: null, space: null, preset, specCheck, ...(design ? { design: true } : {}), ...(brief ? { brief } : {}), review, ...(diagnose ? { diagnose } : {}), ...(type ? { type } : {}), ...(repair ? { repair: true } : {}),
       ...(inRun ? { night, specReview: true, ...(fill ? { fill: true } : {}) } : {}) });
     b.queue.push(id);
   });
   return id;
 }
 
-const JOB_NEW_USAGE = 'factory job new [--preset <name>] [--spec-check] [--design] [--diagnose | --diagnose-only | --review <target>…] "<feature>"';
+const JOB_NEW_USAGE = 'factory job new [--preset <name>] [--spec-check] [--design] [--diagnose | --diagnose-only | --review <target>…] [--repair] "<feature>"';
 
 register("job new", {
   summary: "Add a job for a feature to the board's queue, optionally with a preset (else the active one at its first start), a spec check by the human also at size M, a design check (the human picks an artboard before the plan), a diagnosis first (a bug job: the cause is proven before anything is planned), and review targets (a review job: an audit of existing code)",
   usage: JOB_NEW_USAGE,
   options: { preset: { type: "string" }, "spec-check": { type: "boolean" }, design: { type: "boolean" },
-    diagnose: { type: "boolean" }, "diagnose-only": { type: "boolean" }, review: { type: "string", multiple: true } },
+    diagnose: { type: "boolean" }, "diagnose-only": { type: "boolean" }, repair: { type: "boolean" }, review: { type: "string", multiple: true } },
   async run(ctx, { positionals, values }) {
     const feature = positionals.join(" ").trim();
     if (!feature) throw new FactoryError(`usage: ${JOB_NEW_USAGE}`, 2);
@@ -110,10 +114,16 @@ register("job new", {
       if (!preset) throw noPresetError(name, await readPresets(ctx));
       assertPiOn(preset, settings);
     }
-    const repo = await repoRoot(ctx);
+    const repo = await repoRoot(ctx), repair = values.repair === true;
+    if (repair) {
+      if (typed.length || diagnose === "only") throw new FactoryError(`a repair changes code: not with --review or --diagnose-only\nusage: ${JOB_NEW_USAGE}`, 2);
+      const config = await loadConfig(repo);
+      if (!isStaging(config)) throw new FactoryError("--repair is for a project with a staging branch (factory staging on)", 2);
+      await assertManager(ctx, repo, "factory job new --repair");
+    }
     const review = typed.length ? await checkTargets(ctx, repo, (await loadConfig(repo)).mainBranch, typed) : null;
-    const id = await createJob(repo, feature, { preset: name, specCheck, design, diagnose, review });
-    return { data: { id, preset: name, specCheck, design, ...(diagnose ? { diagnose } : {}), review },
+    const id = await createJob(repo, feature, { preset: name, specCheck, design, diagnose, review, repair, night: repair ? activeNight(await readBoard(repo), ctx.now())?.run ?? null : null });
+    return { data: { id, preset: name, specCheck, design, ...(diagnose ? { diagnose } : {}), ...(repair ? { repair } : {}), review },
       text: `queued ${id}${diagnose ? ` (bug: ${diagnose === "only" ? "only the diagnosis" : "diagnosis first"})` : ""}${design ? " (design check)" : specCheck ? " (spec check)" : ""}${review ? ` (review: ${review.join(", ")})` : ""}` };
   },
 });
@@ -157,7 +167,7 @@ export async function startJob(ctx, id) {
     const j = findJob(b, id);
     if (j.stage !== "queued") throw new FactoryError(`${id} is already starting`, 3);
     const running = b.jobs.filter((o) => o.id !== id && holdsSlot(o.stage)).map((o) => o.id);
-    if (running.length >= config.maxParallel)
+    if (running.length >= config.maxParallel && !repairMayStart(b, j))
       throw new FactoryError(`no free slot (${running.length} of ${config.maxParallel} running: ${running.join(", ")})`, 3);
     // Checked again here: `factory job start` starts a queued fill job too.
     if (j.fill && j.night === activeNight(b, ctx.now())?.run && !roomToFill(b, config.maxParallel, holdsSlot))

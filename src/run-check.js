@@ -1,6 +1,7 @@
 // One check, of a job, a task or a commit of staging: every step in a slot of its queue and with a time limit, with a log and a result file, and the UI tests'
 // screenshots copied for the reviewers. It stops before the first step when main has changed a command it would run, and later when the
 // code changes under it; the steps done before stay for the next check. In a project with `vm` it hands over to src/vm-check.js.
+import { redThereToo } from "./staging.js";
 import { existsSync } from "node:fs";
 import { appendFile, mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
@@ -299,7 +300,7 @@ export async function runCheck(ctx, about) {
   const isNew = full && !backLine ? [] : came.filter((f) => !untrackedBefore.has(f));
   const cameLine = isNew.length ? `  ${someOf(isNew, 5)} came while the steps ran: commit ${isNew.length === 1 ? "it" : "them"}, or ${ignoreIt}` : null;
   const text = [firstLine(`${prefix}${n}`, { ok, results, later: leftOver, screenshots }),
-    ...stepLines({ results, choices, later: leftOver, config: repoConfig, tasksOf }),
+    ...stepLines({ results, choices, later: leftOver, config: repoConfig, tasksOf }), ...fixed ? [] : redThereToo(board, repoConfig, data),
     ...cameLine ? [cameLine] : [],
     ...backLine ? [backLine] : full && !clean ? [`  uncommitted changes in the worktree${named(dirty)}: factory merge does not take this check${foreign.size ? ", no later check reuses its steps" : ""} – commit them${came.length || passed.length ? `, or ${ignoreIt}` : ""}, then run factory check ${id} --full again`]
       : foreign.size ? [`  untracked files changed between the steps${named(foreign)}: no later check reuses its steps`] : [],

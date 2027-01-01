@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { assertBaseMerged } from "../based-on.js";
 import { register } from "../cli.js";
 import { findJob, readBoard, roundPicks, updateBoard } from "../board.js";
+import { leftRed } from "../staging.js";
 import { checkChanges, formatChange, mainConfigAt, neverText, unapproved } from "../check-changes.js";
 import { checkOutputs } from "../check-partial.js";
 import { loadConfig, loadJobConfig, REVIEWER_KEYS } from "../config.js";
@@ -195,7 +196,7 @@ register("gate", {
       if (c.head === head) { last = { n, ...c }; break; }
     }
     if (!last) problems.push(`no check at HEAD yet: factory check ${id}`);
-    else if (!last.ok) problems.push(`check-${last.n} is red: fix it, then factory check ${id}`);
+    else if (!last.ok && !leftRed(board, job, last)) problems.push(`check-${last.n} is red: fix it, then factory check ${id}`);
     else {
       const missing = last.full ? [] : componentsFor(jobConfig, await withoutOutputs(ctx, jp.dir, jp.worktree, await workingChanges(ctx, jp.worktree, main)))
         .filter((c) => !(last?.components ?? []).includes(c));

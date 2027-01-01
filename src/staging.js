@@ -6,6 +6,7 @@ import { updateBoard, readBoard } from "./board.js";
 import { mainConfigAt } from "./check-changes.js";
 import { ACCEPTANCE } from "./test-tasks.js";
 import { loadConfig } from "./config.js";
+import { oneLine } from "./files.js";
 import { LATER } from "./later.js";
 import { git, mainSha } from "./repo.js";
 import { tellLead } from "./restart.js";
@@ -16,6 +17,7 @@ import { namedSteps } from "./step-times.js";
 /** @typedef {import("./board.js").Job} Job */
 /** @typedef {import("./board.js").Staging} Staging */
 /** @typedef {import("./config.js").ProjectConfig} ProjectConfig */
+/** A check's, from its file or fresh. @typedef {{steps?: unknown, notRun?: unknown} & Record<string, unknown>} Result */
 
 /** @param {Pick<ProjectConfig, "releaseBranch">} config */
 export const isStaging = (config) => config.releaseBranch !== null;
@@ -28,6 +30,46 @@ export function change(b, fn) {
   const s = stagingOf(b);
   fn(s);
   b.staging = s;
+}
+
+/** @param {Pick<Board, "staging">} board @param {ProjectConfig} config @param {boolean} checking does its program run */
+export function stagingState(board, config, checking) {
+  const { green, red, merges, running, failed } = stagingOf(board);
+  return { green, red, merges: merges.length, every: config.staging.every, checking: checking ? { sha: running?.sha ?? null } : null, due: checkDue(board, config), closed: queueClosed(board, config)?.why ?? null, failed };
+}
+
+/** The same for a person. @param {Pick<Board, "staging">} board @param {ProjectConfig} config @param {boolean} checking @returns {string[]} */
+export function stagingLines(board, config, checking) {
+  const s = stagingState(board, config, checking), name = config.mainBranch;
+  return [
+    `${name}: ${s.green ? `green at ${s.green.sha.slice(0, 7)} (${s.green.check}, ${s.green.at.slice(0, 16)})` : "no green check yet"}, ${s.merges} of ${s.every} merges since then`,
+    ...s.red ? [`${name} is red at ${s.red.sha.slice(0, 7)} (${s.red.check}): ${s.red.steps.map((st) => `${oneLine(st.component ?? "repo")} ${st.kind}`).join(", ")} – only a repair merges (factory job new --repair)`] : [],
+    ...s.closed === "limit" ? ["no job merges before the next green check"] : [],
+    ...s.checking ? [`a check runs${s.checking.sha ? ` at ${s.checking.sha.slice(0, 7)}` : ""}`] : s.due ? [`a check is due: ${s.due}`] : [],
+    ...s.failed && !s.checking ? [`the last check could not run: ${oneLine(s.failed.why)} – factory staging check starts it again`] : [],
+  ];
+}
+
+/** What is red in a check's result, a step that did not run too. @param {Result} result @returns {import("./board.js").Red["steps"]} */
+export const redSteps = ({ steps, notRun }) => [...namedSteps(steps).filter((st) => st.code !== 0), ...namedSteps(notRun)].map(({ component, kind, command }) => ({ component, kind, command }));
+
+/**
+ * What a repair leaves red: of two faults on staging it may mend one. Null: it mends none, or something is red that is green on staging.
+ * @param {Pick<Board, "staging">} board @param {Pick<Job, "repair">} job @param {Result} last its check, red @returns {import("./board.js").Red["steps"]|null}
+ */
+export function leftRed(board, job, last) {
+  const { red } = stagingOf(board), still = redSteps(last), keys = new Set(still.map(stepKey));
+  if (!job.repair || !red || !still.length) return null;
+  const known = new Set(red.steps.map(stepKey)), green = new Set(namedSteps(last.steps).filter((st) => st.code === 0 && !isCut(st)).map(stepKey));
+  return still.every((st) => known.has(stepKey(st))) && red.steps.some((st) => green.has(stepKey(st)) && !keys.has(stepKey(st))) ? still : null;
+}
+
+/** What a job's check says about a step that is red on staging too. @param {Pick<Board, "staging">} board @param {ProjectConfig} config @param {Result} result @returns {string[]} */
+export function redThereToo(board, config, result) {
+  const { red } = stagingOf(board);
+  if (!isStaging(config) || !red) return [];
+  const known = new Set(red.steps.map(stepKey));
+  return redSteps(result).filter((st) => known.has(stepKey(st))).map((st) => `  ${config.mainBranch} is red in ${oneLine(st.component ?? "repo")} ${st.kind} since ${red.sha.slice(0, 7)}: probably not this job`);
 }
 
 /** Why a check of everything is due, null: it is not. While it is red only a repair or the human's word starts one: the same commit would be red again.
@@ -114,7 +156,7 @@ export async function wantCheck(ctx, repo, why, { force = false } = {}) {
 }
 
 /** Inside the board's lock, with the job's `merged`. @param {Board} b @param {string} job @param {string} sha */
-export const addMerge = (b, job, sha) => change(b, (s) => { 
+export const addMerge = (b, job, sha) => change(b, (s) => {
   if (!s.merges.some((m) => m.job === job)) s.merges.push({ job, sha });
   s.failed = null;
 });

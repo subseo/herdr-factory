@@ -4,7 +4,9 @@ import { register } from "../cli.js";
 import { baseLine, deadWait } from "../based-on.js";
 import { readBoard } from "../board.js";
 import { FactoryError } from "../errors.js";
-import { REVIEWER_KEYS, REV_ROLES } from "../config.js";
+import { REVIEWER_KEYS, REV_ROLES, loadConfig } from "../config.js";
+import { isStaging, stagingLines, stagingOf, stagingState } from "../staging.js";
+import { isChecking } from "../staging-check.js";
 import { oneLine, readText } from "../files.js";
 import { AGENT_NAME, isStaleWait, readStatus, shownStage } from "../status-file.js";
 import { hcList, isShell, ownTerminal } from "../herdr.js";
@@ -14,6 +16,7 @@ import { jobNames } from "../names.js";
 import { jobDirs, jobPaths, repoRoot, worktreeBase } from "../repo.js";
 import { keptAnswers, pausedJobs } from "../restart.js";
 import { verdictOf } from "../review-files.js";
+import { builtCaps, builtText } from "../cap-done.js";
 import { capProgress } from "../capabilities.js";
 import { autoText, untriaged } from "./next.js";
 import { idleOf } from "../idle.js";
@@ -212,6 +215,9 @@ register("status", {
     ]);
     const capabilities = (await capProgress(repo)).filter((c) => !c.done && c.status !== "done")
       .map(({ doc: _doc, done: _done, ...c }) => c);
+    // A broken project.json blocks a check, not the status.
+    const config = await loadConfig(repo).catch(() => null), main = config && isStaging(config) ? config : null, checking = isChecking(stagingOf(board));
+    const waitsForCheck = main ? [...stagingLines(board, main, checking), ...(await builtCaps(repo)).map((c) => builtText(c, main.mainBranch))] : [];
     const capText = capabilities.map((c) => {
       const running = c.started - c.merged;
       return `${c.id}  ${c.status ?? "?"}  ${c.merged}/${c.total} merged${running > 0 ? `, ${running} running` : ""}${c.waiting ? "  (waits for the human check)" : ""}`;
@@ -230,11 +236,11 @@ register("status", {
     const text = [...(night ? [night.on ? `night run ${night.run} is on` : `night run ${night.run} is over: factory night report`] : []),
       ...(idle ? [`idle${idle.minutes === null ? "" : ` ${idle.minutes} min`}: no job works – ${idle.reasons.join(", ")}`] : []),
       ...(lines.length ? lines : ["no active jobs"]),
-      ...capText,
+      ...capText, ...waitsForCheck,
       ...undelivered.map(undeliveredText),
       `queue: ${board.queue.join(", ") || "–"}   merge queue: ${board.mergeQueue.join(", ") || "–"}`, ...(line ? [line] : []), autoText(board.auto),
       `preset for new jobs: ${preset.name} (${preset.source === "project" ? "this project" : "this machine"})`,
       ...(triage ? [`${triage} follow-up${triage === 1 ? " waits" : "s wait"} for triage: factory triage`] : [])].join("\n");
-    return { data: { idle, jobs, queue: board.queue, mergeQueue: board.mergeQueue, ...(checks ? { checks } : {}), managerAddress: board.managerAddress, auto: board.auto, ...(night ? { night } : {}), preset, triage, capabilities, undelivered: undelivered.map((q) => q.id) }, text };
+    return { data: { idle, jobs, queue: board.queue, mergeQueue: board.mergeQueue, ...(checks ? { checks } : {}), ...(main ? { staging: stagingState(board, main, checking) } : {}), managerAddress: board.managerAddress, auto: board.auto, ...(night ? { night } : {}), preset, triage, capabilities, undelivered: undelivered.map((q) => q.id) }, text };
   },
 });
