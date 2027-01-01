@@ -2292,7 +2292,12 @@ Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Verglei
 - **`network`, `user` und `env` zählen nur aus main.** Kein Branch öffnet das Netz oder holt eine Variable des Rechners in eine VM. Image, Setup und Start kommen mit dem Code des Jobs. Jede Änderung an `vm` braucht vor dem Merge die
   Freigabe des Menschen, auch solange `vm` aus ist: Danach gilt sie für alle.
 - **Ein Worktree kann `vm` nicht selbst abschalten.** Sonst liefe Code auf dem Rechner, der für eine VM gedacht war. Ein Branch, der älter ist als `vm` in main, läuft noch auf dem Rechner und sagt das.
-- **`--full` beginnt immer bei der Basis,** nie beim Stand eines Tasks. Vor dem Merge steckt so nichts aus einem früheren Lauf in der VM.
+- **`--full` beginnt immer bei der Basis,** nie beim Stand eines Tasks. Vor dem Merge steckt so nichts aus einem früheren Lauf in der VM. Seit 0.48.1 läuft dort auch jedes `setup`: Was ein Setup liest, kann die CLI nicht wissen
+  (ein Schema, ein eigenes Skript). Die anderen Checks sparen es, solange Kommando, Manifeste und die im Kommando genannten Dateien gleich sind;
+  ihre Ergebnisse zählen deshalb nicht für `--full`. Eine Grenze bleibt: Das Setup läuft auf der Basis, in der das Setup von main schon lief. Macht es etwas nicht mehr, liegt dort noch das Alte. Eine Basis ohne Setups hieße, jeden Merge kalt zu bauen.
+- **Der Platz im Pool gehört der VM, nicht dem Kommando (0.48.1).** Ihre Datei nennt ihn. Entfernt `msb` sie nicht, bleibt genau dieser Platz belegt, bis der nächste Check sie wegbekommt oder ihre längste Laufzeit vorbei ist.
+- **Ein Stand, der mehr als doppelt so viel Platte braucht wie die Basis, wird nicht weitergebaut (0.48.1).** Jeder Stand liegt auf dem vorigen und behält alles, was dort je geschrieben wurde. Gemessen wird auf dem Rechner, denn in der VM
+  sieht die Platte immer gleich voll aus. Gemessen an einem großen Rust-Projekt: 8 Stände, 297 GB in 75 Minuten.
 - **Tests laufen nie in der VM, aus der ein Stand gespeichert wird.** Sonst sähe ein Test, was ein anderer hinterlassen hat.
 - **Ein Schritt, der versionierte Dateien schreibt, ist rot.** Spätere Schritte wären sonst grün für Code, den das Worktree nicht hat.
 - **Drei feste Größen statt freier Zahlen.** Gleiche Größe heißt vergleichbare Zeit. Eine Größe steigt von selbst nur wegen Speicher, nie wegen Tempo.
@@ -2304,3 +2309,15 @@ Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Verglei
 - **Der Runner ist ein Programm, kein Agent.** Teure Tests zu starten braucht kein Urteil. Er läuft zuletzt und macht jedem Check Platz. Das Gate zählt ihn nicht: Es liest nur den Check des Jobs, der seine grünen Ergebnisse übernimmt.
 - **Das Archiv aus der VM liest die CLI selbst.** Projektcode hat es geschrieben, und `tar` folgt Links je nach Version anders.
 - **Der alte Weg bleibt für Projekte ohne `vm`,** bekommt aber nichts Neues.
+
+## Einstellungen für VMs und der Tab „VMs“ im Band (0.49.0, 2027-01-01)
+
+- **Ein eigener Tab, und er ruft nur Kommandos auf.** Der Settings-Tab ist voll. Was ein Klick kann, geht auch im Terminal, und die Regeln (Grenzen, nur der Manager, ein Commit) stehen nur an einer Stelle.
+- **Der Anteil der VMs gehört zum Rechner, nicht zum Projekt.** Alle Projekte teilen sich Kerne, Speicher und Platte. Deshalb steht er in `~/.config/factory/settings.json`. Zwei Drittel der Kerne und die Hälfte des Speichers sind nur noch der Standard.
+- **Eine Änderung zählt sofort, auch für Wartende.** Jeder Blick in den Pool liest die Einstellung neu. Laufende VMs behalten ihre Größe. Ist die Datei gerade kaputt, gilt für Wartende der letzte gute Wert.
+- **`vm off` gilt auch für offene Jobs.** Wer abschaltet, hat meist ein Problem mit VMs, und die offenen Jobs haben es auch. Ihr Check läuft auf dem Rechner und sagt das. Ein Job, der `vm` selbst einschaltet, behält seine VMs: Sonst ließe sich die Umstellung nicht in einem Job bauen.
+- **Kein Schalter für alle Projekte zugleich.** Grün auf dem Rechner und grün in der VM heißen nicht dasselbe. Jedes Projekt entscheidet für sich.
+- **Kein Klick stellt das Netz auf `all`.** Damit erreichen Tests das eigene Netz zu Hause oder in der Firma. Das soll niemand aus Versehen einschalten.
+- **Speicher wird nicht zweimal versprochen.** Eine neue VM belegt ihren Speicher erst nach und nach, der freie Speicher sieht so lange zu groß aus. Zwei Minuten lang zählt deshalb, was sie bekommen hat.
+- **Ein einzelner `factory test` ist nur in dem Platz zuerst dran, der für ihn frei bleibt.** Dieser Platz zählt nicht gegen die Checks. Vorher konnten viele kurze Tests hintereinander einen Job vor dem Merge aufhalten. Ist der Anteil zu klein für einen eigenen Platz, kommt ein Test gleich nach den Jobs vor dem Merge.
+- **Eine volle Platte ist kein roter Test.** Unter 5 GB endet der Lauf mit Exit 3. Vorher räumt jeder Check auch Layer anderer Projekte weg, die niemand benutzt: Sonst füllen ruhende Projekte die Platte für alle.

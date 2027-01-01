@@ -1,12 +1,12 @@
 // factory check in microVMs when something is red, over its limit or missing, and what goes with a task.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/cli.js";
 import { layersOf } from "../src/vm-layers.js";
 import { commit, writeFiles } from "./helpers/git-repo.js";
-import { CONFIG, startedJob, patchJob } from "./helpers/job-setup.js";
+import { CONFIG, lastJson, startedJob, patchJob } from "./helpers/job-setup.js";
 import { VM, assertClean, core, msb, starts, step, vmJob } from "./helpers/vm-job.js";
 
 test("AC1 a green, a red and a check over its limit leave no VM, no folder and no room", async () => {
@@ -140,4 +140,82 @@ test("a setup whose files git does not ignore says so and runs again, until .git
 test("a red step on a full disk says which setting to raise", async () => {
   const s = await vmJob(core({ test: `echo 10 > ${msb.state}/df-free; exit 1` }));
   try { assert.match(await s.text([], 1), /disk full: .* \[core test\]: raise `vm\.diskGb`/); } finally { msb.free(9_000_000); }
+});
+
+test("AC15b --full runs every setup, and a check also one whose own script has changed: none is green for what it no longer makes", async () => {
+  const s = await vmJob(core({ paths: ["src/**", "schema.txt"], setup: "sh src/setup.sh", test: "! grep -q broken built/client.txt" }),
+    { files: { "src/setup.sh": "mkdir -p built; cp schema.txt built/client.txt\n", "schema.txt": "fine\n" } });
+  assert.equal(step((await s.check()).r, "setup").reused, "the layer");
+  commit(s.jobWt, { "schema.txt": "broken\n" });
+  const full = (await s.check(["--full"], 1)).r;
+  assert.deepEqual([step(full, "setup").reused, step(full, "setup").code, step(full, "test").code], [undefined, 0, 1]);
+  commit(s.jobWt, { "schema.txt": "fine\n", "src/setup.sh": "exit 9\n" });
+  assert.equal(step((await s.check([], 1)).r, "setup").code, 9);
+});
+
+test("AC4 the lockfile of every package manager the base knows starts the setup again", async () => {
+  for (const lock of ["Gemfile.lock", "composer.lock"]) {
+    const s = await vmJob(core({ paths: ["src/**", lock], setup: `mkdir -p built; cat *.lock > built/gems`, test: "! grep -q 2.0 built/gems" }), { files: { [lock]: "1.0\n" } });
+    commit(s.jobWt, { [lock]: "2.0\n" });
+    assert.equal(step((await s.check([], 1)).r, "test").code, 1, lock);
+  }
+});
+
+test("AC15b --full takes no green of a check that did not run every setup", async () => {
+  const s = await vmJob(core({ paths: ["src/**", "schema.txt"], setup: "mkdir -p built; cat schema* > built/client.txt", test: "! grep -q broken built/client.txt" }), { files: { "schema.txt": "fine\n" } });
+  commit(s.jobWt, { "schema.txt": "broken\n" });
+  assert.equal(step((await s.check()).r, "test").layer, "base");
+  assert.equal(step((await s.check(["--full"], 1)).r, "test").code, 1);
+  commit(s.jobWt, { "schema.txt": "fine again\n" });
+  const whole = (await s.check(["--full"])).r;
+  assert.equal(step((await s.check()).r, "test").reused, `check-${whole.n}`, "a smaller check takes what the whole one found");
+});
+
+test("AC15b a second --full runs every setup again while anything still runs: another component may read what it makes", async () => {
+  const web = { paths: ["web/**"], test: "! grep -q broken built/client.txt" };
+  const config = core({ paths: ["src/**"], setup: "mkdir -p built; cp schema.txt built/client.txt" }), all = { ...config, components: { ...config.components, web } };
+  const s = await vmJob(all, { files: { "schema.txt": "fine\n", "web/a.js": "a\n" } });
+  commit(s.jobWt, { "schema.txt": "broken\n" });
+  const reds = (/** @type {any} */ r) => r.steps.filter((/** @type {any} */ st) => st.code !== 0).map((/** @type {any} */ st) => `${st.component} ${st.kind}`);
+  assert.deepEqual(reds((await s.check(["--full"], 1)).r), ["web test"]);
+  const { r } = await s.check(["--full"], 1);
+  assert.deepEqual([reds(r), r.steps.find((/** @type {any} */ st) => st.component === "core" && st.kind === "test").reused], [["web test"], "check-1"]);
+});
+
+test("AC4 a setup script without a dot in its name counts too", async () => {
+  const s = await vmJob(core({ setup: "sh bin/setup" }), { files: { "bin/setup": "true\n" } });
+  commit(s.jobWt, { "bin/setup": "exit 9\n" });
+  assert.equal(step((await s.check([], 1)).r, "setup").code, 9);
+});
+
+test("a setup whose files git does not ignore is not done after --full either", async () => {
+  const s = await vmJob(core({ setup: "cp src/*.txt . 2>/dev/null || true" }));
+  commit(s.jobWt, { "src/new.txt": "x\n" });
+  assert.deepEqual((await s.check(["--full"])).r.stray.map((/** @type {any} */ x) => x.files), [["new.txt"]]);
+  commit(s.jobWt, { "src/more.txt": "x\n" });
+  assert.equal(step((await s.check()).r, "setup").reused, undefined);
+});
+
+test("AC1 a VM that msb does not remove at the end of a check keeps its room, and the next command that waits tries again", async () => {
+  const s = await vmJob(core({}));
+  msb.fail("^rm");
+  const { c } = await s.check();
+  assert.match(c.errors.join("\n"), /VM fx-\S+ could not be removed.*msb rm -f fx-/);
+  const pool = () => JSON.parse(readFileSync(join(s.home, ".cache/factory/vm/pool.json"), "utf8")).holders.length;
+  assert.equal(pool(), msb.vms().length);
+  assert.ok(pool() > 0);
+  msb.fail("");
+  commit(s.jobWt, { "src/b.ts": "b\n" });
+  await s.check();
+  assertClean(s);
+});
+
+test("AC7 a run ends when the disk of this machine gets full: that is no red step", async () => {
+  const s = await vmJob(core({ test: "touch $HOME/began; sleep 20" })), c = s.ctx();
+  let free = 100;
+  c.freeDiskGb = async () => free;
+  c.every = (_, fn) => { const t = setInterval(() => { if (msb.vms().some((name) => existsSync(msb.file("vms", name, "fx/home/began")))) free = 4; void fn(); }, 20); return () => clearInterval(t); };
+  assert.equal(await main(["check", "001-export", "--json"], c), 3);
+  assert.match(lastJson(c).error, /only 4 GB are free/);
+  assertClean(s);
 });

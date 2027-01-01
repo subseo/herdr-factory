@@ -307,3 +307,24 @@ test("queue AC8 --rerun on without an offer, or over a command of the project's 
     assert.equal(head(s.repo), before);
   }
 });
+
+test("AC4 config --vm changes the network and the size of the build VM, one commit each, also while vm is off", async () => {
+  const s = await repoWith(JSON.stringify({ ...FULL, vm: { on: false, image: "debian:trixie" } }, null, 2) + "\n"), before = head(s.repo);
+  const r = await run(s, ["--vm", "network=off"]);
+  assert.deepEqual([r.code, r.data.network], [0, "off"]);
+  assert.equal(git(s.repo, "log", "-1", "--format=%s").toString().trim(), "chore(factory): vm network off");
+  assert.equal((await run(s, ["--vm", "build=medium"])).code, 0);
+  assert.deepEqual(JSON.parse(readFileSync(join(s.repo, "factory/project.json"), "utf8")).vm, { on: false, image: "debian:trixie", network: "off", buildSize: "medium" });
+  assert.equal(git(s.repo, "rev-list", "--count", `${before}..HEAD`).toString().trim(), "2");
+  assert.equal((await run(s, ["--vm", "build=medium"])).data.commit, null);
+  for (const bad of ["network=x", "build=huge", "on=true", "network"]) assert.equal((await run(s, ["--vm", bad])).code, 2, bad);
+  assert.equal((await run(await repoWith(), ["--vm", "network=off"])).code, 2, "no vm");
+});
+
+test("AC4 config --size also sets a size while vm is off, as the band offers it", async () => {
+  const s = await repoWith(JSON.stringify({ ...FULL, vm: { on: false, image: "debian:trixie" } }, null, 2) + "\n"), [name, c] = Object.entries(FULL.components).find(([, c]) => /** @type {any} */ (c).test) ?? [];
+  assert.ok(name && c);
+  const { code } = await run(s, ["--size", `${name}.test=large`]);
+  assert.equal(code, 0);
+  assert.equal(JSON.parse(readFileSync(join(s.repo, "factory/project.json"), "utf8")).components[name].size.test, "large");
+});

@@ -17,6 +17,12 @@ if (program === "systemd-run") {
   const r = spawnSync(args[at], args.slice(at + 1), { stdio: "inherit" });
   process.exit(r.status ?? 1);
 }
+// Only the sizes a test has set; else the real one.
+if (program === "du") {
+  const kb = read(join(state, "du"), null), r = kb === null ? spawnSync("/usr/bin/du", args, { stdio: "inherit" }) : null;
+  if (r) process.exit(r.status ?? 1);
+  end(0, `${kb}\t${args.at(-1)}`);
+}
 if (program === "df") end(0, `Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda 9999999 ${read(join(state, "df"), 1_000_000)} ${read(join(state, "df-free"), 9_000_000)} 1% /`);
 if (program !== "msb") process.exit(0); // systemctl, useradd, chown, setcap …
 appendFileSync(join(state, "calls.jsonl"), `${JSON.stringify(args)}\n`);
@@ -38,18 +44,26 @@ const [first, second] = args, group = first === "snapshot";
 const { opts, rest, command } = parse(args.slice(group ? 2 : 1), VALUES);
 
 if (first === "--version") end(0, `msb ${process.env.FAKE_MSB_VERSION ?? "0.8.7"}`);
+if (group && second === "ls" && rest[0]) {
+  if (!existsSync(layer(rest[0]))) end(1, "error: io error: No such file or directory (os error 2)");
+  end(0, JSON.stringify([{ name: "one", artifact_path: layer(rest[0]) }]));
+}
 if (group && second === "ls") end(0, JSON.stringify(readdirSync(join(state, "layers")).map((name) => ({ name, count: 1 }))));
 if (group && second === "create") {
   if (existsSync(layer(rest[0]))) end(1, "error: snapshot group exists");
   if (!existsSync(vm(opts["--sandbox"][0]))) end(1, "error: sandbox not found");
   mkdirSync(layer(rest[0]), { recursive: true });
   copy(join(vm(opts["--sandbox"][0]), "root"), join(layer(rest[0]), "root"));
+  writeFileSync(join(layer(rest[0]), "parents.json"), JSON.stringify(read(join(vm(opts["--sandbox"][0]), "meta.json"), {}).parents ?? []));
   // What is mounted is no part of a disk.
   for (const m of ["src", "objects"]) rmSync(join(layer(rest[0]), "root/fx", m), { recursive: true, force: true });
   end(0);
 }
 if (group && second === "remove") {
-  if (!existsSync(layer(rest[0]))) end(1, "error: snapshot group not found");
+  if (!existsSync(layer(rest[0]))) end(1, "error: io error: No such file or directory (os error 2)");
+  // msb keeps the history of every snapshot that is left.
+  const on = readdirSync(join(state, "layers")).find((name) => read(join(layer(name), "parents.json"), []).includes(rest[0]));
+  if (on) end(1, `error: snapshot integrity check failed: cannot remove snapshot group: surviving checkpoint ${on} depends on its history`);
   rmSync(layer(rest[0]), { recursive: true, force: true });
   end(0);
 }
@@ -71,7 +85,7 @@ if (first === "create") {
     }
     else symlinkSync(host, to);
   }
-  writeFileSync(join(vm(name), "meta.json"), JSON.stringify({ at: new Date().toISOString(), args }));
+  writeFileSync(join(vm(name), "meta.json"), JSON.stringify({ at: new Date().toISOString(), args, parents: from ? [from, ...read(join(layer(from), "parents.json"), [])] : [] }));
   end(0);
 }
 const [name] = rest;

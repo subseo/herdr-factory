@@ -5,9 +5,10 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeCtx } from "./helpers/fake-ctx.js";
-import { createVm, vmHome } from "../src/vm.js";
+import { createVm, sweepVms, vmHome } from "../src/vm.js";
+import { withLock } from "../src/lock.js";
 import { installMsb } from "./helpers/vm-setup.js";
-import { machineShare, poolState, roomFor, sizeOf, takeRoom } from "../src/vm-pool.js";
+import { machineShare, vmOfMachine, poolState, roomFor, sizeOf, takeRoom } from "../src/vm-pool.js";
 import { validateConfig } from "../src/config.js";
 import { makeRepo } from "./helpers/git-repo.js";
 import { machineChecks } from "../src/running-checks.js";
@@ -28,6 +29,12 @@ function setup({ cores = 24, memoryGb = 62, freeGb, vm } = {}) {
   const take = (job, size, more = {}) => takeRoom(ctx, { size, owner: { project: "/p", job, task: null, rank: 2, since: 1, ...more } });
   return { home, ctx, take };
 }
+/** Changes every holder, under the lock: who waits writes the same file. @param {ReturnType<typeof fakeCtx>} ctx @param {(holder: any) => void} change */
+const editPool = (ctx, change) => withLock(join(vmHome(ctx), "pool.json.lock"), async () => {
+  const file = join(vmHome(ctx), "pool.json"), pool = JSON.parse(readFileSync(file, "utf8"));
+  pool.holders.forEach(change);
+  writeFileSync(file, JSON.stringify(pool));
+}, "locked");
 /** Has it its room by now? @param {Promise<any>} wait */
 async function state(wait) {
   let got = false;
@@ -73,7 +80,7 @@ test("AC6 pool: never more than the share is out, and a room that comes back goe
   const third = await three;
   assert.deepEqual((await poolState(ctx)).running.map((r) => [r.job, r.cores]), [["1", 8], ["3", 4]]);
   await Promise.all([one, third].map((r) => r.release()));
-  assert.deepEqual(await poolState(ctx), { running: [], waiting: [] });
+  assert.deepEqual(await poolState(ctx), { running: [], waiting: [], left: [] });
 });
 
 test("AC6 pool: nobody overtakes the first in line, however small", async () => {
@@ -140,7 +147,7 @@ test("pool: a VM waits for memory the machine does not have now, unless no other
   const { take } = setup({ freeGb: () => free });
   const one = await take("1", "medium"), two = take("2", "medium");
   assert.equal(await state(two), false);
-  free = 9;
+  free = 17;
   await two;
   await one.release();
 });
@@ -213,4 +220,123 @@ test("AC6 pool: the room of a killed command is given only when its VM is gone t
   assert.deepEqual(msb.vms(), []);
   await next.release();
   await room.release();
+});
+
+test("AC6 pool: the room of a killed command stays taken while msb cannot remove its VM, and the waiter says so once", async () => {
+  const s = setup({ cores: 18 }), dead = { pid: 1, boot: "another boot", ns: null, start: null }, name = "fx-abcd1234-0123456789", src = join(s.home, "src");
+  mkdirSync(src);
+  const room = await s.take("1", "large"), pool = join(vmHome(s.ctx), "pool.json");
+  await createVm(s.ctx, { name, room: room.token, from: { image: "x", diskGb: 10 }, cores: 1, memoryGb: 1, minutes: 5, network: "off", src, objects: src });
+  // Of another command that ended at the same time: its VM is gone, so its room is free.
+  await s.take("3", "small");
+  const edit = (/** @type {object} */ more) => editPool(s.ctx, (h) => Object.assign(h, { id: dead }, more));
+  await edit({});
+  writeFileSync(join(vmHome(s.ctx), "vms", `${name}.json`), JSON.stringify({ ...dead, room: room.token }));
+  msb.fail("^rm");
+  const next = s.take("2", "large");
+  assert.equal(await state(next), false);
+  assert.equal(s.ctx.errors.filter((e) => e.includes(`msb rm -f ${name}`)).length, 1);
+  assert.deepEqual(JSON.parse(readFileSync(pool, "utf8")).holders.map((/** @type {any} */ h) => h.job), ["1"]);
+  // At the end of its longest life the VM is gone by itself.
+  await edit({ until: 1 });
+  await (await next).release();
+  msb.fail("");
+  await room.release();
+  await sweepVms(s.ctx);
+});
+
+test("AC1 the machine's settings: a key nobody knows is an error, and the free disk has a default", async () => {
+  assert.equal((await vmOfMachine(setup().ctx)).minFreeDiskGb, 20);
+  assert.equal((await vmOfMachine(setup({ vm: { minFreeDiskGb: 50 } }).ctx)).minFreeDiskGb, 50);
+  await assert.rejects(machineShare(setup({ vm: { memory: 8 } }).ctx), /settings\.json: vm has no "memory"/);
+});
+
+test("AC2 pool: who waits follows a share that changes, and a broken file meanwhile changes nothing", async () => {
+  const s = setup({ vm: {} }), first = await s.take("1", "large"), wait = s.take("2", "large");
+  assert.equal(await state(wait), false);
+  writeFileSync(join(s.home, ".config/factory/settings.json"), "{");
+  assert.equal(await state(wait), false);
+  settings(s.home, { vm: { cores: 20, memoryGb: 40 } });
+  const second = await wait;
+  assert.equal(second.cores, 8);
+  const third = s.take("3", "large");
+  assert.equal(await state(third), false);
+  settings(s.home, { vm: { cores: 4, memoryGb: 8 } });
+  // A look that has begun ends with what it has read.
+  while ((await poolState(s.ctx)).waiting[0]?.cores !== 4) await new Promise((r) => { setTimeout(r, 2); });
+  await first.release();
+  assert.equal(await state(third), false, "the second has more than the share is now");
+  await second.release();
+  assert.deepEqual([(await third).cores, (await third).memoryGb], [4, 8]);
+  await (await third).release();
+});
+
+test("AC5 pool: memory a new VM has not touched yet is not given a second time", async () => {
+  const s = setup({ freeGb: () => 13 }), one = await s.take("1", "large"), wait = s.take("2", "medium");
+  assert.equal(await state(wait), false, "13 GB are free, and 12 of them are the first one's");
+  await editPool(s.ctx, (h) => { h.began -= 3 * 60_000; });
+  await (await wait).release();
+  await one.release();
+});
+
+test("AC6 pool: single tests one after the other do not hold up a merging job", async () => {
+  const s = setup(), quick = (/** @type {string} */ job) => takeRoom(s.ctx, { size: "medium", orSmall: true, quick: true, owner: { project: "/p", job, task: null, rank: 2, since: 1 } });
+  const held = [await quick("a"), await quick("b"), await quick("c")];
+  assert.deepEqual(held.map((h) => h.size), ["medium", "medium", "medium"], "nobody else waits");
+  const merging = s.take("m", "large", { rank: 1, since: 9 });
+  assert.equal(await state(merging), false);
+  const next = [quick("d"), quick("e")];
+  await held[0].release();
+  await held[1].release();
+  await (await merging).release();
+  for (const r of next) await (await r).release();
+  await held[2].release();
+});
+
+/** A single test (`factory test`) that would like a medium VM and takes a small one. @param {ReturnType<typeof setup>} s @param {string} job */
+const single = (s, job) => takeRoom(s.ctx, { size: "medium", orSmall: true, quick: true, owner: { project: "/p", job, task: null, rank: 2, since: 1 } });
+/** Does it wait in line? @param {ReturnType<typeof setup>} s @param {string} job */
+const inLine = async (s, job) => { for (let i = 0; i < 500 && !(await poolState(s.ctx)).waiting.some((w) => w.job === job); i++) await new Promise((r) => { setTimeout(r, 2); }); };
+
+test("AC6 pool: a single test in the place kept for it takes nothing from the checks", async () => {
+  const s = setup(), held = [await s.take("a", "large"), await s.take("b", "small"), await takeRoom(s.ctx, { size: "small", quick: true, owner: { project: "/p", job: "q", task: null, rank: 2, since: 1 } })];
+  const merging = s.take("m", "medium", { rank: 1 });
+  assert.equal(await state(merging), true, "8 + 2 + 4 are the 14 of the checks");
+  for (const r of [...held, await merging]) await r.release();
+});
+
+test("AC6 pool: while that place is taken the next single test waits behind a merging job", async () => {
+  const s = setup(), held = [await s.take("a", "large"), await s.take("b", "medium"), await s.take("c", "small")], first = single(s, "q1");
+  assert.equal((await first).size, "small");
+  const merging = s.take("m", "medium", { rank: 1 });
+  await inLine(s, "m");
+  const next = single(s, "q2");
+  await inLine(s, "q2");
+  await held[1].release();
+  assert.equal(await state(merging), true);
+  assert.equal(await state(next), false);
+  await (await first).release();
+  assert.equal((await next).size, "small", "now the place is free");
+  for (const r of [held[0], held[2], await merging, await next]) await r.release();
+});
+
+test("AC6 pool: before others that wait a single test gets a small VM, also when a larger one would fit", async () => {
+  const s = setup(), held = [await s.take("a", "large"), await s.take("b", "small")], waits = s.take("m", "large", { rank: 1 });
+  await inLine(s, "m");
+  const test = await single(s, "q");
+  assert.equal(test.size, "small");
+  await held[0].release();
+  for (const r of [held[1], test, await waits]) await r.release();
+});
+
+test("AC6 pool: a share too small to keep a place lets single tests in after merging jobs and before the rest", async () => {
+  const s = setup({ vm: { cores: 4, memoryGb: 8 } }), held = await s.take("a", "medium");
+  /** @type {string[]} */
+  const order = [];
+  const wait = (/** @type {string} */ name, /** @type {Promise<any>} */ room) => room.then(async (r) => { order.push(name); await r.release(); });
+  const all = [wait("check", s.take("c", "medium")), wait("test", single(s, "q")), wait("merging", s.take("m", "medium", { rank: 1 }))];
+  for (const job of ["c", "q", "m"]) await inLine(s, job);
+  await held.release();
+  await Promise.all(all);
+  assert.deepEqual(order, ["merging", "test", "check"]);
 });

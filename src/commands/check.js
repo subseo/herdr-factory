@@ -49,8 +49,8 @@ import { muchTemp } from "../step-times.js";
  *  @typedef {{code: number, seconds: number, timedOut?: true, tooMuch?: true, flaky?: {code: number}, retried?: true, firstCode?: number, runs?: number[], whole?: boolean} & import("../ram-temp.js").RamUse} StepRun */
 /** A step of the result: one that ran has `queue` (null: it took no slot) and `waitedMs`, one from an earlier check `reused`.
  *  @typedef {Step & StepRun & {queue?: import("../config.js").Queue|null, waitedMs?: number, reused?: string, byKey?: true} & VmRun} StepResult */
-/** Only of a step in a VM. `layer`: the kind of layer its check started from, `base` its base, `system` what is in it (src/vm-layers.js); `changed`: the tracked files it wrote.
- *  @typedef {{place?: "vm", layer?: import("../vm-layers.js").Layer["kind"], base?: string, system?: string, size?: import("../config.js").Size, cores?: number, memoryGb?: number,
+/** Only of a step in a VM. `layer`: the kind of layer its check started from, `base` its base, `system` what is in it (src/vm-layers.js), `allSetups`: every setup ran in it for this check (--full); `changed`: the tracked files it wrote.
+ *  @typedef {{place?: "vm", layer?: import("../vm-layers.js").Layer["kind"], base?: string, system?: string, allSetups?: true, size?: import("../config.js").Size, cores?: number, memoryGb?: number,
  *    changed?: string[]} & import("../vm-limits.js").Use} VmRun */
 /** @typedef {import("../check-partial.js").Code} Code */
 /** @typedef {import("../rerun.js").SecondRun} SecondRun */
@@ -99,8 +99,8 @@ register("check", {
     // The checked code defines its commands; factory gate refuses a job that weakens main's.
     const config = await loadJobConfig(repo, dir);
     const last = full ? await lastFullCheck(jp.dir, prefix) : null;
-    // A check on uncommitted changes is never reused: factory merge does not take it.
-    if (last?.ok && last.clean === true && last.head === head && last.tree === await fingerprint(ctx, dir))
+    // Green in a VM says nothing of this machine. A check on uncommitted changes is never reused: factory merge does not take it.
+    if (last?.ok && last.place !== "vm" && last.clean === true && last.head === head && last.tree === await fingerprint(ctx, dir))
       return { data: { skipped: `already checked at ${head.slice(0, 7)} (${prefix}${last.n}.json)`, head, ok: true },
         text: `already checked at ${head.slice(0, 7)}: ${prefix}${last.n}.json is green` };
 

@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { main } from "../src/cli.js";
 import { commit, git, writeFiles } from "./helpers/git-repo.js";
 import { lastJson, patchJob } from "./helpers/job-setup.js";
-import { assertClean, core, msb, starts, vmJob } from "./helpers/vm-job.js";
+import { VM, assertClean, core, msb, starts, vmJob } from "./helpers/vm-job.js";
 
 /** @param {Awaited<ReturnType<typeof vmJob>>} s @param {string[]} args @param {number} [code] */
 async function run(s, args, code = 0) {
@@ -176,4 +176,35 @@ test("a job folder that is a link gets nothing of a check", async () => {
   symlinkSync(real, s.jobDir);
   assert.equal(await main(["check", "001-export"], s.ctx()), 3);
   assert.equal(existsSync(join(real, "check-1.log")), false);
+});
+
+test("AC3 main turns vm off: a job that had it from there runs on this machine and says so, one that turns it on itself stays in VMs", async () => {
+  const off = (/** @type {object} */ vm = {}) => JSON.stringify({ ...core({}), vm: { on: false, ...VM, ...vm } }), s = await vmJob(core({}));
+  commit(s.repo, { "factory/project.json": off() });
+  for (const args of [["check", "001-export"], ["test", "001-export", "--", "true"]]) {
+    const { r, c } = await run(s, args);
+    assert.notEqual(r.place, "vm");
+    assert.match(c.errors.join("\n"), /main branch has turned `vm` off/);
+  }
+  const own = await vmJob(/** @type {any} */ (JSON.parse(off({ network: "off", env: ["TOKEN"] }))));
+  commit(own.jobWt, { "factory/project.json": JSON.stringify(core({})) });
+  const from = msb.calls().length;
+  assert.equal((await run(own, ["check", "001-export"])).r.place, "vm");
+  const nets = msb.calls().slice(from).filter((a) => a[0] === "create").map((a) => a[a.indexOf("--net") + 1]);
+  assert.equal(nets.at(-1), "none", "main's network, also while it is off");
+});
+
+test("a tag that is called as the main branch changes nothing for a job that turned vm off", async () => {
+  const s = await vmJob(core({}));
+  commit(s.jobWt, { "factory/project.json": JSON.stringify({ ...core({}), vm: undefined }) });
+  git(s.repo, "tag", "main", git(s.repo, "commit-tree", "-m", "x", git(s.repo, "write-tree").trim()).trim());
+  assert.match((await run(s, ["check", "001-export"], 3)).r.error, /has turned `vm` off/);
+});
+
+test("main turns vm off: a whole check on this machine does not take the green one of the VMs", async () => {
+  const s = await vmJob(core({}));
+  await run(s, ["check", "001-export", "--full"]);
+  commit(s.repo, { "factory/project.json": JSON.stringify({ ...core({}), vm: { on: false, ...VM } }) });
+  const { r } = await run(s, ["check", "001-export", "--full"]);
+  assert.deepEqual([r.skipped, r.place, r.steps.length > 0], [undefined, undefined, true]);
 });

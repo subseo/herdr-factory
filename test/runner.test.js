@@ -198,3 +198,12 @@ test("AC14 a check does not wait for a runner that is itself still in line", asy
   assert.deepEqual([await check, await runner], [0, 0]);
   assertClean(s);
 });
+
+test("AC3 the runner does nothing while main has vm off", async () => {
+  const s = await runnerJob();
+  await s.task("t1-a", { "src/a.ts": "a\n", "lib/a.ts": "a\n" });
+  commit(s.repo, { "factory/project.json": JSON.stringify({ ...config(), vm: { on: false, ...VM } }) });
+  const ctx = s.ctx();
+  await main(["runner", "--json"], ctx);
+  assert.equal(s.ran(), 0);
+});

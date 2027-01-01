@@ -340,7 +340,7 @@ test("presets AC4 --preset with the active name writes nothing", async () => {
 test("presets AC4 --pi and --preset together is wrong usage", async () => {
   const s = setup({ settings: { pi: true }, presets: DEEPSEEK });
   assert.equal(await main(["settings", "--pi", "on", "--preset", "DeepSeek"], s.c), 2);
-  assert.match(s.all(), /give only one of --pi, --preset, --resume and --design-canvas/);
+  assert.match(s.all(), /give only one of --pi, --preset, --resume, --design-canvas and --vm-…/);
   assert.ok(s.all().includes("factory settings [--pi on|off] [--preset <name> [--project]]"));
   assert.deepEqual(s.piCalls(), []);
 });
@@ -581,7 +581,7 @@ test("resume AC7 --resume with --pi or --preset is wrong usage", async () => {
   for (const args of [["--resume", "on", "--pi", "on"], ["--resume", "on", "--preset", "x"]]) {
     const s = setup({ settings: { pi: false } });
     assert.equal(await main(["settings", ...args], s.c), 2, args.join(" "));
-    assert.match(s.all(), /give only one of --pi, --preset, --resume and --design-canvas/);
+    assert.match(s.all(), /give only one of --pi, --preset, --resume, --design-canvas and --vm-…/);
     assert.ok(s.all().includes("factory settings [--pi on|off] [--preset <name> [--project]] [--resume on|off] [--design-canvas on|off]"));
     assert.deepEqual(s.piCalls(), []);
   }
@@ -634,4 +634,43 @@ test("design canvas: without flags the output has a Design canvas: off line", as
   const s = setup({ settings: { pi: false } });
   assert.equal(await main(["settings"], s.c), 0);
   assert.match(s.all(), /Design canvas: off/);
+});
+
+test("AC1 --vm-cores, --vm-memory and --vm-free-disk write what the VMs may use, default takes it away again", async () => {
+  const s = setup({ settings: { resume: true, other: 1 } });
+  assert.equal(await main(["settings", "--vm-cores", "20", "--json"], s.c), 0);
+  assert.deepEqual([s.saved(), lastJson(s.c).vm], [{ resume: true, other: 1, vm: { cores: 20 } }, { cores: 20, memoryGb: 31, minFreeDiskGb: 20 }]);
+  await main(["settings", "--vm-memory", "40"], s.c);
+  await main(["settings", "--vm-free-disk", "50"], s.c);
+  assert.deepEqual(s.saved().vm, { cores: 20, memoryGb: 40, minFreeDiskGb: 50 });
+  assert.match(s.all(), /20 of 24 cores.*40 of 62 GB.*50 GB/);
+  for (const flag of ["--vm-cores", "--vm-memory", "--vm-free-disk"]) assert.equal(await main(["settings", flag, "default"], s.c), 0);
+  assert.deepEqual(s.saved(), { resume: true, other: 1 });
+});
+
+test("AC1 a setting that is made while pi-code installs is kept", async () => {
+  const s = setup({ settings: { other: 1 }, pi: { install: () => {
+    writeFileSync(s.file, JSON.stringify({ other: 1, vm: { cores: 10 } }));
+    return { code: 0, stdout: "", stderr: "" };
+  } } });
+  assert.equal(await main(["settings", "--pi", "on"], s.c), 0);
+  assert.deepEqual(s.saved(), { other: 1, vm: { cores: 10 }, pi: true, piCodeByFactory: true });
+});
+
+test("AC1 --vm-…: what the machine does not have, or is too little for a small VM, is exit 2 and writes nothing", async () => {
+  const s = setup();
+  for (const args of [["--vm-cores", "1"], ["--vm-cores", "25"], ["--vm-cores", "x"], ["--vm-memory", "3"], ["--vm-memory", "63"], ["--vm-free-disk", "9"], ["--vm-cores", "4", "--resume", "on"], ["--vm-cores", "4", "--vm-memory", "8"]])
+    assert.equal(await main(["settings", ...args], s.c), 2, args.join(" "));
+  assert.equal(s.saved(), undefined);
+});
+
+test("AC1 settings without flags says what the VMs may use; a broken vm says what is wrong", async () => {
+  const s = setup();
+  await main(["settings"], s.c);
+  assert.match(s.all(), /VMs of this machine: 16 of 24 cores, 31 of 62 GB/);
+  const broken = setup({ settings: { vm: { memory: 8 } } });
+  assert.equal(await main(["settings"], broken.c), 0);
+  assert.match(broken.all(), /vm has no "memory"/);
+  assert.equal(await main(["settings", "--vm-cores", "8"], broken.c), 1);
+  assert.deepEqual(broken.saved(), { vm: { memory: 8 } });
 });

@@ -3,6 +3,7 @@
 import { join } from "node:path";
 import { FactoryError } from "./errors.js";
 import { readText, writeJsonAtomic } from "./files.js";
+import { withLock } from "./lock.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /**
@@ -32,8 +33,15 @@ export async function readUserSettings(ctx) {
   return /** @type {UserSettings} */ (value);
 }
 
-/** The caller passes the read object with changed fields, so unknown fields stay. @param {Ctx} ctx @param {UserSettings} settings */
-export const writeUserSettings = (ctx, settings) => writeJsonAtomic(userSettingsPath(ctx), settings);
+/**
+ * Changes the settings as they are now: two commands may write one after the other, and what one read before is old then. A `change` that returns what it got writes nothing.
+ * @param {Ctx} ctx @param {(now: UserSettings) => UserSettings|Promise<UserSettings>} change @returns {Promise<{after: UserSettings, changed: boolean}>}
+ */
+export const changeUserSettings = (ctx, change) => withLock(`${userSettingsPath(ctx)}.lock`, async () => {
+  const before = await readUserSettings(ctx), after = await change(before), changed = JSON.stringify(after) !== JSON.stringify(before);
+  if (changed) await writeJsonAtomic(userSettingsPath(ctx), after);
+  return { after, changed };
+}, "another factory command is changing the settings: run this again");
 
 /**
  * The settings and their hints from one read: [] once `pi` is a boolean, [SETTINGS_HINT] without a

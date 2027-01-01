@@ -16,6 +16,7 @@ import { openQuestions } from "../questions.js";
 import { repoRoot } from "../repo.js";
 import { duration, measuredSteps, MIN_RUNS } from "../step-queue.js";
 import { readUserSettings } from "../user-settings.js";
+import { vmPage } from "../vm-page.js";
 
 const NOT_MANAGER = { data: { manager: false }, text: "" };
 
@@ -95,8 +96,8 @@ async function stepSettings(repo, config) {
 
 register("band", {
   summary: "Everything the factory band draws (for the Claude Code plugin; use --json)",
-  usage: "factory band [--steps] [--json]",
-  options: { steps: { type: "boolean" } },
+  usage: "factory band [--steps] [--vms] [--json]",
+  options: { steps: { type: "boolean" }, vms: { type: "boolean" } },
   async run(ctx, { values }) {
     const terminal = ctx.env.HC_TERMINAL_ID;
     if (!terminal) return NOT_MANAGER;
@@ -120,6 +121,8 @@ register("band", {
           // Reads the results of every check: only while the Settings tab is open.
           ...(values.steps ? await stepSettings(repo, config) : {}) },
         questions: await openQuestions(ctx, repo, board, now),
+        // As the steps: only while its tab is open.
+        ...(values.vms ? { vms: await vmPage(ctx, repo, config) } : {}),
         undelivered: status.undelivered, commands: MANAGER_COMMANDS };
       return { data, text: data.summary || "no active jobs" };
     } catch (e) {

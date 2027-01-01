@@ -1,6 +1,7 @@
 // What a VM gets before the steps run in it: the user, the tools (`vm.setup`), the services (`vm.start`) and each component's setup.
 import { createHash } from "node:crypto";
 import { appendFile } from "node:fs/promises";
+import { posix } from "node:path";
 import { componentsFor } from "./affected.js";
 import { isManifest } from "./config.js";
 import { FactoryError } from "./errors.js";
@@ -8,7 +9,7 @@ import { oneLine } from "./files.js";
 import { loggedRun } from "./job-command.js";
 import { STEP_ENV } from "./prepare.js";
 import { GUEST, VM_USER, createVm, runInVm } from "./vm.js";
-import { limitText, withLimits } from "./vm-limits.js";
+import { limitText, withLimits, withSpace } from "./vm-limits.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./config.js").VmSettings} VmSettings */
@@ -17,7 +18,7 @@ import { limitText, withLimits } from "./vm-limits.js";
 /** A setup may load a whole browser. */
 const SETUP_MS = 60 * 60_000;
 /** Files beside the manifests that say what a setup installs. */
-const TOOL_FILES = /(^|\/)(requirements[\w.-]*\.txt|rust-toolchain(\.toml)?|\.nvmrc|\.node-version|\.python-version|\.tool-versions|mise\.toml|pnpm-workspace\.yaml|\.npmrc|gradle\.lockfile)$/;
+const TOOL_FILES = /(^|\/)(requirements[\w.-]*\.txt|Gemfile(\.lock)?|composer\.(json|lock)|rust-toolchain(\.toml)?|\.nvmrc|\.node-version|\.python-version|\.tool-versions|mise\.toml|pnpm-workspace\.yaml|\.npmrc|gradle\.lockfile)$/;
 
 /** The user, the folders and git's settings. The image has perhaps a user with this id: then that one it is. */
 const PREPARE = `set -e
@@ -47,11 +48,11 @@ export const fullText = (vm) => `the disk of the VM is full (${vm.diskGb} GB): r
 export async function vmRun(ctx, name, command, { log, label, vm, root = vm.user === "root", env, limit, ...opts }) {
   if (label !== null) await appendFile(log, `\n$ ${command}  [${label}]\n`);
   let last = "";
-  const run = (/** @type {object} */ limits = {}) => loggedRun(ctx, command, { cwd: GUEST.work, logFile: log, env: { ...guestEnv(ctx, vm), ...env }, ...opts, ...limits }, async (c, o) => {
+  const run = (/** @type {{timeoutMs?: number, endWhen?: Promise<unknown>}} */ limits = {}) => withSpace(ctx, limits.endWhen ?? opts.endWhen, (endWhen) => loggedRun(ctx, command, { cwd: GUEST.work, logFile: log, env: { ...guestEnv(ctx, vm), ...env }, ...opts, ...limits, endWhen }, async (c, o) => {
     const r = await runInVm(ctx, name, c, { ...o, root });
     last = oneLine((r.stderr.trim() || r.stdout.trim()).split("\n").at(-1) ?? "").slice(0, 300);
     return r;
-  });
+  }));
   /** @type {Awaited<ReturnType<typeof run>> & import("./vm-limits.js").Use} */
   const ended = limit ? await withLimits(ctx, name, limit, run) : await run();
   if (ended.limit) await appendFile(log, `# time limit: ended ${limitText({ limit: ended.limit, cores: limit?.cores }, limit?.together ?? limit?.minutes ?? 0, limit?.together !== undefined)}\n`);
@@ -92,11 +93,16 @@ export async function installTools(ctx, name, vm, log) {
 }
 
 /**
- * A key per component with a setup: its command and the files that say what it installs. Equal: what it installed is still right.
+ * A key per component with a setup: its command and the files that say what it installs: manifests, and those the command names, such as its script.
+ * Equal: what it installed is most likely still right. It may read others too, so a --full check runs every setup.
  * @param {ProjectConfig} config @param {Map<string, string>} files of the code @returns {Record<string, string>}
  */
 export function setupKeys(config, files) {
-  const told = [...files].filter(([path]) => isManifest(path) || TOOL_FILES.test(path)).sort(([a], [b]) => a < b ? -1 : 1);
+  const all = [...files].sort(([a], [b]) => a < b ? -1 : 1), told = all.filter(([path]) => isManifest(path) || TOOL_FILES.test(path));
+  // `install` in "pnpm install" is no file, `setup` in "sh bin/setup" is one.
+  const words = (/** @type {string} */ command) => new Set(command.split(/[\s"'`=;|&()<>]+/).filter((word) => /[./]/.test(word) || files.has(word)).map((word) => posix.basename(word)));
+  // Wherever it lies: a script may belong to no component.
+  const named = (/** @type {string} */ setup) => { const names = words(setup); return all.filter(([path]) => names.has(posix.basename(path))); };
   return Object.fromEntries(Object.entries(config.components).flatMap(([name, { setup }]) => setup === null ? []
-    : [[name, createHash("sha256").update(JSON.stringify([setup, told.filter(([path]) => componentsFor(config, [path]).includes(name))])).digest("hex")]]));
+    : [[name, createHash("sha256").update(JSON.stringify([setup, told.filter(([path]) => componentsFor(config, [path]).includes(name)), named(setup)])).digest("hex")]]));
 }

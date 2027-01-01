@@ -1,7 +1,7 @@
 // factory band --json: one read call for the band in the manager's terminal (factory band spec, E; AC9).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main } from "../src/cli.js";
@@ -185,4 +185,32 @@ test("queue AC10 no results, broken ones or a broken package.json leave the rest
   assert.deepEqual((await settingsOf(s, "--steps")).steps[0], { component: "core", kind: "test", queue: "long", time: "5 s", fits: "short" });
   rmSync(join(s.repo, "factory/jobs"), { recursive: true });
   assert.deepEqual((await settingsOf(s, "--steps")).steps.map((/** @type {any} */ x) => [x.queue, x.time, x.fits]), [["long", null, null], ["mid", null, null], ["long", null, null]]);
+});
+
+// ---- VMs tab spec, AC 8: only with --vms
+
+test("AC8 band --vms has what the VMs of the machine may use and use, and how this project uses them", async () => {
+  const s = await stepsRepo(), ask = async () => { const c = s.ctx(); assert.equal(await main(["band", "--vms", "--json"], c), 0); return lastJson(c); };
+  const plain = await ask();
+  assert.equal(plain.vms.project, null, "no vm in project.json");
+  assert.deepEqual(plain.vms.machine, { cores: { n: 16, least: 2, most: 24, isDefault: true, used: 0 }, memoryGb: { n: 31, least: 4, most: 62, isDefault: true, used: 0 },
+    minFreeDiskGb: { n: 20, least: 10, most: null, isDefault: true }, freeDiskGb: 100, running: 0, waiting: 0, keepsRoom: true, layersGb: 0 });
+  const file = join(s.repo, "factory/project.json"), config = JSON.parse(readFileSync(file, "utf8"));
+  config.components.ui.size = { test: "large" };
+  writeFileSync(file, JSON.stringify({ ...config, vm: { on: false, image: "debian:trixie", network: "off" } }));
+  mkdirSync(join(s.home, ".config/factory"), { recursive: true });
+  writeFileSync(join(s.home, ".config/factory/settings.json"), JSON.stringify({ vm: { cores: 20 } }));
+  const { vms } = await ask();
+  assert.deepEqual([vms.machine.cores.n, vms.machine.cores.isDefault, vms.machine.memoryGb.isDefault], [20, false, true]);
+  const { steps, ...project } = vms.project;
+  assert.deepEqual(project, { on: false, network: "off", buildSize: "large", layersGb: 0 });
+  assert.deepEqual(steps.map((/** @type {any} */ x) => [x.component, x.kind, x.size, x.time, x.fits]), [["core", "test", "medium", "5 s", null], ["ui", "test", "large", "48 s", null], ["ui", "e2e", "medium", null, null]]);
+  writeFileSync(join(s.home, ".config/factory/settings.json"), JSON.stringify({ vm: { core: 20 } }));
+  const broken = await ask();
+  assert.match(broken.vms.machine.error, /vm has no "core"/);
+  assert.equal(broken.vms.project.on, false, "the rest stays");
+  writeFileSync(file, JSON.stringify({ ...config, vm: { image: "debian:trixie" } }));
+  const on = await ask();
+  assert.match(on.vms.machine.error, /vm has no "core"/);
+  assert.deepEqual([on.error, on.vms.project.on, on.vms.project.steps.length], [undefined, true, 3]);
 });

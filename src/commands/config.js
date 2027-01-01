@@ -1,7 +1,8 @@
 // factory config: the human changes a setting in factory/project.json with one click in the band: the parallel-job limit, the
-// queue or the VM size of a step, or whether a red e2e step runs only what failed again. Each call rewrites only that value and commits only that
+// queue or the VM size of a step, the network and the build size of the VMs, or whether a red e2e step runs only what failed again. Each call rewrites only that value and commits only that
 // file. Manager only: these are the human's decisions. The manager runs `--queue auto` by itself when factory doctor names it: it only fills in what is missing.
 import { register } from "../cli.js";
+import { NETWORKS, SIZE_KEYS } from "../config.js";
 import { FactoryError } from "../errors.js";
 import { oneLine } from "../files.js";
 import { lastFailed } from "../last-failed.js";
@@ -17,7 +18,7 @@ import { fillQueues, measuredSteps, MIN_RUNS, missingQueues, queuesLine, setQueu
 /** @typedef {import("../config.js").Size} Size */
 /** @typedef {Promise<import("../cli.js").CommandResult>} Result */
 
-const USAGE = "factory config --max-parallel <n> | --queue auto | --queue <component>.<test|e2e>=<short|mid|long> | --size auto | --size <component>.<test|e2e>=<small|medium|large> | --rerun <component>.e2e=<on|off>";
+const USAGE = "factory config --max-parallel <n> | --queue auto | --queue <component>.<test|e2e>=<short|mid|long> | --size auto | --size <component>.<test|e2e>=<small|medium|large> | --vm network=<public|all|off> | --vm build=<small|medium|large> | --rerun <component>.e2e=<on|off>";
 const usage = () => new FactoryError(`usage: ${USAGE}`, 2);
 const short = (/** @type {string} */ commit) => commit.slice(0, 7);
 
@@ -67,7 +68,7 @@ async function allQueues(ctx, repo) {
 
 /** @param {ProjectConfig} config */
 function assertVm(config) {
-  if (!config.vm) throw new FactoryError("factory/project.json has no vm: sizes are for checks in microVMs", 2);
+  if (!config.vm && !config.vmOff) throw new FactoryError("factory/project.json has no vm, and sizes are for checks in microVMs: run factory vm init first", 2);
 }
 
 /** @param {Ctx} ctx @param {string} repo @param {string} component @param {"test"|"e2e"} kind @param {Size} size @returns {Result} */
@@ -97,6 +98,24 @@ async function allSizes(ctx, repo) {
   });
   return { data: { sizes: sizesData(missing), commit },
     text: commit ? `sizes written to factory/project.json (${short(commit)}): ${sizesLine(missing)}` : `no step without a size has ${MIN_RUNS} measured runs, and none is short of memory: nothing changed` };
+}
+
+/** What `--vm` changes: the key in the file and its values. */
+const VM_KEYS = { network: { key: "network", values: /** @type {readonly string[]} */ (NETWORKS) }, build: { key: "buildSize", values: /** @type {readonly string[]} */ (SIZE_KEYS) } };
+
+/** Also while vm is off: it counts from main alone. @param {Ctx} ctx @param {string} repo @param {keyof typeof VM_KEYS} name @param {string} value @returns {Result} */
+async function vmSetting(ctx, repo, name, value) {
+  const { key } = VM_KEYS[name];
+  const { commit } = await commitProjectChange(ctx, repo, (raw, config) => {
+    if (!raw.vm) throw new FactoryError("factory/project.json has no vm: run factory vm init first", 2);
+    const now = config.vm ?? config.vmOff;
+    if (now?.[/** @type {"network"|"buildSize"} */ (key)] === value) return null;
+    raw.vm[key] = value;
+    return `vm ${name} ${value}`;
+  });
+  const what = name === "build" ? `the build VM is ${value}` : `the network of the test VMs is ${value}`;
+  return { data: { [key]: value, commit }, text: !commit ? `${what} already: nothing changed`
+    : `${what} now (${short(commit)}), also for open jobs${name === "network" && value === "off" ? "; setup, gate and build steps still have the internet" : ""}` };
 }
 
 /**
@@ -130,11 +149,11 @@ async function rerun(ctx, repo, component, on) {
 }
 
 register("config", {
-  summary: "Change maxParallel, the queue or the VM size of a check step or the rerun of an e2e step in factory/project.json and commit that one file (manager only)",
+  summary: "Change maxParallel, the queue or the VM size of a check step, the network and build size of the VMs or the rerun of an e2e step in factory/project.json and commit that one file (manager only)",
   usage: USAGE,
-  options: { "max-parallel": { type: "string" }, queue: { type: "string" }, size: { type: "string" }, rerun: { type: "string" } },
+  options: { "max-parallel": { type: "string" }, queue: { type: "string" }, size: { type: "string" }, vm: { type: "string" }, rerun: { type: "string" } },
   async run(ctx, { values }) {
-    const given = Object.entries(values).filter(([key, v]) => ["max-parallel", "queue", "size", "rerun"].includes(key) && v !== undefined);
+    const given = Object.entries(values).filter(([key, v]) => ["max-parallel", "queue", "size", "vm", "rerun"].includes(key) && v !== undefined);
     if (given.length !== 1) throw usage();
     const [option, value] = /** @type {[string, string]} */ (given[0]);
     /** @type {(repo: string) => Result} */
@@ -147,6 +166,10 @@ register("config", {
       const m = /^(.+)\.e2e=(on|off)$/.exec(value);
       if (!m) throw usage();
       change = (repo) => rerun(ctx, repo, m[1], m[2] === "on");
+    } else if (option === "vm") {
+      const [, name, to] = /^(network|build)=(\w+)$/.exec(value) ?? [], of = /** @type {keyof typeof VM_KEYS} */ (name);
+      if (!name || !VM_KEYS[of].values.includes(to)) throw usage();
+      change = (repo) => vmSetting(ctx, repo, of, to);
     } else if (option === "size") {
       const m = /^(.+)\.(test|e2e)=(small|medium|large)$/.exec(value);
       if (value !== "auto" && !m) throw usage();

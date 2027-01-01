@@ -1,7 +1,7 @@
 // src/vm-layers.js: the snapshots checks start from.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { validateConfig } from "../src/config.js";
@@ -9,15 +9,14 @@ import { FactoryError } from "../src/errors.js";
 import { fakeCtx } from "./helpers/fake-ctx.js";
 import { commit, git, makeRepo } from "./helpers/git-repo.js";
 import { installMsb } from "./helpers/vm-setup.js";
-import { layersOf, dropLayers, keepLayer, sweepLayers, useLayer } from "../src/vm-layers.js";
+import { allLayers, layersOf, dropLayers, keepLayer, layersGb, sweepLayers, useLayer } from "../src/vm-layers.js";
 import { createVm, newVmName, removeVm, runInVm } from "../src/vm.js";
 
 const msb = installMsb();
 const PROJECT = { version: 1, vm: { image: "debian:trixie", setup: ["echo tools >> /fx/tools"], diskGb: 20 },
   components: { core: { paths: ["src/**", "package-lock.json"], setup: "echo setup >> /fx/work/setup.log", build: "cat src/a.js >> /fx/work/build.log", test: "true" } } };
-/** @param {object} [project] @param {{diskGb?: () => number|null}} [opts] */
-async function setup(project = PROJECT, opts = {}) {
-  const home = mkdtempSync(join(tmpdir(), "fx-home-"));
+/** @param {object} [project] @param {{home?: string, diskGb?: () => number|null}} [opts] */
+async function setup(project = PROJECT, { home = mkdtempSync(join(tmpdir(), "fx-home-")), ...opts } = {}) {
   const repo = await makeRepo("my repo", { "factory/project.json": JSON.stringify(project), "src/a.js": "a\n", "package-lock.json": "1\n", ".gitignore": "*.log\n" });
   const ctx = fakeCtx({ cwd: repo, home, ...opts }), log = join(home, "x.log");
   ctx.sleep = () => new Promise((r) => { setTimeout(r, 2); });
@@ -84,9 +83,11 @@ test("AC16 layers: a layer goes when a newer one of the same task is there and n
   const two = await s.check("1", "t1", "two");
   assert.ok(s.layers().includes(one.layer.name), "somebody still starts VMs from it");
   await one.release();
-  assert.ok(!s.layers().includes(one.layer.name));
   await two.release();
   assert.ok(s.layers().includes(two.layer.name), "the newest stays");
+  const next = await s.use({ task: "t1" });
+  assert.equal(next.layer.name, two.layer.name);
+  await next.release();
   assert.equal(s.inLayer(two.layer.name, "work/built.log"), "one\ntwo\n");
   await dropLayers(s.ctx, s.repo, { job: "1", task: "t1" });
   assert.deepEqual(s.layers(), [two.layer.base]);
@@ -120,17 +121,62 @@ test("layers: a base whose setup is red says so and leaves nothing; a red build 
   assert.equal((await build.use()).layer.kind, "base");
 });
 
-test("AC16 layers: a layer that has grown by more than the base starts anew", async () => {
+test("AC16 layers: a layer that takes twice the base's space of this disk starts anew, whatever its own disk says", async () => {
   const s = await setup();
-  msb.used(1000);
+  msb.onDisk(1000);
   await (await s.use()).release();
-  msb.used(1900);
+  msb.onDisk(1900);
   const one = await s.check("1", "t1", "x");
   assert.equal((await s.use({ task: "t1" })).layer.name, one.layer.name);
-  msb.used(2100);
+  msb.onDisk(2100);
   await s.check("1", "t1", "x");
   assert.equal((await s.use({ task: "t1" })).layer.kind, "base");
-  msb.used(1000);
+});
+
+test("layers: those a layer stands on go with it, and stay on the list until they are gone", async () => {
+  const s = await setup(), held = [];
+  for (const text of ["one", "two", "three"]) held.push(await s.check("1", "t1", text));
+  const listed = async () => (await allLayers(s.ctx, s.repo)).map((l) => l.name).sort();
+  await held[0].release();
+  await held[1].release();
+  assert.equal(s.layers().length, 4, "msb keeps them: the third stands on both");
+  assert.deepEqual(await listed(), s.layers(), "nothing on the disk is forgotten");
+  await held[2].release();
+  await dropLayers(s.ctx, s.repo, { job: "1" });
+  assert.deepEqual([s.layers(), await listed()], [[held[0].layer.base], [held[0].layer.base]], "all at once, the newest first");
+});
+
+test("layers: what an older factory made is not used and goes, and a size nobody could measure is measured later", async () => {
+  const s = await setup(), { file } = layersOf(s.ctx, s.repo);
+  const change = (/** @type {(items: any[]) => void} */ fn) => { const state = JSON.parse(readFileSync(file, "utf8")); fn(state.items); writeFileSync(file, JSON.stringify(state)); };
+  msb.onDisk(1000);
+  const one = await s.check("1", "t1", "x");
+  await one.release();
+  change((items) => { for (const i of items) delete i.diskKb; });
+  msb.onDisk(1000);
+  assert.equal((await s.use({ task: "t1" })).layer.diskKb, 1000);
+  change((items) => { for (const i of items) Object.assign(i, { format: undefined, system: "of an older factory", users: [] }); });
+  const held = await s.use({ task: "t1" });
+  assert.equal(held.layer.kind, "base");
+  await held.release();
+  assert.deepEqual(s.layers(), [held.layer.name]);
+});
+
+test("layers: those in no list go all at once, whichever stands on which", async () => {
+  const s = await setup();
+  for (const text of ["one", "two", "three", "four"]) await s.check("1", "t1", text);
+  assert.equal(s.layers().length, 5);
+  writeFileSync(layersOf(s.ctx, s.repo).file, "{");
+  await sweepLayers(s.ctx, s.repo);
+  assert.deepEqual(s.layers(), []);
+});
+
+test("layers: a list msb cannot give removes nothing", async () => {
+  const s = await setup(), one = await s.check("1", "t1", "x");
+  await one.release();
+  msb.fail("^(snapshot )?ls");
+  try { await sweepLayers(s.ctx, s.repo); } finally { msb.fail(""); }
+  assert.equal((await s.use({ task: "t1" })).layer.name, one.layer.name);
 });
 
 test("AC16 layers: a full disk first takes the layers nobody uses, then stops with exit 3", async () => {
@@ -153,4 +199,72 @@ test("layers: a full disk stops the build of the base with what to do, and nothi
   finally { msb.free(9_000_000); }
   assert.deepEqual([s.layers(), msb.vms()], [[], []]);
   await (await s.use()).release();
+});
+
+test("AC7 layers: every project's count: those of a repo that is gone go, and idle ones of another", async () => {
+  const s = await setup(), other = await setup(PROJECT, { home: s.home }), gone = await setup(PROJECT, { home: s.home });
+  for (const x of [s, other, gone]) await (await x.check("1", "t1", "x")).release();
+  assert.deepEqual([s, other, gone].map((x) => x.layers().length), [2, 2, 2]);
+  rmSync(gone.repo, { recursive: true });
+  await sweepLayers(s.ctx, s.repo);
+  assert.deepEqual([s, other, gone].map((x) => x.layers().length), [2, 2, 0]);
+  const { file } = layersOf(other.ctx, other.repo), state = JSON.parse(readFileSync(file, "utf8"));
+  for (const i of state.items) i.usedAt = 1;
+  writeFileSync(file, JSON.stringify(state));
+  await sweepLayers(s.ctx, s.repo);
+  assert.deepEqual([s, other].map((x) => x.layers().length), [2, 0]);
+});
+
+test("AC7 layers: a full disk takes those of other projects too before it stops, and nothing once there is room", async () => {
+  let free = () => 100;
+  const s = await setup(PROJECT, { diskGb: () => free() }), other = await setup(PROJECT, { home: s.home });
+  for (const x of [s, other]) await (await x.check("1", "t1", "x")).release();
+  free = () => 15 + 10 * (2 - other.layers().length);
+  await (await s.use()).release();
+  assert.deepEqual([s.layers().length, other.layers().length], [1, 1], "the base of the other one stays");
+  free = () => 15 + 10 * (1 - other.layers().length);
+  await (await s.use()).release();
+  assert.deepEqual([s.layers().length, other.layers().length], [1, 0]);
+  free = () => 30;
+  mkdirSync(join(s.home, ".config/factory"), { recursive: true });
+  writeFileSync(join(s.home, ".config/factory/settings.json"), JSON.stringify({ vm: { minFreeDiskGb: 40 } }));
+  await assert.rejects(s.use(), /only 30 GB are free on the disk, and checks in VMs need 40.*--vm-free-disk/);
+});
+
+test("AC7 layers: the base of another project stays while a layer on it is in use", async () => {
+  let free = 100;
+  const s = await setup(PROJECT, { diskGb: () => free }), other = await setup(PROJECT, { home: s.home });
+  await (await other.check("1", "t1", "x")).release();
+  const held = await other.use({ task: "t1" }), { file } = layersOf(other.ctx, other.repo), base = () => JSON.parse(readFileSync(file, "utf8")).items.find((/** @type {any} */ i) => i.kind === "base");
+  assert.equal(held.layer.kind, "task");
+  free = 5;
+  await assert.rejects(s.use(), /only 5 GB are free/);
+  assert.ok(!base().old, "its next job need not build a new one on a full disk");
+  const state = JSON.parse(readFileSync(file, "utf8"));
+  for (const i of state.items) i.usedAt = 1;
+  writeFileSync(file, JSON.stringify(state));
+  await sweepLayers(s.ctx, s.repo);
+  assert.ok(!base().old, "also when it is idle itself");
+  await held.release();
+});
+
+test("layers: what all of them take of the disk, each part once", async () => {
+  const s = await setup();
+  msb.onDisk(1000 * 2 ** 20);
+  await (await s.use()).release();
+  msb.onDisk(1300 * 2 ** 20);
+  await (await s.check("1", "t1", "x")).release();
+  assert.deepEqual(await layersGb(s.ctx, s.repo), { own: 1300, all: 1300 });
+});
+
+test("layers: those an older factory measured count with what they take beyond their base", async () => {
+  const s = await setup();
+  msb.onDisk(1000 * 2 ** 20);
+  await (await s.use()).release();
+  msb.onDisk(1300 * 2 ** 20);
+  await (await s.check("1", "t1", "x")).release();
+  const { file } = layersOf(s.ctx, s.repo), old = JSON.parse(readFileSync(file, "utf8"));
+  for (const i of old.items) delete i.ownKb;
+  writeFileSync(file, JSON.stringify(old));
+  assert.deepEqual(await layersGb(s.ctx, s.repo), { own: 1300, all: 1300 });
 });

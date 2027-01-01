@@ -8,6 +8,7 @@ import { guestEnv } from "./vm-guest.js";
 import { bringBack, bringOut } from "./vm-out.js";
 import { takeRoom } from "./vm-pool.js";
 import { inVm } from "./vm-run.js";
+import { withSpace } from "./vm-limits.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** Renders one artboard: writes `png` when it can. @typedef {(env: Record<string, string>, png: string) => Promise<import("./ctx.js").RunResult & {why?: string}>} Render */
@@ -32,8 +33,8 @@ export async function renderInVm(ctx, { repo, config, vm, job, dir, command, log
         return await inVm(ctx, { id: layersOf(ctx, repo).id, layer: held.layer.name, room, minutes: 24 * 60, vm, code, log, files: [{ from: dir, to: there }] }, (name) => fn(async (env, png) => {
           // The last render's is there too: a command that writes none must not pass with it.
           await runInVm(ctx, name, `rm -f ${shWord(join(there, relative(dir, png)))}`, { root: true });
-          const r = await runInVm(ctx, name, command, { logFile: log, root: vm.user === "root", timeoutMs: minutes * 60_000,
-            env: { ...guestEnv(ctx, vm), ...Object.fromEntries(Object.entries(env).map(([key, value]) => [key, value.startsWith(`${dir}/`) ? there + value.slice(dir.length) : value])) } });
+          const r = await withSpace(ctx, undefined, (endWhen) => runInVm(ctx, name, command, { endWhen, logFile: log, root: vm.user === "root", timeoutMs: minutes * 60_000,
+            env: { ...guestEnv(ctx, vm), ...Object.fromEntries(Object.entries(env).map(([key, value]) => [key, value.startsWith(`${dir}/`) ? there + value.slice(dir.length) : value])) } }));
           const out = join(code.folder, `out-${relative(dir, png)}`), missing = await bringOut(ctx, name, out, { glob: null, paths: [inRepo(png)] });
           if (missing) ctx.err(`the picture did not come out of the VM: ${missing}`);
           else await bringBack(out, repo, [inRepo(png)]);

@@ -7,6 +7,50 @@ not written down (0.9.0 is everything up to 2026-12-15).
 After 0.44.0 every section has the same form, and the notes of the GitHub release are made from it: a
 summary, then what applies of Before you update, New, Changed, Fixed and Security.
 
+## 0.49.0 – 2027-01-01
+
+You decide how much of your machine the VMs may use, with a click in the band. Its new VMs tab shows what they use now, and how this project's checks run.
+
+### Before you update
+
+- Run `factory update` in each project: the tab is part of the band.
+- A key in `vm` of `~/.config/factory/settings.json` that the factory does not know is an error now. `cores`, `memoryGb` and `minFreeDiskGb` are allowed.
+- `factory vm off` counts at once for open jobs too. Before, they went on in VMs until they had merged main.
+
+### New
+
+- **The VMs tab in the band.** The cores, memory and free disk for all VMs of all projects, and what is in use. For this project: checks in VMs or on your machine, the network of the tests, the size of each VM next to the usual time of its step, and the disk its layers take.
+- **`factory settings --vm-cores`, `--vm-memory` and `--vm-free-disk`** set what all VMs together may use. Two thirds of the cores and half of the memory are only the default now; `default` goes back to it. A change counts at once, also for checks that wait.
+- **`factory config --vm network=…` and `--vm build=…`** set the network of the test VMs and the size of the VM that builds.
+
+### Changed
+
+- Every check removes the VM layers of repos that are gone, and those of other projects that nobody used for 3 days. Before, only a project's own checks removed its layers, so a resting project kept its disk.
+- A single `factory test` goes first only in the 2 cores and 4 GB kept for it. Before, many short tests one after the other could hold up a job that merges.
+- `network`, `user`, `env` and `buildSize` always come from the main branch, also while `vm` is off there. A job that changes `buildSize` needs your approval, as with the others.
+
+### Fixed
+
+- A run in a VM ends with exit 3 when less than 5 GB of disk are free. Before, your disk could run full, and the step looked red.
+- Two VMs that start one after the other no longer get the same free memory promised.
+- `factory settings` keeps what another command set meanwhile, for example while `--pi on` installs.
+
+## 0.48.1 – 2027-01-01
+
+For projects whose checks run in microVMs: the check before the merge runs every setup itself, and the VMs' layers take much less of your disk.
+
+### Before you update
+
+- The first check after the update makes the base of each project's VMs anew, which takes some minutes. The old layers go by themselves.
+
+### Fixed
+
+- `factory check --full` runs the `setup` of every component, and takes over no result of a check that did not. Before, it used what the main branch's setup had made when no lockfile had changed: a job that broke a setup, or a file the setup reads, could be green and get merged.
+- The other checks run a setup again also when a script it names has changed, and for `Gemfile.lock` and `composer.lock`.
+- A task's layer that takes more than twice the space of the base is made anew from the base. Before, each build added to the one before without an end: one task of a large Rust project filled about 300 GB in 75 minutes.
+- Layers are removed in the right order, all at once. Before, `factory vm clean` and a check on a full disk called layers removed that were still there, and a check could stop for want of space although it could have made some.
+- A VM that microsandbox does not remove keeps its cores and memory until it is gone: the next check tries again, and the message names the VM. Before, its room went to another VM while it still ran.
+
 ## 0.48.0 – 2026-12-31
 
 Checks and tests can run in microVMs: nothing of them stays on your machine, each step has fixed cores and memory, and long tests run in the background. The check of a task has a budget now, in every project, so a job waits much less for its checks.
