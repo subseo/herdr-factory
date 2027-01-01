@@ -1,12 +1,19 @@
 // The modes: what the board says, and what counts for a job.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { hasHuman, jobMode, modeNow, stricter } from "../src/mode.js";
+import { autoText } from "../src/commands/next.js";
+import { autoState, hasHuman, jobMode, modeNow, stricter } from "../src/mode.js";
 
 const NOW = new Date("2026-12-10T12:00:00Z");
 /** @param {object} auto @param {object} [night] @returns {any} */
 const board = (auto, night) => ({ auto, ...(night ? { night } : {}) });
 const OFF = { on: false, left: null }, SUPERVISED = { on: true, left: null, mode: "supervised" }, STANDARD = { on: true, left: 2, mode: "standard" };
+
+test("the text of the autopilot names the same mode as its data, at night too", () => {
+  const night = board({ on: true, left: null }, { ended: null, until: null });
+  assert.equal(autoText(autoState(night, NOW)), "autopilot on, autonomous (until the backlog is empty)");
+  assert.equal(autoText(autoState(board(SUPERVISED), NOW)).startsWith("autopilot on, supervised ("), true);
+});
 
 test("the mode is what the board says: off is manual, an older board without a mode is standard, a night run is autonomous", () => {
   assert.equal(modeNow(board(OFF), NOW), "manual");

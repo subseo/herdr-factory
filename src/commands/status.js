@@ -238,7 +238,7 @@ register("status", {
       ...(lines.length ? lines : ["no active jobs"]),
       ...capText, ...waitsForCheck,
       ...undelivered.map(undeliveredText),
-      `queue: ${board.queue.join(", ") || "–"}   merge queue: ${board.mergeQueue.join(", ") || "–"}`, ...(line ? [line] : []), autoText(board.auto),
+      `queue: ${board.queue.join(", ") || "–"}   merge queue: ${board.mergeQueue.join(", ") || "–"}`, ...(line ? [line] : []), autoText(autoState(board, ctx.now())),
       `preset for new jobs: ${preset.name} (${preset.source === "project" ? "this project" : "this machine"})`,
       ...(triage ? [`${triage} follow-up${triage === 1 ? " waits" : "s wait"} for triage: factory triage`] : [])].join("\n");
     return { data: { idle, jobs, queue: board.queue, mergeQueue: board.mergeQueue, ...(checks ? { checks } : {}), ...(main ? { staging: stagingState(board, main, checking) } : {}), managerAddress: board.managerAddress, auto: autoState(board, ctx.now()), ...(night ? { night } : {}), preset, triage, capabilities, undelivered: undelivered.map((q) => q.id) }, text };

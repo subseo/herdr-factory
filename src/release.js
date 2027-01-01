@@ -21,7 +21,7 @@ import { programName, startProgram } from "./program.js";
 import { plain, releaseText } from "./release-report.js";
 import { branchOf, isAtWork, isOpen, named, releaseLine, tagOf } from "./release-state.js";
 import { git, mainSha, worktrees } from "./repo.js";
-import { isIn, isStaging, noteGreen, redSteps, stagingOf } from "./staging.js";
+import { isIn, isStaging, noteGreen, stagingOf } from "./staging.js";
 import { tellManager } from "./tell-manager.js";
 import { stepName } from "./time-spent.js";
 

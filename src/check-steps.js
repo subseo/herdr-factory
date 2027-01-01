@@ -18,13 +18,13 @@ import { chooseTests } from "./ui-run.js";
 /** @typedef {import("./affected.js").Step} Step */
 /** @typedef {import("./config.js").ProjectConfig} ProjectConfig */
 /** Whose check it is and what it reads. `dir`: the worktree; `small`: a small job's task works in the job worktree; `command`: this check's own.
- *  `full`: good enough for a merge: whole steps, green only from a run on exactly this code; `every`: of all components (--full), not only of those the change touches (--merge).
+ *  `full`: good enough for a merge: whole steps, green only from a run on exactly this code; `every`: of all components (--full), not only of those of the change, at its level (--merge).
  *  `fixed`: of a commit of staging, with a stand-in for the job (src/commit-check.js): nothing of an earlier check counts, its own commands do; `steps`: what runs after the others; `fresh`: from nothing (a release).
  *  `judged`: what the job's diff needs before a merge into staging (src/needs.js); null: the rules of a project without staging, or a check of everything.
  *  @typedef {{judged?: import("./needs.js").Judged|null, repo: string, dir: string, jobDir: string, job: import("./board.js").Job, taskId?: string, small: boolean, full: boolean, every: boolean, fixed?: {steps: Step[], fresh: boolean}, config: ProjectConfig, command: string}} Check */
 /** For a check that takes nothing over. */
 export const NOTHING = async () => () => undefined;
-/** What a result says about how much was checked: `merge` has the whole steps of its `components`. @param {Pick<Check, "full"|"every">} check @returns {{full: boolean, merge?: true}} */
+/** What a result says about how much was checked: `merge`: one for a merge into staging; whether it is enough says src/needs.js. @param {Pick<Check, "full"|"every">} check @returns {{full: boolean, merge?: true}} */
 export const gradeOf = ({ full, every }) => ({ full: full && every, ...(full && !every ? { merge: /** @type {const} */ (true) } : {}) });
 
 /**

@@ -30,9 +30,9 @@ const UNTRIAGED = /^- \[\?\] (.+?)[ \t\r]*$/gm;
 /** Follow-ups that wait for the manager's triage. @param {string} text */
 export const untriaged = (text) => [...text.matchAll(UNTRIAGED)].map((m) => m[1]);
 
-/** @param {Board["auto"]} auto */
+/** @param {ReturnType<typeof autoState>} auto */
 export const autoText = (auto) => !auto.on ? "autopilot off"
-  : `autopilot on, ${autoMode(auto)} (${auto.left === null ? "until the backlog is empty" : `${auto.left} job${auto.left === 1 ? "" : "s"} left`})`;
+  : `autopilot on, ${auto.mode} (${auto.left === null ? "until the backlog is empty" : `${auto.left} job${auto.left === 1 ? "" : "s"} left`})`;
 
 /** The walking skeleton job on its way, if any. @param {Board} board */
 export const skeletonJob = (board) => board.jobs.find((j) => /^walking skeleton/i.test(j.feature) && !["merged", "split"].includes(j.stage));
@@ -201,7 +201,8 @@ register("auto", {
     const usage = `usage: ${AUTO_USAGE}`, named = AUTO_MODES.find((m) => m === mode);
     if (mode === undefined) {
       const b = await readBoard(repo);
-      return { data: autoState(b, ctx.now()), text: autoText(b.auto) };
+      const state = autoState(b, ctx.now());
+      return { data: state, text: autoText(state) };
     }
     if (!named && mode !== "on" && mode !== "off") throw new FactoryError(usage, 2);
     if (values.jobs !== undefined && (mode === "off" || !/^[1-9]\d*$/.test(values.jobs)))
@@ -219,7 +220,8 @@ register("auto", {
     // It also reminds the manager of the autopilot's next step, so it must run before the first job does.
     const noWatch = b.auto.on ? await startWatch(ctx, repo) : null, { gone, warnings } = await letLooksGo(ctx, repo);
     if (noWatch) warnings.unshift(noWatch);
-    return { data: { ...autoState(b, ctx.now()), ...(gone.length ? { gone } : {}), ...(warnings.length ? { warnings } : {}) }, text: [autoText(b.auto), ...goneLine(gone), ...warnings].join("\n") };
+    const state = autoState(b, ctx.now());
+    return { data: { ...state, ...(gone.length ? { gone } : {}), ...(warnings.length ? { warnings } : {}) }, text: [autoText(state), ...goneLine(gone), ...warnings].join("\n") };
   },
 });
 

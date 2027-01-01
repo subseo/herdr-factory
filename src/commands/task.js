@@ -15,7 +15,7 @@ import { FINDINGS_CHECK } from "../findings.js";
 import { assertTaskId, jobNames } from "../names.js";
 import { assertTaskNumbers, parsePlanTasks, taskForRef, waitsFor } from "../plan.js";
 import { matchesAny, same } from "../glob.js";
-import { conflictFiles, dirtyFiles, git, headSha, jobDirs, jobPaths, mainSha, repoRoot, taskPaths, workingChanges, worktreeBase } from "../repo.js";
+import { conflictFiles, dirtyFiles, git, headSha, jobDirs, jobPaths, mainSha, repoRoot, taskPaths, worktreeBase } from "../repo.js";
 import { jobMeta, worksInJob } from "../job-meta.js";
 import { assertStatusReadable, clearPendingReport, readLeadTasks, setLeadTask, writeStatus } from "../status-file.js";
 import { codexRole, jobPreset, usesCodex } from "../presets.js";

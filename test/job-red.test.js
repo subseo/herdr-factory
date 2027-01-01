@@ -24,10 +24,18 @@ test("red in any check of the job, its tasks or the runner, until a whole run or
   assert.deepEqual(await open(jobWith([])), {});
   for (const name of ["check-1", "check-t1-a-1", "check-runner-1", "partial-check-1"]) assert.deepEqual(await open(jobWith([[name, [bad(UNIT), bad({ ...UNIT, kind: "gate" })]]])), { test: null }, name);
   const red = /** @type {[string, object[]]} */ (["check-t1-a-1", [bad(E2E), bad(UNIT)]]);
-  assert.deepEqual(await open(jobWith([red, ["check-t2-b-1", [ok(UNIT), ok(E2E, { picked: {}, cut: { task: "t2-b", key: "k" } })]]])), { e2e: null }, "a task's choice may have left the red one out");
+  assert.deepEqual(await open(jobWith([red, ["check-t1-a-2", [ok(UNIT), ok(E2E, { picked: {}, cut: { task: "t1-a", key: "k" } })]]])), { e2e: null }, "a task's choice may have left the red one out");
   assert.deepEqual(await open(jobWith([red, ["check-1", [ok(UNIT), ok(E2E, { picked: {}, cut: { level: "smoke", key: "k" } })]]])), {});
   assert.deepEqual(await open(jobWith([red, ["check-1", [ok(E2E, { cut: { level: "smoke", key: "k" }, leftOut: [] })]]])), { test: null, e2e: null });
   assert.deepEqual(await open(jobWith([["check-1", [ok(UNIT)]], ["check-t1-a-1", [bad(UNIT)]]])), { test: null }, "the newest one counts");
+  for (const job of ["check-1", "check-runner-1"]) {
+    assert.deepEqual(await open(jobWith([[job, [bad(UNIT)]], ["check-t2-b-1", [ok(UNIT)]]])), { test: null }, "another task's worktree may not have the code that is red");
+    assert.deepEqual(await open(jobWith([[job, [bad(UNIT)]], ["check-runner-2", [ok(UNIT)]]])), {});
+  }
+  assert.deepEqual(await open(jobWith([["check-t1-a-1", [bad(UNIT)]], ["check-t2-b-1", [ok(UNIT)]]])), { test: null });
+  assert.deepEqual(await open(jobWith([["check-t1-a-1", [bad(UNIT)]], ["check-t1-a-2", [ok(UNIT)]]])), {});
+  assert.deepEqual(await open(jobWith([["check-1", [bad(UNIT)]], ["check-t1-a-1", [bad(UNIT)]], ["check-t1-a-2", [ok(UNIT)]]])), { test: null }, "the job's own stays");
+  assert.deepEqual(await open(jobWith([["check-1", [bad(UNIT)]], ["check-2", [ok({ ...UNIT, command: "another" })]]])), {}, "the same step with a new command");
   assert.deepEqual(await open(jobWith([["check-9", [bad(UNIT)]], ["check-10", [ok(UNIT)]]])), {});
 });
 

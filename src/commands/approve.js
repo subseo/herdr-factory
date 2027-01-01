@@ -33,9 +33,10 @@ import { cut, exists, oneLine, readPlainText, someOf } from "../files.js";
 import { FINDINGS_CHECK, fixIds, invalidDecisions, parseDecisionArgs, readFindings, setDecisions, setSummary, withApproved }
   from "../findings.js";
 import { assertManager } from "../manager.js";
-import { MANUAL_CHECK, lookFiles, markLook } from "../look.js";
+import { lookFiles, markLook, tipOf } from "../look.js";
 import { advanceMergeQueue, enqueueMerge } from "../merge-queue.js";
 import { jobNames } from "../names.js";
+import { MANUAL_CHECK } from "../questions.js";
 import { irregularJobDir, jobPaths, mainSha, repoRoot, worktreeBase } from "../repo.js";
 import { PARKED } from "../night.js";
 import { WHO, WHO_USAGE, answerAs, closeNight, nightReason, parkHint, recordDecision } from "../night-run.js";
@@ -356,6 +357,9 @@ register("approve", {
     const weakNow = held.waitingFor === ESCALATE && held.escalatedCheckChanges?.length
       ? (await branchChecks(ctx, repo, held.branch)).weakened.map((c) => c.key) : [];
     const tip = (await ctx.run("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${held.branch}`], { cwd: repo })).stdout.trim() || null;
+    // What came after they were sent to look: their yes is not about that.
+    const unseen = held.waitingFor === MANUAL_CHECK && held.lookAt && reason === null ? await lookFiles(ctx, repo, boardNow, { ...held, lookedAt: held.lookAt }) : [];
+    if (unseen.length) throw new FactoryError(`${id} changed again what the human sees (${someOf(unseen.map(oneLine), 3)}) since they were asked to look: run factory hold ${id} ${MANUAL_CHECK} again, then they look once more`, 3, { look: unseen });
     const look = held.waitingFor === SPEC_CHECK || held.waitingFor === MANUAL_CHECK ? [] : await lookFiles(ctx, repo, boardNow, held), toLook = held.waitingFor === ESCALATE && look.length > 0;
     let specCheck = false;
     /** @type {string[]} */
@@ -397,10 +401,12 @@ register("approve", {
         if (job.waitingFor === MANUAL_CHECK && !manager) {
           job.lookedAt = tip ?? "";
           delete job.lookDue;
+          delete job.lookAt;
         }
         if (toLook) {
           job.stage = "needs-human";
           markLook(job, look);
+          if (tip) job.lookAt = tip;
         } else {
           job.stage = "merge-queue";
           enqueueMerge(b, job);
@@ -500,7 +506,7 @@ register("hold", {
         if (d.problems.length) warnings.push(`JOB/diagnosis.md: ${d.problems.join("; ")}`);
       }
     }
-    const before = await readBoard(repo), look = reason === MANUAL_CHECK ? await lookFiles(ctx, repo, before, findJob(before, id)).catch(() => []) : [];
+    const before = await readBoard(repo), look = reason === MANUAL_CHECK ? await lookFiles(ctx, repo, before, findJob(before, id)).catch(() => []) : [], lookAt = reason === MANUAL_CHECK ? await tipOf(ctx, repo, findJob(before, id)) : null;
     let wasMerging = false, specReview = false;
     await updateBoard(repo, (b) => {
       const job = findJob(b, id);
@@ -510,6 +516,7 @@ register("hold", {
       job.stage = "needs-human";
       job.waitingFor = reason;
       if (reason === MANUAL_CHECK) markLook(job, look);
+      if (lookAt) job.lookAt = lookAt;
       // The lead of a parked job may report on: its question to the human stays until they answer.
       if (job.parked) job.parked.waitingFor = reason;
       // A new spec or design check needs a new answer.
@@ -676,6 +683,7 @@ register("rework", {
         job.stage = "review";
         // What comes back is something else than what they saw.
         delete job.lookedAt;
+        delete job.lookAt;
         delete job.lookDue;
         b.mergeQueue = b.mergeQueue.filter((q) => q !== id);
       }

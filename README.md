@@ -68,7 +68,7 @@ Read this part. The factory starts agents that work for hours without you.
 - **Prompt injection is a real risk.** Agents read your code, its dependencies and command output. Don't point the factory
   at a repo you don't trust.
 - **It merges into your local `main` by itself** (or into a staging branch) when a job passes its gate and its check. It pushes nothing but the branch and the tag of a release you asked for, and it never merges that.
-- **You say how closely you follow.** `/factory auto supervised`: jobs start alone, and you look at what they change in the app before it merges. `/factory auto standard`: nobody asks you. With a staging branch it also decides how much each job is tested.
+- **You say how closely you follow.** `/factory auto supervised`: jobs start alone, and you look at what they change in the app before it merges. `/factory auto standard`: they also merge without your look, and you are asked only when a spec, a manual check or a decision needs you. With a staging branch it also decides how much each job is tested.
 - **With the autopilot on it finds its own work too**: bugs that reviewers proved and security findings become jobs without a question to you.
 - **It uses many tokens.** Over 122 jobs a job cost about 20 $ on average at API list prices, with a wide spread. I
   run it on subscriptions. Start with one job at a time: `factory config --max-parallel 1`, in a plain shell, after the

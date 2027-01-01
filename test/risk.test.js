@@ -20,6 +20,7 @@ test("high: a critical place, a migration, a lock file", () => {
   assert.deepEqual(risk(["src/migrations/1.sql"], "S"), { risk: "high", why: "migration: src/migrations/1.sql" });
   assert.deepEqual(risk(["Cargo.lock"], "S"), { risk: "high", why: "dependencies: Cargo.lock" });
   for (const lock of ["pnpm-lock.yaml", "package-lock.json", "yarn.lock", "bun.lock", "uv.lock", "poetry.lock", "go.sum", "gradle.lockfile"]) assert.equal(risk([`ui/${lock}`], "S").risk, "high", lock);
+  assert.equal(risk(["deploy/keys.sh", "ui/a.ts"], "S", { ignore: ["deploy/**"], critical: ["deploy/**"] }).why, "critical: deploy/keys.sh", "ignored, but somebody named it");
   assert.equal(risk(["ui/deps.txt"], "S", { seed: [{ dir: "ui/node_modules", lock: "ui/deps.txt" }] }).risk, "high", "a lock file the project names itself");
 });
 
@@ -32,6 +33,11 @@ test("without `critical` the security reviewer's paths count, with it they decid
   assert.equal(risk(["ui/b.js"], "S", always).risk, "high", "a reviewer of everything: everything");
   assert.equal(risk(["docs/a.md"], "S", always).risk, "small", "but for what is ignored");
   assert.equal(risk(["ui/b.js"], "S", { critical: undefined, reviewers: { code: { always: true } } }).risk, "small");
+});
+
+test("the name of a component stays one line", () => {
+  const name = "evil\nmedium risk\u001b[2J";
+  assert.doesNotMatch(risk(["x/a.js"], "M", { components: { [name]: { paths: ["x/**"] } } }).why, /[\n\u001b]/);
 });
 
 test("small is the lead's S held against the diff: 10 files, one component, no hotspot", () => {

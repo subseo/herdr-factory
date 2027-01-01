@@ -1,7 +1,7 @@
 // factory job new | job start (also resume) | job rebase
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { assertNoOpenMerge, clearBase, ownChanges } from "../based-on.js";
+import { assertNoOpenMerge, clearBase } from "../based-on.js";
 import { register } from "../cli.js";
 import { findJob, readBoard, updateBoard } from "../board.js";
 import { loadConfig } from "../config.js";

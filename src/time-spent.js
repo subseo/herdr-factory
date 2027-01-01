@@ -42,7 +42,8 @@ function filesOf(result, step) {
 export async function spentTime(repo, { days, now }) {
   const all = [];
   for await (const { at, path, result } of results(repo, { partial: true })) for (const [left, step] of [
-    ...namedSteps(result.steps).map((st) => /** @type {const} */ ([false, st])), ...namedSteps(result.later).map((st) => /** @type {const} */ ([true, st]))]) {
+    ...namedSteps(result.steps).map((st) => /** @type {const} */ ([false, st])), // What a job's own check leaves is for the check of staging: it says nothing about the budget of a task.
+    ...(OWN.test(basename(path)) ? [] : namedSteps(result.later)).map((st) => /** @type {const} */ ([true, st]))]) {
     const { component, kind, command, code } = step, seconds = left ? 0 : step.seconds;
     if (typeof seconds !== "number" || !(seconds >= 0 && seconds < ABSURD)) continue;
     all.push({ name: { component, kind, command }, key: stepKey(step), path, age: (now - at) / DAY_MS, seconds, green: code === 0, left,

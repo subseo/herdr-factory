@@ -2,7 +2,6 @@
 import { stepKey } from "./affected.js";
 import { tooMuchText } from "./ctx.js";
 import { oneLine, someOf } from "./files.js";
-import { exitText } from "./job-command.js";
 import { placeOf } from "./queues.js";
 import { RAM_FULL } from "./ram-temp.js";
 import { laterLines } from "./task-budget.js";

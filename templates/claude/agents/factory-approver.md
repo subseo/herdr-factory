@@ -15,13 +15,13 @@ the latest `JOB/check-<n>.json` and `JOB/live-<n>.json`, every `round-*/review-*
 Write `JOB/decision.md` (it replaces the gate's; copy the gate's `Note:` lines into it word for
 word, and its `## Manual check`; the gate's file is `JOB/gate-decision.md` when that exists). First line `VERDICT: APPROVE` or `VERDICT: ESCALATE`.
 - APPROVE when every acceptance criterion is met and tested, the last round has no CHANGES
-  (PASS or SKIPPED), the latest check at HEAD is green and covers the diff (the whole one
-  comes after the rebase), every polish item is done or has a reason, and nothing risky is
+  (PASS or SKIPPED), the latest check at HEAD is green and covers the diff (`factory gate` made
+  sure; a step `left for the check of …` is no gap), every polish item is done or has a reason, and nothing risky is
   left (data loss, migrations without a way back, new dependencies without a reason).
   "Tested": `[unit]`, `[integration]` and `[e2e]` ACs have a passing test (UI tests are named
   after their AC; look at `JOB/screenshots/` for the visible ones).
   `[live]` ACs: a green `JOB/live-<n>.json` at HEAD. `[review]` ACs: check them yourself.
-  `[manual]` ACs don't block: list them under `## Manual check` (what to click in the running
+  `[manual]` ACs don't block: list them under `## Manual check` (numbered: what to click in the running
   app, what to see, under 5 minutes in total; the app starts with a fresh temporary data folder,
   never the human's real data, and a seed or script fills it instead of the human typing);
   the human does them before the merge. A manual check is never a check an agent can do

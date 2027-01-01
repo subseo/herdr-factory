@@ -4,12 +4,10 @@ import { join } from "node:path";
 import { isCut, stepKey } from "./affected.js";
 import { updateBoard, readBoard } from "./board.js";
 import { numbers, readResult } from "./check-partial.js";
-import { mainConfigAt } from "./check-changes.js";
 import { ACCEPTANCE } from "./test-tasks.js";
 import { loadConfig } from "./config.js";
 import { oneLine, someOf } from "./files.js";
 import { LATER } from "./later.js";
-import { judge, lacking } from "./needs.js";
 import { isGone } from "./process-id.js";
 import { readLeadTasks } from "./status-file.js";
 import { git, jobPaths, mainSha } from "./repo.js";
@@ -140,25 +138,9 @@ export function mayMerge(board, config, job) {
 /** The check a job needs before its merge, for its lead. With staging the check itself finds out how much that is. @param {Pick<ProjectConfig, "releaseBranch">} config @param {Pick<Job, "id">} job */
 export const mergeCheckCommand = (config, job) => `factory check ${job.id} ${isStaging(config) ? "--merge" : "--full"}`;
 
-/** @param {Ctx} ctx @param {string} repo @param {string} main @param {string} tip @param {...string} more @returns {Promise<string[]>} */
-const diffFiles = async (ctx, repo, main, tip, ...more) =>
-  (await git(ctx, ["-c", "core.quotePath=false", "diff", "--no-renames", ...more, "--name-only", "-z", `${main}...${tip}`], repo)).split("\0").filter(Boolean);
-/** The files of a job's diff, as factory merge sees it. @param {Ctx} ctx @param {string} repo @param {string} main @param {string} tip */
-export const filesOf = (ctx, repo, main, tip) => diffFiles(ctx, repo, main, tip);
-
-/**
- * What the job's commit needs before it comes to staging; null without staging: then a green check of everything is enough.
- * @param {Ctx} ctx @param {string} repo @param {{config: ProjectConfig, board: Board, job: Job, jobDir: string, main: string, tip: string, changed: string[]}} merge @returns {Promise<import("./needs.js").Judged|null>}
- */
-export const mergeNeeds = async (ctx, repo, { config, main, tip, changed, ...about }) => !isStaging(config) ? null
-  : judge(ctx, { repo, ...about, own: await mainConfigAt(ctx, repo, tip) ?? config, rules: config, files: changed, gone: new Set(await diffFiles(ctx, repo, main, tip, "--diff-filter=D")) });
-
-/** The names of the steps a check still lacks, null: none. What the result says of itself counts for nothing: any agent can write there.
- *  @param {import("./needs.js").Judged|null} judged @param {Result} last @param {{exact: boolean, left?: import("./board.js").Red["steps"]|null}} opts `left`: what a repair may leave red (leftRed) */
-export function missingSteps(judged, last, { exact, left }) {
-  const may = new Set((left ?? []).map(stepKey)), missing = judged ? lacking(judged.needs, last, { exact }).filter((st) => !may.has(stepKey(st))) : [];
-  return missing.length ? [...new Set(missing.map(stepName))].join(", ") : null;
-}
+/** The files of a job's diff, as factory merge sees it. @param {Ctx} ctx @param {string} repo @param {string} main @param {string} tip @param {...string} more for git diff @returns {Promise<string[]>} */
+export const diffFiles = async (ctx, repo, main, tip, ...more) =>
+  (await git(ctx, ["-c", "core.quotePath=false", "diff", "--no-renames", "--ignore-submodules=none", ...more, "--name-only", "-z", `${main}...${tip}`], repo)).split("\0").filter(Boolean);
 
 /** What a merge, a triage or a done capability writes: no check reads it. @param {string} file */
 const isNote = (file) => ["factory/backlog.md", LATER, "factory/lessons.md", "factory/decisions.md", ACCEPTANCE].includes(file) || /^factory\/(history|capabilities)\//.test(file);

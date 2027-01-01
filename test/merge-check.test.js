@@ -1,7 +1,7 @@
 // factory check --merge and what factory merge takes of it, in a project with staging.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/cli.js";
 import { commit, git, writeFiles } from "./helpers/git-repo.js";
@@ -83,6 +83,20 @@ test("a job that changes the checks, or repairs, needs the check of everything",
   patchJob(s, (j) => { j.repair = true; });
   const m = await run(s, "merge", ID, "--keep");
   assert.match(m.data.error, /^check-1 does not cover ui test \(full check, because it repairs the staging branch\): the lead runs factory check 001-export --merge/);
+});
+
+test("a merge that was cut off before the board knew it counts as one that left its tests out", async () => {
+  const s = await changed();
+  await run(s, "check", ID, "--merge");
+  const boardText = readFileSync(join(s.repo, "factory/board.json"), "utf8"), hook = join(s.repo, ".git/hooks/post-commit");
+  writeFileSync(hook, "#!/bin/sh\necho '{' > factory/board.json\nrm factory/log/board.last.json\n", { mode: 0o755 });
+  assert.equal((await run(s, "merge", ID, "--keep")).code, 1);
+  rmSync(hook);
+  writeFileSync(join(s.repo, "factory/board.json"), boardText);
+  const again = await run(s, "merge", ID, "--keep");
+  assert.equal(again.code, 0, again.data.error);
+  const [m] = s.board().staging.merges;
+  assert.deepEqual([m.job, m.level, m.left], [ID, "targeted", [{ component: "core", kind: "test", command: STAGING.components.core.test }]]);
 });
 
 test("factory job rebase names the check its merge needs", async () => {

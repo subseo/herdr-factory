@@ -295,3 +295,22 @@ test("weakenedChecks: fewer critical places, a first list, and more that a compo
   assert.deepEqual(weakenedChecks(shared(["a", "b"]), shared(["a"])), []);
   assert.deepEqual(weakenedChecks(shared(["a"]), shared(undefined)), []);
 });
+
+test("modes AC4 what a job loosens for the jobs after it needs the human: the budget, inTask, pick, shared of a new component, the security paths", () => {
+  const of = (/** @type {object} */ over = {}, /** @type {object} */ app = {}) => validateConfig({ version: 1, mainBranch: "staging", releaseBranch: "main", components: { app: { paths: ["app/**"], test: "t", e2e: "e", ...app } }, ...over });
+  /** @type {[string, ReturnType<typeof of>, ReturnType<typeof of>][]} */
+  const weaker = [["taskBudget", of({ taskBudget: 0 }), of()], ["components.app.inTask", of({}, { inTask: { test: "always" } }), of({}, { inTask: { test: "never" } })], ["components.app.pick", of({}, { pick: { e2e: false } }), of()],
+    ["reviewers.security", of({ reviewers: { security: { always: true } } }), of({ reviewers: { security: { always: true, paths: ["x/**"] } } })]];
+  for (const [key, main, job] of weaker) {
+    assert.deepEqual(weakenedChecks(main, job), [key]);
+    assert.deepEqual(weakenedChecks(main, main), []);
+    const alone = { mainBranch: "main", releaseBranch: null };
+    assert.deepEqual(weakenedChecks({ ...main, ...alone }, { ...job, ...alone }), [], `${key}: without staging it shortens only the checks of tasks`);
+    if (key !== "reviewers.security") assert.deepEqual(weakenedChecks(job, main), [], `${key} the other way`);
+  }
+  assert.deepEqual(weakenedChecks(of({ taskBudget: 9 }), of({ taskBudget: 2 })), [], "it leaves no more out of a merge than a measured time does");
+  const critical = { critical: ["app/rights/**"] };
+  assert.deepEqual(weakenedChecks(of({ ...critical, reviewers: { security: { always: true } } }), of({ ...critical, reviewers: { security: { always: true, paths: ["x/**"] } } })), [], "critical says it");
+  const bill = (/** @type {object} */ more) => of({ components: { app: { paths: ["app/**"], test: "t", e2e: "e" }, bill: { paths: ["bill/**"], test: "b", ...more } } });
+  assert.deepEqual([weakenedChecks(of(), bill({})), weakenedChecks(of(), bill({ shared: ["bill/**"] }))], [[], ["components.bill.shared"]]);
+});

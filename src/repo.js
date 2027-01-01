@@ -80,7 +80,7 @@ export const taskPaths = (wtBase, jobId, taskId) =>
 /** What the branch changed since it left `base`. A moved file counts with both names: its old component changed too.
  * @param {Ctx} ctx @param {string} dir @param {string} base */
 export async function changedFiles(ctx, dir, base) {
-  const out = await git(ctx, ["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "-z", `${base}...HEAD`], dir);
+  const out = await git(ctx, ["-c", "core.quotePath=false", "diff", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", `${base}...HEAD`], dir);
   return out.split("\0").filter(Boolean);
 }
 

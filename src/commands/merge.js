@@ -24,8 +24,9 @@ import { DIAGNOSIS_CHECK, NO_FIX } from "../diagnosis.js";
 import { conflictFiles, currentBranch, git, headSha, irregularJobDir, jobFolderIds, jobPaths, mainSha, repoRoot, worktreeBase } from "../repo.js";
 import { jobNames } from "../names.js";
 import { advanceMergeQueue } from "../merge-queue.js";
+import { mergeNeeds, missingSteps } from "../needs.js";
 import { assertNotPaused, pausedJobs, tellLead } from "../restart.js";
-import { addMerge, checkDue, filesOf, isStaging, keepRed, leftRed, mayMerge, mergeCheckCommand, mergeNeeds, missingSteps, noteGreen, queueClosed, sameCode, stagingOf, wantCheck } from "../staging.js";
+import { addMerge, checkDue, diffFiles, isStaging, keepRed, leftRed, mayMerge, mergeCheckCommand, noteGreen, queueClosed, sameCode, stagingOf, wantCheck } from "../staging.js";
 import { startStagingCheck } from "../staging-check.js";
 import { stepName } from "../time-spent.js";
 import { cleanupJob, cleanupLines } from "./cleanup.js";
@@ -410,7 +411,7 @@ register("merge", {
       if (behind) throw await refuse(`${id} is behind ${config.mainBranch}: the lead rebases`, { behind: true });
       // The gate ran before the rebase: a conflict solved in a test file, or main's own change to it, is no
       // version the test-writer has seen.
-      const changed = await filesOf(ctx, repo, main, tip), command = mergeCheckCommand(config, job), what = isStaging(config) ? "check before the merge" : "full check";
+      const changed = await diffFiles(ctx, repo, main, tip), command = mergeCheckCommand(config, job), what = isStaging(config) ? "check before the merge" : "full check";
       const tests = await testFileProblems(ctx, repo, tip, main, job);
       if (tests.length) {
         const text = `${tests.join("; ")} – then ${command} and report ready to merge`;
@@ -614,6 +615,11 @@ register("merge", {
     merged.sha = await headSha(ctx, repo);
     // What came to staging by it; a rerun finds the merge of the first run, a job that changed nothing has none.
     const cameIn = !isStaging(config) ? null : inMain ? await mergeCommitOf(ctx, repo, tip) : addsNothing ? null : merged.sha;
+    // Cut off after the merge: what its check ran is not looked up again, so all its tests count as left for the check of staging.
+    if (inMain && cameIn) checked = await (async () => {
+      const from = await headSha(ctx, repo, `${cameIn}^1`), judged = await mergeNeeds(ctx, repo, { config, board: await readBoard(repo), job, jobDir: jp.dir, main: from, tip, changed: await diffFiles(ctx, repo, from, tip) });
+      return judged ? { level: judged.level, left: leftOut(judged, {}) } : {};
+    })().catch(() => ({}));
     await updateBoard(repo, (b) => {
       const j = findJob(b, id);
       if (cameIn && j.stage !== "merged") addMerge(b, id, cameIn, checked);

@@ -126,8 +126,8 @@ CHANGELOG.md         one section per version (see Conventions: Versions)
   the disk, never an error. Deleting old data happens only in `src/old-data.js`, folders in RAM only in `src/ram-temp.js` (they go with their process; after a signal
   `removeAtExit` in `src/ctx.js`): only what the board says is done, never below a link, never what is in use or has another owner, and it never fails its command (`kept` or a warning).
 - **A step that ran only some tests** has `picked`, `leftOut` or `cut` (`isCut` in `src/affected.js`): it counts only for the same choice of the same task, and for no
-  measured time. A job's own check and `--full` never choose. What decides a choice lies in JOB, where any agent can write: it may shorten a task's check, never one the gate or the merge reads.
-- **A step a task's check left out** (`later`, `src/task-budget.js`) is no green step: it stands in no `steps`, and only the job's own check, which leaves nothing out, counts for the gate.
+  measured time. A job's own check chooses only with staging, at the level `judge` gives and by REPO's recording alone (`cut.level`); `--full` never does. What decides a task's choice lies in JOB, where any agent can write: it never shortens a check the gate or the merge reads.
+- **A step a task's check left out** (`later`, `src/task-budget.js`) is no green step: it stands in no `steps`, and only the job's own check counts for the gate. With staging that one leaves steps out too (`of` in `later`): the gate and the merge ask `judge`, never `later`.
   `taskBudget` and `inTask` come from REPO's `project.json`, never from a branch.
 - **Ending project commands**: a command that may leave processes behind runs with `ctx.sh`'s `group`, one
   with a time limit with `timeoutMs` (it includes `group`; `code` 124 and `timedOut`). After a signal `sh`
@@ -168,8 +168,8 @@ CHANGELOG.md         one section per version (see Conventions: Versions)
   recomputes the reviewers of the diff at HEAD (`diffChoice` in `src/affected.js`).
 - **Staging** (a project with `releaseBranch`; `isStaging` in `src/staging.js`): its state is `staging` and `release` on the board, files in `factory/staging/` are evidence only. What decides comes from the checked commit's or REPO's
   `project.json`. Every step of a release looks first whether it is done, so a cut-off one goes on. The factory pushes only in `pushNew` (`src/release.js`): one sha to a full new ref, never forced; `gh` runs with `--repo`, never merges.
-- **How much a job is checked** (staging only): `judge` in `src/needs.js` is the one place that says it, from REPO's rules, the diff and the board; the check, its "already checked", the gate and the merge all ask it. Nothing it reads
-  may come from the branch, JOB, a check's own words about its level, or a measured time; what is red in the job (`src/job-red.js`) only ever adds. `job.mode` and `job.fullCheck` only make it stricter.
+- **How much a job is checked** (staging only): `judge` in `src/needs.js` is the one place that says it, from REPO's rules, the diff and the board; the check, its "already checked", the gate and the merge all ask it. From the branch
+  come only its commands and paths (a changed `project.json` is always full), from JOB only the size (held against the diff) and what is red (`src/job-red.js`, it only ever adds); never a check's own words about its level, never a measured time. `job.mode` and `job.fullCheck` only make it stricter.
 - **After a restart** (`src/restart.js`): a command that starts work in a job calls `assertNotPaused` behind its usage and manager
   checks. fakeCtx knows no herdr run (`herdrRun: null`), so nothing is paused unless a test says so.
 - **Manager-only commands** (`approve`, `rework`, `hold`, `job start` of a paused job or with an open `stateCheck`, `cleanup --old`, `triage later`, `capability approve`, `job new --repair`, `job full`, `auto` with a mode or `off`, `config --critical|--shared`, `staging on|check`, `release` and its parts, `night start|park|stop`, `findings` with

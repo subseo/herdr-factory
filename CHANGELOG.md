@@ -9,11 +9,11 @@ summary, then what applies of Before you update, New, Changed, Fixed and Securit
 
 ## 0.52.0 – 2027-01-01
 
-You say how closely you follow the work, and the factory tests each job accordingly: little when you look at it yourself, more when nobody does, everything where a fault would cost most.
+You say how closely you follow the work, and the factory tests each job accordingly: little when you look at it yourself, more when nobody does, and all tests of what it touches where a fault would cost most.
 
 ### Before you update
 
-- While the autopilot is off or in the new mode `supervised`, a job that changes what your app shows now waits for your look before its merge, also in a project without a staging branch. You don't want that: `/factory auto standard`. An autopilot that is on now stays on, as `standard`.
+- While the autopilot is off or in the new mode `supervised`, a job that changes what your app shows now waits for your look before its merge, also in a project without a staging branch. You don't want that: `/factory auto standard` (the next backlog lines then start by themselves too). An autopilot that is on now stays on, as `standard`.
 - `factory auto` can only be switched by the manager or in the band, no longer from any terminal.
 - With a staging branch, jobs are tested less before their merge than in 0.51.0. What is left out runs in the check of the staging branch. Let the manager propose the lists `critical` and `shared` for your project first: `factory doctor` says where they help.
 

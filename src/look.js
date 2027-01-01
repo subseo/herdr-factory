@@ -6,36 +6,42 @@ import { loadConfig } from "./config.js";
 import { matchesAny } from "./glob.js";
 import { advanceMergeQueue, enqueueMerge } from "./merge-queue.js";
 import { hasHuman, jobMode } from "./mode.js";
-import { manualLines } from "./questions.js";
+import { MANUAL_CHECK, manualLines } from "./questions.js";
 import { readPlainText } from "./files.js";
 import { irregularJobDir, mainSha } from "./repo.js";
 import { pausedJobs } from "./restart.js";
-import { filesOf } from "./staging.js";
+import { diffFiles } from "./staging.js";
 import { join } from "node:path";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./board.js").Job} Job */
 
-/** What `factory hold` is told for it. */
-export const MANUAL_CHECK = "manual check";
-
 /** The files somebody sees the result of: those the ui or ux reviewer's paths name, but no tests. Also for a small job, which has no such reviewer. @param {import("./config.js").ProjectConfig} config @param {string[]} files */
 export const visibleFiles = ({ reviewers }, files) => files.filter((f) => matchesAny(f, [...reviewers.ui?.paths ?? [], ...reviewers.ux?.paths ?? []]) && !matchesAny(f, TEST_FILES));
 
 /** The commit at the end of a job's branch. @param {Ctx} ctx @param {string} repo @param {Job} job */
-const tipOf = async (ctx, repo, job) => (await ctx.run("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${job.branch}^{commit}`], { cwd: repo })).stdout.trim() || null;
+export const tipOf = async (ctx, repo, job) => (await ctx.run("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${job.branch}^{commit}`], { cwd: repo })).stdout.trim() || null;
 
 /** The files the human has to look at before this job merges; none: they have, are not there, or there is nothing to see. @param {Ctx} ctx @param {string} repo @param {import("./board.js").Board} board @param {Job} job */
 export async function lookFiles(ctx, repo, board, job) {
-  if (job.lookedAt || !hasHuman(jobMode(board, job, ctx.now()))) return [];
+  return hasHuman(jobMode(board, job, ctx.now())) ? visibleSince(ctx, repo, job, job.lookedAt) : [];
+}
+
+/** What the job changed that somebody sees: all of it, or what is another way now than at the commit they saw. @param {Ctx} ctx @param {string} repo @param {Job} job @param {string|undefined} seen */
+export async function visibleSince(ctx, repo, job, seen) {
   const config = await loadConfig(repo), tip = await tipOf(ctx, repo, job);
-  return tip ? visibleFiles(config, await filesOf(ctx, repo, await mainSha(ctx, repo, config.mainBranch), tip)) : [];
+  if (!tip || seen === tip) return [];
+  const files = visibleFiles(config, await diffFiles(ctx, repo, await mainSha(ctx, repo, config.mainBranch), tip));
+  // A commit nobody has any more says nothing about what they saw.
+  const since = seen && files.length ? await diffFiles(ctx, repo, seen, tip).catch(() => null) : null;
+  return since ? files.filter((f) => since.includes(f)) : files;
 }
 
 /** Inside the board's lock: whether the job still waits for the look, for who lets it go and for the release's report. @param {Job} job @param {string[]} files of lookFiles */
 export function markLook(job, files) {
   if (files.length) job.lookDue = true;
   else delete job.lookDue;
+  delete job.lookAt;
 }
 
 /**

@@ -2332,7 +2332,7 @@ Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Verglei
   Runner muss warten, und den startet kein Agent.
 - **Gelesen werden dafür `plan.md` und `lead.json`, die Agents schreiben.** Das ist hier erlaubt: Es kürzt nur den Check eines Tasks, nie einen, den Gate oder Merge lesen. Ist eine Datei nicht lesbar, wartet nichts.
 - **Keine Obergrenze für die Zahl der Tests.** Sonst packen Agents zwanzig Fälle in einen Test. `factory merge` nennt die Zahl und den Unterschied. Zeiten vergleicht es nicht: Die hängen auch an der Last des Rechners.
-- **Ein Job mit nur einem Task bekommt kein Budget.** Der Check des Jobs übernimmt sein grünes Ergebnis, Auslassen würde denselben Lauf nur verschieben.
+- **Ein Job mit nur einem Task bekommt kein Budget** (mit Staging seit 0.52.0 doch, siehe unten)**.** Der Check des Jobs übernimmt sein grünes Ergebnis, Auslassen würde denselben Lauf nur verschieben.
 
 ## Ein kleiner Job, der beim Bauen wächst (0.49.2, 2027-01-01)
 
@@ -2343,9 +2343,9 @@ Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Verglei
 ## Ein Staging-Branch und Releases (0.51.0, 2027-01-01)
 
 - **Alles wird einmal auf Staging geprüft, nicht in jedem Job.** Vorher lief vor jedem Merge das ganze Projekt. Zwei Jobs, die einzeln grün sind, können zusammen trotzdem rot sein. Deshalb prüft die Factory den Commit, der auf Staging wirklich liegt.
-- **Vor dem Merge laufen die berührten Komponenten ganz, nicht nur ausgewählte Tests.** So wird Staging selten rot, und ein roter Schritt hat wenige mögliche Ursachen.
+- **Vor dem Merge laufen die berührten Komponenten ganz, nicht nur ausgewählte Tests** (seit 0.52.0 nach Risiko und Modus, siehe unten)**.** So wird Staging selten rot, und ein roter Schritt hat wenige mögliche Ursachen.
 - **Nach 10 Merges ohne grünen Check wartet der nächste.** Läuft der Check aus einem anderen Grund (Ende einer Capability, Nacht), mergen die Jobs solange weiter. So ist ein Fehler nie mehr als 10 Merges alt, wenn er auffällt.
-- **Ist Staging rot, merged nur eine Reparatur, und die braucht `--full`.** Sonst baut jeder weitere Merge auf einem kaputten Stand auf. Die Factory nimmt keinen Merge selbst zurück: Andere Jobs können schon darauf bauen.
+- **Ist Staging rot, merged nur eine Reparatur, und die braucht einen Check von allem.** Sonst baut jeder weitere Merge auf einem kaputten Stand auf. Die Factory nimmt keinen Merge selbst zurück: Andere Jobs können schon darauf bauen.
 - **Der Check läuft als Programm, nicht als Job.** Er braucht kein Modell. Sein Zustand steht im Board, das nur die CLI schreibt. Die Ergebnisse in `factory/staging/` sind Belege, aus ihnen wird nichts entschieden.
 - **Ein Release prüft ganz von vorn.** Kein altes Ergebnis, kein warmer Build, in VMs eine eigene Grundlage: Sonst würde es nur bestätigen, was die Jobs schon gesagt haben. Ist es rot, gilt Staging deshalb nicht als rot. Die Ursache kann auch in den eigenen
   Schritten des Releases liegen, und das sagt erst der Check von Staging.
@@ -2369,6 +2369,7 @@ Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Verglei
 - **Was in einem Job rot war, läuft immer, bis es grün ist.** Sonst könnte ein Check einen bekannten Fehler für Staging liegen lassen.
 - **`critical` ersetzt die Pfade des Security-Reviewers.** Der bekommt ab `factory init` fast den ganzen Code, dann wäre fast jeder Job ein hohes Risiko. Solange die Liste fehlt, zählen seine Pfade weiter: Nichts wird von allein lockerer.
 - **`shared` trennt „gehört mir“ von „benutze ich“.** Ein Kern-Ordner in den Pfaden von drei Komponenten ließ bei jeder Änderung alle Tests aller drei laufen. Was nur benutzt wird, bekommt im Job die schnellen Tests, den Rest macht Staging.
+- **Mit Staging hat auch der einzige Task eines Jobs ein Budget.** Der Check des Jobs ist dort keine Kopie mehr, er richtet sich nach Risiko und Modus. Ohne Budget liefe im Task alles, was der Job gerade Staging überlässt.
 - **Der Blick des Menschen kommt vor dem Merge, nicht danach.** Der Lead kennt den Job dann noch. Ein Wunsch ist ein Rework und kein neuer Job. `factory approve` prüft das selbst am Branch, damit kein Agent es vergisst.
 - **Wer auf `standard` schaltet, gibt frei, was nur auf seinen Blick wartet.** Was der Approver von Hand geprüft haben will, wartet weiter. Der Text des nächsten Releases nennt, was niemand angesehen hat.
 - **Ein strengerer Modus gilt sofort, ein lockerer nur für neue Jobs.** Sonst könnte ein kurzer Wechsel einen Job durchlassen, der in der Nacht gebaut wurde.

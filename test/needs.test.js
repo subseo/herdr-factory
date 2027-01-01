@@ -2,13 +2,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { validateConfig } from "../src/config.js";
+import { redKey } from "../src/job-red.js";
 import { lacking, needsOf } from "../src/needs.js";
 
 const RAW = { version: 1, gate: ["lint"], critical: [], components: {
   core: { paths: ["core/**"], setup: "install", test: "core-test" },
   app: { paths: ["app/**", "core/**"], shared: ["core/**"], test: "app-test" },
   ui: { paths: ["ui/**", "core/api.ts"], shared: ["core/**"], gate: ["ui-lint"], test: "ui-test", e2e: "ui-e2e" } } };
-const key = (/** @type {string} */ c, /** @type {string} */ kind, command = `${c}-${kind}`) => JSON.stringify([c, kind, command]);
+const key = (/** @type {string} */ c, /** @type {string} */ kind) => redKey({ component: c, kind });
 /** The needs as "ui e2e: smoke". @param {any} over */
 function needs({ own = RAW, rules = RAW, level = "smoke", files = ["ui/a.ts"], gone = [], red = {}, design = false } = {}) {
   const r = needsOf({ own: validateConfig(own), rules: validateConfig(rules), level: /** @type {any} */ (level), files, gone: new Set(gone), red: new Map(Object.entries(red)), design,
@@ -26,6 +27,14 @@ test("smoke: what a component owns is tested whole, what it only uses may wait, 
   assert.equal(ui({ files: ["ui/a.ts", "ui/e2e/a.spec.ts"] }), "ui e2e: smoke");
   assert.equal(ui({ files: ["ui/e2e/a.spec.ts"], gone: ["ui/e2e/a.spec.ts"] }), "ui e2e: none", "nothing to run of a deleted one");
   assert.equal(ui({ files: ["ui/a.ts"], design: true }), "ui e2e: targeted", "somebody picked that design");
+});
+
+test("what only `shared` names and no other component owns is the component's own: somebody has to test it", () => {
+  const rules = { ...RAW, components: { ...RAW.components, app: { ...RAW.components.app, paths: ["app/**", "core/**", "lib/**"], shared: ["core/**", "lib/**"] } } };
+  assert.equal(needs({ own: rules, rules, files: ["lib/x.ts"] }).text.at(-1), "app test: whole");
+  assert.equal(needs({ own: rules, rules, files: ["core/x.ts"] }).text.at(-1), "app test: none");
+  const both = { ...rules, components: { ...rules.components, ui: { ...RAW.components.ui, paths: ["ui/**", "lib/**"], shared: ["lib/**"] } } };
+  assert.deepEqual(needs({ own: both, rules: both, files: ["lib/x.ts"] }).text.filter((t) => / test: /.test(t)), ["app test: whole", "ui test: whole"], "two that only use it");
 });
 
 test("targeted: the same test steps, and the UI tests the change can concern; affected: whole steps; full: every component", () => {
@@ -55,7 +64,8 @@ test("what is red in this job runs at every level, also of a component the diff 
   assert.equal(needs({ red: { [key("ui", "e2e")]: { specs: null } } }).text.at(-1), "ui e2e: whole");
   assert.equal(needs({ red: { [key("ui", "e2e")]: { specs: new Set(["ui/e2e/b.spec.ts"]) } } }).text.at(-1), "ui e2e: smoke");
   assert.deepEqual(needs({ red: { [key("core", "test")]: { specs: null } } }).text.slice(-2), CORE);
-  assert.equal(needs({ red: { [key("ui", "e2e", "old")]: { specs: null } } }).text.at(-1), "ui e2e: none", "of a command that is gone nobody can ask");
+  const own = { ...RAW, components: { ...RAW.components, ui: { ...RAW.components.ui, e2e: "another command" } } };
+  assert.equal(needs({ own, red: { [key("ui", "e2e")]: { specs: null } } }).text.at(-1), "ui e2e: whole", "a new command does not mend it");
 });
 
 test("lacking: what is not green, not whole enough, or green only by another code when it has to be exact", () => {

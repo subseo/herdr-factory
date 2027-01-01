@@ -4,7 +4,7 @@
 // It runs without a model in its own terminal (src/watch-start.js), only sends messages, and never restarts an agent, ends a process or answers a dialog. On the board
 // it changes one thing: once nothing has been at work for a while it asks for the check of staging that runs what the merges left out.
 import { realpath } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename } from "node:path";
 import { register } from "../cli.js";
 import { findJob, readBoard, takeBoardNotes } from "../board.js";
 import { deadWait } from "../based-on.js";

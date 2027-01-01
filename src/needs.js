@@ -4,15 +4,18 @@
 import { basename, join } from "node:path";
 import { componentsFor, isCut, stepKey, stepsFor } from "./affected.js";
 import { ownChanges } from "./based-on.js";
+import { mainConfigAt } from "./check-changes.js";
 import { withoutOutputs } from "./code-state.js";
 import { exists } from "./files.js";
 import { matchesAny } from "./glob.js";
-import { isJobCut, redOpen } from "./job-red.js";
+import { isJobCut, redKey, redOpen } from "./job-red.js";
 import { jobMeta } from "./job-meta.js";
 import { levelOf } from "./level.js";
 import { specsOf } from "./pick-tests.js";
+import { diffFiles, isStaging } from "./staging.js";
 import { namedSteps } from "./step-times.js";
 import { repoMap } from "./test-map.js";
+import { stepName } from "./time-spent.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./affected.js").Step} Step */
@@ -38,22 +41,25 @@ export function needsOf({ own, rules, level, files, gone, red, design, isSpec })
   const rule = (/** @type {string} */ c) => Object.hasOwn(rules.components, c) ? rules.components[c] : null;
   /** The component's files among these. @param {string} c */
   const of = (c) => files.filter((f) => componentsFor(own, [f]).includes(c));
-  const ownsOne = (/** @type {string} */ c) => of(c).some((f) => !matchesAny(f, rule(c)?.shared ?? []));
+  const onlyUses = (/** @type {string} */ c, /** @type {string} */ f) => matchesAny(f, rule(c)?.shared ?? []);
+  /** What no other component owns is its own after all: else nobody would test it. */
+  const ownsOne = (/** @type {string} */ c) => of(c).some((f) => !onlyUses(c, f)
+    || !Object.entries(rules.components).some(([other, { paths }]) => other !== c && matchesAny(f, paths) && !onlyUses(other, f)));
   /** @param {Step} step @returns {Need} */
-  const needed = ({ component: c, kind, ...rest }) => {
+  const needed = ({ component: c, kind }) => {
     if (c === null || (kind !== "test" && kind !== "e2e") || full || level === "affected" || rule(c)?.inTask[kind] === "always") return "whole";
-    const found = red.get(stepKey({ component: c, kind, ...rest }));
+    const found = red.get(redKey({ component: c, kind }));
     if (kind === "test") return found || ownsOne(c) || rules.taskBudget === 0 ? "whole" : "none";
     const choice = level === "smoke" && !design ? "smoke" : "targeted";
     if (choice === "smoke" && !found && !of(c).some((f) => !gone.has(f) && isSpec(c, f))) return "none";
     return (found && !found.specs) || rule(c)?.pick.e2e === false ? "whole" : choice;
   };
-  const withRed = (/** @type {Step} */ step, /** @type {Need} */ need) => ({ step, need, ...(red.has(stepKey(step)) ? { red: red.get(stepKey(step)) } : {}) });
+  const withRed = (/** @type {Step} */ step, /** @type {Need} */ need) => ({ step, need, ...(red.has(redKey(step)) ? { red: red.get(redKey(step)) } : {}) });
   const needs = stepsFor(own, components, { full }).map((step) => withRed(step, needed(step)));
   // Of a component the diff does not touch: the job's own checks found it all the same.
   const others = stepsFor(own, [], { full: true }).filter((st) => st.component !== null && !components.includes(st.component));
-  const ill = new Set(others.filter((st) => (st.kind === "test" || st.kind === "e2e") && red.has(stepKey(st))).map((st) => st.component));
-  return { components, needs: [...needs, ...others.filter((st) => ill.has(st.component) && (st.kind === "setup" || red.has(stepKey(st)))).map((st) => withRed(st, "whole"))] };
+  const ill = new Set(others.filter((st) => (st.kind === "test" || st.kind === "e2e") && red.has(redKey(st))).map((st) => st.component));
+  return { components, needs: [...needs, ...others.filter((st) => ill.has(st.component) && (st.kind === "setup" || red.has(redKey(st)))).map((st) => withRed(st, "whole"))] };
 }
 
 /** The steps a check still lacks. `exact`: for the merge, only what ran on this very code. @param {Needed[]} needs @param {Record<string, unknown>} result @param {{exact: boolean}} opts @returns {Step[]} */
@@ -103,4 +109,18 @@ export async function judge(ctx, { repo, jobDir, board, job, own, rules, files, 
     specs.set(component, map ? specsOf(map) : namedLikeSpec);
   }
   return { ...about, ...needsOf({ own, rules, level: about.level, files, gone, red: await redOpen(jobDir), design: job.design === true, isSpec: (c, f) => specs.get(c)?.(f) ?? false }) };
+}
+
+/**
+ * What the job's commit needs before it comes to staging; null without staging: then a green check of everything is enough.
+ * @param {Ctx} ctx @param {string} repo @param {{config: ProjectConfig, board: import("./board.js").Board, job: import("./board.js").Job, jobDir: string, main: string, tip: string, changed: string[]}} merge @returns {Promise<Judged|null>}
+ */
+export const mergeNeeds = async (ctx, repo, { config, main, tip, changed, ...about }) => !isStaging(config) ? null
+  : judge(ctx, { repo, ...about, own: await mainConfigAt(ctx, repo, tip) ?? config, rules: config, files: changed, gone: new Set(await diffFiles(ctx, repo, main, tip, "--diff-filter=D")) });
+
+/** The names of the steps a check still lacks, null: none. What the result says of itself counts for nothing: any agent can write there.
+ *  @param {Judged|null} judged @param {{steps?: unknown} & Record<string, unknown>} last @param {{exact: boolean, left?: import("./board.js").Red["steps"]|null}} opts `left`: what a repair may leave red (leftRed) */
+export function missingSteps(judged, last, { exact, left }) {
+  const may = new Set((left ?? []).map(stepKey)), missing = judged ? lacking(judged.needs, last, { exact }).filter((st) => !may.has(stepKey(st))) : [];
+  return missing.length ? [...new Set(missing.map(stepName))].join(", ") : null;
 }

@@ -378,6 +378,7 @@ export const BRANCHES = /** @type {const} */ (["mainBranch", "releaseBranch"]);
  */
 export function weakenedChecks(main, job) {
   const missing = (/** @type {string[]} */ a, /** @type {string[]} */ b) => a.some((x) => !b.includes(x));
+  const isStaging = main.releaseBranch !== null;
   /** @type {string[]} */
   const out = [];
   for (const [name, c] of Object.entries(main.components)) {
@@ -397,7 +398,13 @@ export function weakenedChecks(main, job) {
     if (missing(c.paths, j.paths)) out.push(`components.${name}.paths`);
     // What a component only uses is tested less before a merge into staging.
     if (missing(j.shared ?? [], c.shared ?? [])) out.push(`components.${name}.shared`);
+    // With staging these say how much a job is checked. They are read from main alone, but the merge makes the job's main's.
+    if (isStaging && /** @type {const} */ (["test", "e2e"]).some((key) => c.inTask[key] === "always" && j.inTask[key] !== "always")) out.push(`components.${name}.inTask`);
+    if (isStaging && c.pick.e2e === false && j.pick.e2e !== false) out.push(`components.${name}.pick`);
   }
+  for (const [name, { shared }] of Object.entries(job.components)) if (!Object.hasOwn(main.components, name) && shared?.length) out.push(`components.${name}.shared`);
+  // 0: no test step is ever left out.
+  if (isStaging && main.taskBudget === 0 && job.taskBudget !== 0) out.push("taskBudget");
   // What is in the VMs decides what a green step means. network, user, env and buildSize count only from main (jobVm), but the merge makes the job's main's;
   // and what is written while it is off counts as soon as somebody turns it on.
   const vm = main.vm ?? main.vmOff, own = job.vm ?? job.vmOff;
@@ -425,7 +432,9 @@ export function weakenedChecks(main, job) {
   }
   for (const [key, rule] of Object.entries(main.reviewers)) {
     const j = job.reviewers[key];
-    if (!j || (rule.always && !j.always) || missing(rule.paths ?? [], j.paths ?? [])) out.push(`reviewers.${key}`);
+    // While nobody has written `critical`, the security reviewer's paths are the high risk (src/risk.js), and without paths that is every file.
+    const isNarrower = isStaging && key === "security" && !main.critical && rule.always && !rule.paths?.length && !!j?.paths?.length;
+    if (!j || (rule.always && !j.always) || missing(rule.paths ?? [], j.paths ?? []) || isNarrower) out.push(`reviewers.${key}`);
   }
   return out;
 }

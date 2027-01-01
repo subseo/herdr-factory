@@ -81,7 +81,8 @@ test("AC13 the switch to standard lets the jobs go that wait only for the look",
   const n = await run(night, "night", "start", "1", "--decide", "--anyway", "ok");
   assert.deepEqual([n.data.error, n.data.gone], [undefined, [ID]]);
   /** @type {[string, Parameters<typeof gated>[0]][]} */
-  const stays = [["steps of the approver", { job: held, decision: "VERDICT: APPROVE\n\n## Manual check\n1. Press it\n" }], ["the gate is older", { job: { ...held, gatePassed: "b".repeat(40) } }], ["no look", { job: { ...held, lookDue: undefined } }],
+  const stays = [...["- Press it\n", "Press it\n"].map((t) => /** @type {[string, Parameters<typeof gated>[0]]} */ (["steps nobody numbered", { job: held, decision: `VERDICT: APPROVE\n\n## Manual check (2 min)\n${t}` }])),
+    ["steps of the approver", { job: held, decision: "VERDICT: APPROVE\n\n## Manual check\n1. Press it\n" }], ["the gate is older", { job: { ...held, gatePassed: "b".repeat(40) } }], ["no look", { job: { ...held, lookDue: undefined } }],
     ["another check", { job: { ...held, waitingFor: "escalate" } }], ["parked", { job: { ...held, parked: { why: "x", at: "", stage: "review", waitingFor: null } } }]];
   for (const [what, opts] of stays) {
     const t = await gated(opts);
@@ -89,6 +90,23 @@ test("AC13 the switch to standard lets the jobs go that wait only for the look",
   }
   const same = await gated({ job: held });
   assert.equal((await run(same, "auto", "supervised", "--jobs", "2")).data.gone, undefined, "the human is still there");
+});
+
+test("AC13 the human's yes is about what they saw: what changed after it asks again", async () => {
+  const s = await gated();
+  await run(s, "hold", ID, "manual", "check");
+  assert.equal(s.j().lookAt, s.tip);
+  commit(s.jobWt, { "src/b.ts": "nothing to see\n" });
+  commit(s.jobWt, { "ui/other.ts": "new\n" });
+  const no = await run(s, "approve", ID);
+  assert.deepEqual([no.code, no.data.look, s.state()], [3, ["ui/other.ts"], ["needs-human", "manual check"]]);
+  assert.equal((await run(s, "hold", ID, "manual", "check")).code, 0);
+  assert.equal((await run(s, "approve", ID)).code, 0);
+  assert.deepEqual([s.state()[0], s.j().lookedAt, s.j().lookAt], ["merging", git(s.jobWt, "rev-parse", "HEAD"), undefined]);
+  // Seen, and then the lead changes it once more before an escalate lets it go on.
+  const tip = commit(s.jobWt, { "ui/a.ts": "again\n" });
+  patchJob(s, (j) => Object.assign(j, { stage: "review", gatePassed: git(s.jobWt, "rev-parse", "HEAD") }));
+  assert.deepEqual([(await run(s, "approve", ID)).data.look, tip === null], [["ui/a.ts"], false]);
 });
 
 test("AC15 the release names what went on without the look, and nothing of a job the human has looked at", async () => {

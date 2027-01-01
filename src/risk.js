@@ -32,13 +32,14 @@ export function riskOf(config, files, size) {
   const unknown = [...named("the checks", checks), ...named("in no component", nobodys.filter((f) => !checks.includes(f)))];
   if (unknown.length) return { risk: "unknown", why: unknown.join("; ") };
 
-  const critical = code.filter((f) => matchesAny(f, config.critical ?? securityPaths(config)));
+  // Somebody named these places: `ignore` does not take one away.
+  const critical = config.critical ? files.filter((f) => matchesAny(f, config.critical ?? [])) : code.filter((f) => matchesAny(f, securityPaths(config)));
   const high = [...named(config.critical ? "critical" : "security", critical),
     ...lanesFor(config, files).includes("migrations") ? named("migration", files.filter((f) => matchesAny(f, config.lanes.migrations?.paths ?? []))) : [],
     ...named("dependencies", files.filter((f) => LOCKS.has(posix.basename(f)) || config.seed.some(({ lock }) => lock === f)))];
   if (high.length) return { risk: "high", why: high.join("; ") };
 
-  const components = componentsFor(config, files), where = components.length ? components.join(", ") : "no component";
+  const components = componentsFor(config, files), where = components.length ? components.map(oneLine).join(", ") : "no component";
   if (size !== "S") return { risk: "medium", why: where };
   const more = [...code.length > SMALL_FILES ? [`${code.length} files`] : [], ...components.length > 1 ? [`${components.length} components`] : [], ...named("hotspot", files.filter((f) => matchesAny(f, config.hotspots)))];
   return more.length ? { risk: "medium", why: `${where}; size S, but ${more.join(", ")}` } : { risk: "small", why: where };

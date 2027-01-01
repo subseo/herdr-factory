@@ -257,7 +257,7 @@ it, read that file and handle its `text` like the message (once per `since`).
    (factory/project.json, .gitattributes) without the human's approval`: every change it names
    needs the human – write `decision.md` with `VERDICT: ESCALATE`, what changed and why, and go
    to step 8. If `spec.md` has `[manual]`
-   ACs, append `## Manual check` (what to look at or do in the running app, what to see,
+   ACs, append `## Manual check` (numbered steps: what to look at or do in the running app, what to see,
    under 5 minutes; the app starts with a fresh temporary data folder, never the human's real
    data, and a seed or script fills it instead of the human typing in many items), never a check an agent can do (reading files, `git diff`, `grep`, a
    command, a `[live]` script): do those yourself. **L** only: then run the `factory-approver` subagent (or as in **Codex roles**); its `decision.md` replaces the gate's. If it lists
