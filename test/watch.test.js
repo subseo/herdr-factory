@@ -7,6 +7,7 @@ import "../src/commands/index.js";
 import { patchJob, sends, startedJob } from "./helpers/job-setup.js";
 import { hcRunOutput } from "./helpers/fixtures.js";
 import { writeFiles } from "./helpers/git-repo.js";
+import { IGNORED, STAGING, patchBoard, shaOf, started } from "./helpers/staging-setup.js";
 
 const min = 60_000;
 const START = Date.parse("2026-12-10T12:00:00Z");
@@ -18,11 +19,11 @@ const notes = (/** @type {{calls: {cmd: string, args: string[]}[]}} */ c) => c.c
 
 /**
  * Runs `factory watch` for `n` rounds of 5 min, then merges the job so that it ends.
- * @param {{n?: number, hc?: Record<string, any>, notify?: any, live?: object[], before?: (s: any) => void, each?: (round: number, s: any) => void,
+ * @param {{n?: number, hc?: Record<string, any>, notify?: any, config?: object, files?: Record<string, string>, live?: object[], before?: (s: any) => void, each?: (round: number, s: any) => void,
  *   over?: Partial<import("../src/ctx.js").Ctx>}} opts `over`: replaces these of its ctx
  */
-async function watch({ n = 5, hc = {}, notify, before, live = [{ address: "t5", name: "LEAD", state: "live", status: "done", turn: 1 }], each, over } = {}) {
-  const s = await startedJob();
+async function watch({ n = 5, hc = {}, notify, before, config, files, live = [{ address: "t5", name: "LEAD", state: "live", status: "done", turn: 1 }], each, over } = {}) {
+  const s = await startedJob({ ...(config ? { config } : {}), ...(files ? { files } : {}) });
   const lead = s.board().jobs[0].lead;
   const terminals = JSON.parse(JSON.stringify(live).replaceAll("LEAD", lead).replaceAll("TESTS", lead.replace("lead", "tests")).replaceAll("DEV", lead.replace("lead", "dev")).replaceAll("REV", lead.replace("lead", "rev")));
   before?.(s);
@@ -498,4 +499,36 @@ test("factory update succeeds with a warning when the watch cannot be restarted"
 test("AC11 watch: a job that waits for a split one gets a line", async () => {
   const { c } = await watch({ before: (s) => { patchJob(s, (j) => { j.stage = "waiting"; j.waitingFor = "009-gone"; }); } });
   assert.deepEqual(sends(c).map((x) => x[2]), ["stalled: 001-export – it waits, but 009-gone is not on the board, for 15 min. Run: factory go 001-export"]);
+});
+
+/** A watch in a project with staging, whose job 001 is merged at the start, for an hour. @param {(s: any, round: number) => void} at each round, 0: before the first */
+async function quiet(at) {
+  const LEFT = [{ component: "core", kind: "test", command: "true" }];
+  /** @type {{at: number, why: string}[]} */
+  const asked = [];
+  const look = (/** @type {number} */ round, /** @type {any} */ s) => {
+    const { wanted } = s.board().staging;
+    if (wanted && !asked.length) asked.push({ at: round, why: wanted.why });
+  };
+  const { c } = await watch({ n: 99, config: STAGING, files: IGNORED, live: [],
+    before: (s) => { patchBoard(s, (b) => { b.jobs[0].stage = "merged"; b.staging = { merges: [{ job: "001-export", sha: shaOf(s), level: "smoke", left: LEFT }] }; }); at(s, 0); },
+    each: (round, s) => { look(round, s); at(s, round); if (round >= 12 || asked.length) patchBoard(s, (b) => { b.staging = { merges: [] }; b.queue = []; for (const j of b.jobs) j.stage = "merged"; }); } });
+  return { asked, started: started(c).filter((x) => x.startsWith("staging")) };
+}
+
+test("quiet AC12 what merges left out is checked once nothing has been at work for 30 minutes, not before", async () => {
+  const r = await quiet(() => {});
+  assert.deepEqual(r.asked, [{ at: 7, why: "nothing has been at work for 30 minutes, and merges left steps to it" }]);
+  assert.equal(r.started.length, 1);
+  const busy = (/** @type {(b: any, round: number) => void} */ fn) => quiet((s, round) => patchBoard(s, (b) => fn(b, round)));
+  const again = await busy((b, round) => { b.jobs[0].stage = round === 4 ? "build" : "merged"; });
+  assert.deepEqual(again.asked.map((a) => a.at), [12], "the half hour begins anew after a job was at work");
+  for (const [what, fn] of /** @type {[string, (b: any) => void][]} */ ([["a job at work", (b) => { b.jobs[0].stage = "review"; }], ["a queued one", (b) => { b.queue = ["002-x"]; }],
+    ["red", (b) => { b.staging.red = { sha: "a".repeat(40), at: "", check: "check-1", steps: [] }; b.jobs[0].stage = "needs-human"; }]])) assert.deepEqual((await busy(fn)).asked, [], what);
+  assert.equal((await busy((b) => { b.jobs[0].stage = "needs-human"; })).asked.length, 1, "a job that waits for the human is not at work");
+});
+
+test("quiet AC12 with nothing left out the watch ends, and asks for nothing", async () => {
+  const r = await quiet((s, round) => { if (!round) patchBoard(s, (b) => { b.staging.merges[0].left = []; }); });
+  assert.deepEqual([r.asked, r.started], [[], []]);
 });

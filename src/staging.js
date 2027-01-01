@@ -116,6 +116,9 @@ export function checkDue(board, config) {
   const { wanted, red, merges } = stagingOf(board);
   return wanted ? wanted.why : !red && merges.length >= config.staging.every ? mergesText(merges.length) : null;
 }
+/** Did merges leave steps out that nobody has asked a check for yet? Such a check waits until nobody works any more (factory watch). @param {Pick<Board, "staging">} board @param {ProjectConfig} config */
+export const waitsForQuiet = (board, config) => isStaging(config) && !stagingOf(board).red && checkDue(board, config) === null && leftSince(stagingOf(board)).length > 0;
+
 /** @param {number} n */
 const mergesText = (n) => `${n} merge${n === 1 ? "" : "s"} since the last green check`;
 
