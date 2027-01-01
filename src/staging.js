@@ -1,12 +1,15 @@
 // Staging: with `releaseBranch` in project.json every job merges into `mainBranch` (staging), and only a release changes the branch the human uses. What needs the
 // check of everything there, what may merge and which check a merge needs is decided here, from the board alone: a file in factory/staging proves nothing.
 import { posix } from "node:path";
+import { componentsFor, isCut, stepKey, stepsFor } from "./affected.js";
 import { updateBoard, readBoard } from "./board.js";
+import { mainConfigAt } from "./check-changes.js";
 import { ACCEPTANCE } from "./test-tasks.js";
 import { loadConfig } from "./config.js";
 import { LATER } from "./later.js";
 import { git, mainSha } from "./repo.js";
 import { tellLead } from "./restart.js";
+import { namedSteps } from "./step-times.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./board.js").Board} Board */
@@ -18,10 +21,10 @@ import { tellLead } from "./restart.js";
 export const isStaging = (config) => config.releaseBranch !== null;
 
 /** @param {Pick<Board, "staging">} board @returns {Staging} */
-export const stagingOf = (board) => ({ merges: [], green: null, red: null, wanted: null, asked: 0, running: null, ...board.staging });
+export const stagingOf = (board) => ({ merges: [], green: null, red: null, wanted: null, asked: 0, running: null, failed: null, ...board.staging });
 
 /** Inside the board's lock: changes what the board says about staging. @param {Board} b @param {(s: Staging) => void} fn */
-function change(b, fn) {
+export function change(b, fn) {
   const s = stagingOf(b);
   fn(s);
   b.staging = s;
@@ -60,6 +63,27 @@ export function mergeCheck(config, job, changed) {
   return job.repair ? { flag: "--full", why: "it repairs the staging branch" } : checks ? { flag: "--full", why: `it changes ${checks}` } : { flag: "--merge", why: null };
 }
 
+/** The command for the lead. @param {ProjectConfig} config @param {Job} job @param {string[]} changed */
+export const mergeCheckCommand = (config, job, changed) => `factory check ${job.id} ${mergeCheck(config, job, changed).flag}`;
+
+/** The files of a job's diff, as factory merge sees it. @param {Ctx} ctx @param {string} repo @param {string} main @param {string} tip */
+export const filesOf = async (ctx, repo, main, tip) =>
+  (await git(ctx, ["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "-z", `${main}...${tip}`], repo)).split("\0").filter(Boolean);
+
+/**
+ * Did this check run enough for the merge? What the result says of its components counts for nothing: any agent can write there. So its steps are held against
+ * those the diff needs, whole and on this very code.
+ * @param {Ctx} ctx @param {string} repo @param {{config: ProjectConfig, job: Job, tip: string, changed: string[], last: Record<string, unknown>}} merge @returns {Promise<string|null>} what is missing
+ */
+export async function missingSteps(ctx, repo, { config, job, tip, changed, last }) {
+  if (last.full === true) return null;
+  if (mergeCheck(config, job, changed).flag === "--full") return "the check of everything";
+  const own = await mainConfigAt(ctx, repo, tip) ?? config;
+  const green = new Set(namedSteps(last.steps).filter((st) => st.code === 0 && !st.byKey && !isCut(st)).map(stepKey));
+  const missing = stepsFor(own, componentsFor(own, changed), { full: false }).filter((st) => st.kind !== "setup" && !green.has(stepKey(st)));
+  return missing.length ? [...new Set(missing.map((st) => `${st.component ?? "repo"} ${st.kind}`))].join(", ") : null;
+}
+
 /** What a merge, a triage or a done capability writes: no check reads it. @param {string} file */
 const isNote = (file) => ["factory/backlog.md", LATER, "factory/lessons.md", "factory/decisions.md", ACCEPTANCE].includes(file) || /^factory\/(history|capabilities)\//.test(file);
 
@@ -90,7 +114,10 @@ export async function wantCheck(ctx, repo, why, { force = false } = {}) {
 }
 
 /** Inside the board's lock, with the job's `merged`. @param {Board} b @param {string} job @param {string} sha */
-export const addMerge = (b, job, sha) => change(b, (s) => { if (!s.merges.some((m) => m.job === job)) s.merges.push({ job, sha }); });
+export const addMerge = (b, job, sha) => change(b, (s) => { 
+  if (!s.merges.some((m) => m.job === job)) s.merges.push({ job, sha });
+  s.failed = null;
+});
 
 /**
  * A check of everything was green at `sha`. A later commit that is green already stays; merges the commit does not hold still count.

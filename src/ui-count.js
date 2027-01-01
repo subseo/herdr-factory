@@ -3,7 +3,7 @@
 import { constants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { lastFullCheck } from "./check-partial.js";
+import { lastMergeCheck } from "./check-partial.js";
 import { blockedAt, isObject, isPlainFile, oneLine, readPlainText, writeTextAtomic } from "./files.js";
 import { namedSteps } from "./step-times.js";
 
@@ -44,7 +44,7 @@ const uiTests = (n) => `${n} UI test${n === 1 ? "" : "s"}`;
  * @param {string} repo @param {string} jobDir @param {string} tip the commit that was merged @param {string[]} components of the project: a result can name anything @returns {Promise<string[]>} a line per component
  */
 export async function keepCounts(repo, jobDir, tip, components) {
-  const last = await lastFullCheck(jobDir, "check-"), file = countsFile(repo), there = await lstat(file).catch(() => null);
+  const last = await lastMergeCheck(jobDir, "check-"), file = countsFile(repo), there = await lstat(file).catch(() => null);
   /** @type {Map<string, number>} */
   const now = new Map();
   for (const { component, kind, code, tests } of last?.ok && last.head === tip ? namedSteps(last.steps) : [])
@@ -53,7 +53,10 @@ export async function keepCounts(repo, jobDir, tip, components) {
   /** @type {unknown} */
   let old = null;
   try { old = isOurs ? JSON.parse(await readPlainText(file) ?? "null") : null; } catch { /* broken: as if there were none */ }
-  if (isOurs && (there || now.size)) await writeTextAtomic(file, `${JSON.stringify(Object.fromEntries(now))}\n`);
+  // A --merge check says nothing about the components it left out: they keep what they had.
+  const ran = last?.merge === true && Array.isArray(last.components) ? last.components : components;
+  const kept = isObject(old) ? Object.entries(old).filter(([c, n]) => components.includes(c) && !ran.includes(c) && isCount(n)) : [];
+  if (isOurs && (there || now.size)) await writeTextAtomic(file, `${JSON.stringify(Object.fromEntries([...kept, ...now]))}\n`);
   return [...now].map(([component, n]) => {
     const before = isObject(old) && Object.hasOwn(old, component) ? old[component] : null;
     const more = isCount(before) ? n - before : null;

@@ -145,6 +145,7 @@ import { withLock } from "./lock.js";
  * @property {{why: string, n: number}|null} wanted a check somebody asked for, beside the one after so many merges
  * @property {number} asked counts the wishes: a check answers only the one that was there when it began
  * @property {{id: unknown, sha: string|null, since: string}|null} running the program that checks (ownId)
+ * @property {{why: string, at: string}|null} failed the last check could not run: nothing starts the next by itself before another merge
  */
 /**
  * @typedef {object} Board
@@ -247,3 +248,8 @@ export function roundPicks(job, round) {
   const picks = job.reviewerPicks?.[String(round)];
   return Array.isArray(picks) && picks.every((k) => typeof k === "string") ? picks : null;
 }
+
+/** Stands in for the job in the check of a commit of staging or of a release (src/commit-check.js); it is never on the board. @param {string} id @param {string} branch @returns {Job} */
+export const standIn = (id, branch) => ({ id, feature: id, branch, stage: "check", waitingFor: null, lead: null, space: null });
+/** A job's id begins with its number. @param {string} id */
+export const isStandIn = (id) => id === "staging" || id.startsWith("release-");

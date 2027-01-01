@@ -4,11 +4,11 @@ import { appendFile, mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { asWhole, inComponent, stepKey } from "./affected.js";
 import { ownStart } from "./based-on.js";
-import { checkOutputs, lastFullCheck, reserveLog, writePartial, writeResult } from "./check-partial.js";
+import { checkOutputs, lastFullCheck, lastMergeCheck, reserveLog, writePartial, writeResult } from "./check-partial.js";
 import { reusableSteps } from "./check-reuse.js";
 import { waitForRunner } from "./runner-state.js";
 import { copyScreenshots, foundShots, reviewerShots } from "./check-shots.js";
-import { chooseSteps, settleSteps } from "./check-steps.js";
+import { NOTHING, chooseSteps, gradeOf, settleSteps } from "./check-steps.js";
 import { firstLine, ignoredLines, stepLines, stillLater, strayLines } from "./check-text.js";
 import { CLEAN_TREE, fingerprint } from "./code-state.js";
 import { keysOf } from "./component-keys.js";
@@ -28,7 +28,7 @@ import { RUNNER_RANK, vmBudget } from "./vm-pool.js";
 import { runInVms } from "./vm-steps.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
-/** @typedef {import("./commands/check.js").StepResult} StepResult */
+/** @typedef {import("./run-check.js").StepResult} StepResult */
 /** @typedef {import("./check-steps.js").Check} Check */
 
 /** @typedef {import("./runner-state.js").OnFiles} OnFiles */
@@ -50,24 +50,24 @@ const onFiles = (step, keys) => ({ key: stepKey(step), files: step.component ===
  * @returns {Promise<{code: number, data: object, text: string}|null>} null: the runner has nothing to run here
  */
 export async function checkInVms(ctx, { vm, main: readable, board, prefix, since, all, runner, ...about }) {
-  const { repo, dir, jobDir, job, taskId, full, command } = about, id = job.id;
+  const { repo, dir, jobDir, job, taskId, full, every, fixed, command } = about, id = job.id;
   // Agents write JOB: below a link the log and the result would land somewhere else.
-  const folder = await irregularJobDir(repo, id);
+  const folder = fixed ? null : await irregularJobDir(repo, id);
   if (folder) throw new FactoryError(`${folder} ${NOT_A_FOLDER}: replace it with a real folder, then run the command again`, 3);
   await vmReady(ctx);
   await sweepLayers(ctx, repo);
   const repoConfig = readable ?? validateConfig({ version: 1 }), system = systemKey(vm);
-  const last = full ? await lastFullCheck(jobDir, prefix) : null, now = await headSha(ctx, dir);
+  const last = full && !fixed ? await (every ? lastFullCheck : lastMergeCheck)(jobDir, prefix) : null, now = await headSha(ctx, dir);
   if (last?.ok && last.place === "vm" && last.clean === true && last.head === now && last.system === system && last.tree === await fingerprint(ctx, dir))
     return { code: 0, data: { skipped: `already checked at ${now.slice(0, 7)} (${prefix}${last.n}.json)`, head: now, ok: true }, text: `already checked at ${now.slice(0, 7)}: ${prefix}${last.n}.json is green` };
   const { code, read } = await readCode(ctx, dir, { branch: job.branch, mainBranch: repoConfig.mainBranch }, async (code) => {
     const config = await loadJobConfig(repo, dir), check = { ...about, config }, chosen = await chooseSteps(ctx, check);
     // What a live run left in the worktree is no uncommitted change.
-    const outputs = new Set([...await checkOutputs(jobDir, dir)].filter((f) => !inComponent(config, f)));
+    const outputs = new Set([...fixed ? [] : await checkOutputs(jobDir, dir)].filter((f) => !inComponent(config, f)));
     const clean = await fingerprint(ctx, dir, outputs) === CLEAN_TREE;
     const keys = keysOf(config, await code.files());
     const settled = await settleSteps(ctx, check, { chosen: chosen.chosen, fewer: chosen.fewer, all, repoConfig: readable, defaults: repoConfig, vm: await vmBudget(ctx, repoConfig),
-      reusableOf: (steps) => reusableSteps(jobDir, { steps, full, dir, treeId: code.tree, keys: full ? {} : keys, task: taskId, system }) });
+      reusableOf: (steps) => fixed ? NOTHING() : reusableSteps(jobDir, { steps, full, dir, treeId: code.tree, keys: full ? {} : keys, task: taskId, system }) });
     const steps = runner ? settled.steps.filter((st) => (st.kind === "test" || st.kind === "e2e") && !settled.reusable(st) && runner.wants(onFiles(st, keys))) : settled.steps;
     return { config, ...chosen, ...settled, steps, keys, clean, tree: await fingerprint(ctx, dir), dirty: clean ? [] : (await dirtyFiles(ctx, dir)).filter((f) => !outputs.has(f)) };
   });
@@ -159,13 +159,13 @@ export async function checkInVms(ctx, { vm, main: readable, board, prefix, since
     const ok = results.every((r) => r.code === 0) && !ran.notRun.length;
     await pictures.fromEarlier(results.filter((r) => r.reused && ownE2e(r)).map((r) => reusable(r)?.shots).find(Boolean));
     const { screenshots, shots } = pictures.now(), leftOver = stillLater(later, results);
-    const behind = taskId || ok ? new Map() : await tasksBehind(ctx, dir, { job: id, from: await ownStart(ctx, dir, job, config.mainBranch), config });
+    const behind = taskId || ok || fixed ? new Map() : await tasksBehind(ctx, dir, { job: id, from: await ownStart(ctx, dir, job, config.mainBranch), config });
     const tasksOf = (/** @type {StepResult} */ r) => r.code !== 0 && r.component !== null && behind.get(r.component) || null;
-    const { cpu, cores } = ctx.machine(), data = { n, place: "vm", system, machine: { cpu, cores }, full, waitedMs: ran.waitedMs, components, steps: results.map((r) => { const tasks = tasksOf(r); return tasks ? { ...r, tasks } : r; }), ...(leftOver.length ? { later: leftOver } : {}),
+    const { cpu, cores } = ctx.machine(), data = { n, place: "vm", system, machine: { cpu, cores }, ...gradeOf(about), waitedMs: ran.waitedMs, components, steps: results.map((r) => { const tasks = tasksOf(r); return tasks ? { ...r, tasks } : r; }), ...(leftOver.length ? { later: leftOver } : {}),
       ...(ran.notRun.length ? { notRun: ran.notRun } : {}), ...(ran.stray.length ? { stray: ran.stray } : {}), ok, flaky: results.filter((r) => r.flaky).map((r) => r.command), head, clean, left: [], tree, dir, ...ofCode, shots, log, screenshots };
     await writeResult(jobDir, prefix, data);
     const text = [firstLine(`${prefix}${n}`, { ok, results, later: leftOver, screenshots }), ...stepLines({ results, choices, later: leftOver, config: repoConfig, tasksOf, notRun: ran.notRun }), ...strayLines(ran.stray), ...ok ? [] : ignoredLines(await onlyHere(ctx, dir)),
-      ...full && !clean ? [`  uncommitted changes in the worktree${dirty.length ? ` (${someOf(dirty, 5)})` : ""}: factory merge does not take this check – commit them, then run factory check ${id} --full again`] : [],
+      ...full && !clean ? [`  uncommitted changes in the worktree${dirty.length ? ` (${someOf(dirty, 5)})` : ""}: factory merge does not take this check – commit them, then run ${command} again`] : [],
       `log: ${log}`];
     return { code: ok ? 0 : 1, data, text: text.join("\n") };
   } finally { await code.dispose(); }

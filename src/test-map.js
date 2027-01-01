@@ -3,7 +3,7 @@
 // recording of a whole green run as REPO's map. Project code and agents write in these places: what has not the right shape is no recording.
 import { lstat, readdir } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize } from "node:path";
-import { lastFullCheck } from "./check-partial.js";
+import { lastMergeCheck } from "./check-partial.js";
 import { blockedAt, isObject, isPlainFile, isStrings, readPlainText, writeTextAtomic } from "./files.js";
 
 /** How a test is called. `spec`: the file Playwright loads; `at`: the one that declares the test, when that is another (a function the spec calls).
@@ -163,11 +163,11 @@ export async function stepRecordings(jobDir, check, steps) {
 }
 
 /**
- * After the merge of a job: the recordings of its green --full check become REPO's maps. Without a new one the old map stays.
+ * After the merge of a job: the recordings of its green check before the merge become REPO's maps. Without a new one the old map stays.
  * @param {string} repo @param {string} jobDir @param {string} tip the commit that was merged @returns {Promise<string[]>} what the human should know
  */
 export async function keepMaps(repo, jobDir, tip) {
-  const last = await lastFullCheck(jobDir, "check-");
+  const last = await lastMergeCheck(jobDir, "check-");
   if (!last?.ok || last.head !== tip) return [];
   /** @type {string[]} */
   const said = [];

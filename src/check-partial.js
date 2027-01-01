@@ -63,14 +63,18 @@ export async function writeResult(jobDir, prefix, result) {
   await rm(partialFile(jobDir, prefix, result.n), { force: true }).catch(() => {});
 }
 
-/** The newest result of a --full check; null without one. @param {string} jobDir @param {string} prefix @returns {Promise<Record<string, unknown> & {n: number}|null>} */
-export async function lastFullCheck(jobDir, prefix) {
+/** @param {string} jobDir @param {string} prefix @param {(result: Record<string, unknown>) => unknown} fits @returns {Promise<Record<string, unknown> & {n: number}|null>} */
+async function lastOf(jobDir, prefix, fits) {
   for (const n of (await numbers(jobDir, prefix)).reverse()) {
     const result = await readResult(join(jobDir, `${prefix}${n}.json`));
-    if (result?.full) return { ...result, n };
+    if (result && fits(result)) return { ...result, n };
   }
   return null;
 }
+/** The newest result of a --full check; null without one. @param {string} jobDir @param {string} prefix */
+export const lastFullCheck = (jobDir, prefix) => lastOf(jobDir, prefix, (r) => r.full);
+/** The newest result a merge may go by: of a --full check or, with staging, a --merge one. @param {string} jobDir @param {string} prefix */
+export const lastMergeCheck = (jobDir, prefix) => lastOf(jobDir, prefix, (r) => r.full || r.merge);
 
 /**
  * The steps that passed in any check of the job, by file name, each with the code it ran on: its own `treeId` and

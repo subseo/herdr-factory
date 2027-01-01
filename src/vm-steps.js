@@ -18,7 +18,7 @@ import { sizeOf, takeRoom } from "./vm-pool.js";
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./affected.js").Step} Step */
 /** @typedef {import("./config.js").ProjectConfig} ProjectConfig */
-/** @typedef {import("./commands/check.js").StepResult} StepResult */
+/** @typedef {import("./run-check.js").StepResult} StepResult */
 /** @typedef {import("./vm-layers.js").Held} Held */
 /** @typedef {import("./vm-pool.js").Given} Given */
 /** What a test step takes along. `ui`, `second`: see src/ui-run.js and src/rerun.js; `glob`: of its screenshots, null: none are wanted.
@@ -127,7 +127,7 @@ export async function runInVms(ctx, plan) {
     /** One run, in a VM of its own. @param {string} command @param {Record<string, string>} env */
     const runOnce = (command, env) => inVm(ctx, { id, layer, room, minutes: longest(minutes), vm, code, log: part, files: folders.map((f) => ({ from: f.here, to: f.there })) }, async (name) => {
       const { last: _, ...ended } = await vmRun(ctx, name, command, { log: part, told: log, label: null, vm, limit: { cores: room.cores, minutes, signal },
-        env: Object.fromEntries(Object.entries(env).map(([key, value]) => [key, thereOf(value)])) });
+        env: Object.fromEntries(Object.entries({ ...step.env, ...env }).map(([key, value]) => [key, thereOf(value)])) });
       runs += 1;
       const left = await changedInVm(ctx, name).catch((e) => {
         // Its limit may have left the VM without an answer.

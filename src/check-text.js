@@ -8,7 +8,7 @@ import { RAM_FULL } from "./ram-temp.js";
 import { laterLines } from "./task-budget.js";
 import { limitText } from "./vm-limits.js";
 
-/** @typedef {import("./commands/check.js").StepResult} StepResult */
+/** @typedef {import("./run-check.js").StepResult} StepResult */
 
 /** A step that ran longer than this is named in the check's text (see "Fast checks" in the kit README). */
 export const SLOW_STEP_SECONDS = 300;

@@ -17,8 +17,9 @@ const MAX_COMMAND = 80;
 
 /** The parts of a run's path (runEnv in src/prepare.js); null when it is none: anybody can set FACTORY_RUN. @param {string} run */
 export function partsOf(run) {
-  const [, repo, job, name] = /^(\/.+)\/factory\/jobs\/([^/]+)\/([^/]+)$/s.exec(run) ?? [];
-  return repo && normalize(run) === run ? { repo, job, name } : null;
+  // The checks of staging and of a release have a stand-in for the job (src/commit-check.js).
+  const [, repo, job, staging, release, name] = /^(\/.+)\/factory\/(?:jobs\/([^/]+)|(staging)|release\/([^/]+))\/([^/]+)$/s.exec(run) ?? [];
+  return repo && normalize(run) === run ? { repo, job: job ?? staging ?? `release-${release}`, name } : null;
 }
 
 /** The parts of a run's name: `check-t1-api-3` is check, t1-api, 3; `task` null: the job's own. @param {string} name */

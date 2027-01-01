@@ -1,7 +1,7 @@
 // factory job new | job start (also resume) | job rebase
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { assertNoOpenMerge, clearBase } from "../based-on.js";
+import { assertNoOpenMerge, clearBase, ownChanges } from "../based-on.js";
 import { register } from "../cli.js";
 import { findJob, readBoard, updateBoard } from "../board.js";
 import { loadConfig } from "../config.js";
@@ -23,6 +23,7 @@ import { conflictFiles, git, headSha, jobDirs, jobPaths, mainSha, repoRoot, work
 import { isFromBefore, storeStart, pausedJobs, startText } from "../restart.js";
 import { checkTargets } from "../review-target.js";
 import { CLI_RETRY, sendWithRetry } from "../send.js";
+import { mergeCheckCommand } from "../staging.js";
 import { readUserSettings } from "../user-settings.js";
 import { startWatch } from "../watch-start.js";
 import { seed } from "../seed.js";
@@ -279,14 +280,15 @@ register("job rebase", {
     if (!id) throw new FactoryError("usage: factory job rebase <job>", 2);
     const repo = await repoRoot(ctx);
     const config = await loadConfig(repo);
-    const { basedOn: based, stage } = findJob(await readBoard(repo), id);
+    const job = findJob(await readBoard(repo), id), { basedOn: based, stage } = job;
     const { changed, head, conflicts } = await mergeMainInto(ctx, repo, id);
     if (conflicts.length) throw new FactoryError(`conflict with ${config.mainBranch} in ${conflicts.join(", ")}: the owning developer runs `
       + `git merge ${config.mainBranch} in the task worktree, resolves and commits, then factory task merge`, 3, { conflicts });
     if (based && await clearBase(ctx, repo, id))
       return { data: { changed, head }, text: `${id} no longer builds on ${based.job}, which is merged: run factory check ${id}, then the review` };
-    // Checks during the job were affected-only: the merge needs a full one at the tip, whether main moved or not. Before that an affected one is enough.
-    const check = `factory check ${id}${["merge-queue", "merging"].includes(stage) ? " --full" : ""}`;
+    // Checks during the job may take over earlier results: the merge needs one of its own at the tip, whether main moved or not. Before that an affected one is enough.
+    const check = ["merge-queue", "merging"].includes(stage)
+      ? mergeCheckCommand(config, job, await ownChanges(ctx, jobPaths(repo, await worktreeBase(ctx, repo), id).worktree, job, config.mainBranch)) : `factory check ${id}`;
     return { data: { changed, head },
       text: !changed ? `${id} already has ${config.mainBranch}: run ${check} (green steps are reused)`
         : `${config.mainBranch} merged into ${id}: run ${check}` };

@@ -33,7 +33,7 @@ export function placeOf(config, { component, kind }) {
   if (kind === "setup") return { queue: null, slots: 0, minutes: config.queues.mid.minutes };
   if (kind === "build") return { queue: null, slots: 0, minutes: config.queues.long.minutes };
   /** @type {Queue} */
-  let queue = "short";
+  let queue = kind === "test" ? "long" : "short"; // without a component a test is a step of release.steps
   if (component !== null) {
     const own = Object.hasOwn(config.components, component) ? config.components[component].queue : DEFAULT_STEP_QUEUE;
     queue = own[/** @type {keyof typeof own} */ (kind)];

@@ -11,7 +11,7 @@ import { capPath, capProgress, parseCap, setStatus } from "../capabilities.js";
 import { FINISH_MERGE, assertBaseMerged, mergeOpen } from "../based-on.js";
 import { findJob, readBoard, updateBoard } from "../board.js";
 import { checkChanges, neverText, unapproved } from "../check-changes.js";
-import { lastFullCheck } from "../check-partial.js";
+import { lastFullCheck, lastMergeCheck } from "../check-partial.js";
 import { runnerAfterJob } from "../runner.js";
 import { loadConfig } from "../config.js";
 import { NOT_A_FOLDER, designDir, irregularDesignDir } from "../design.js";
@@ -23,6 +23,7 @@ import { conflictFiles, currentBranch, git, headSha, irregularJobDir, jobFolderI
 import { jobNames } from "../names.js";
 import { advanceMergeQueue } from "../merge-queue.js";
 import { assertNotPaused, pausedJobs, tellLead } from "../restart.js";
+import { filesOf, isStaging, mergeCheckCommand, missingSteps } from "../staging.js";
 import { cleanupJob, cleanupLines } from "./cleanup.js";
 import { cleanedLine, sweepBeside } from "../old-data.js";
 import { releaseBased, releaseWaiters } from "./go.js";
@@ -397,9 +398,10 @@ register("merge", {
       if (behind) throw await refuse(`${id} is behind ${config.mainBranch}: the lead rebases`, { behind: true });
       // The gate ran before the rebase: a conflict solved in a test file, or main's own change to it, is no
       // version the test-writer has seen.
+      const changed = await filesOf(ctx, repo, main, tip), command = mergeCheckCommand(config, job, changed), what = isStaging(config) ? "check before the merge" : "full check";
       const tests = await testFileProblems(ctx, repo, tip, main, job);
       if (tests.length) {
-        const text = `${tests.join("; ")} – then factory check ${id} --full and report ready to merge`;
+        const text = `${tests.join("; ")} – then ${command} and report ready to merge`;
         const warning = await tellLead(ctx, repo, id, `acceptance tests – ${text}`);
         throw new FactoryError(`${text} (${warning ? `warning: ${warning}` : `sent to ${jobNames(job).lead}`})`, 3, { tests, sent: !warning });
       }
@@ -408,13 +410,15 @@ register("merge", {
       // file (a link, a FIFO that would block the read) counts as missing.
       const jobFolder = await irregularJobDir(repo, id);
       if (jobFolder) throw new FactoryError(`${jobFolder} ${NOT_A_FOLDER}: factory merge reads no check from it – make it a real folder, `
-        + `then run factory check ${id} --full`, 3, { folder: jobFolder });
+        + `then run ${command}`, 3, { folder: jobFolder });
       // `head` is HEAD even in a dirty worktree: only a clean check ran on exactly the tip.
-      const last = await lastFullCheck(jp.dir, "check-");
+      const last = await (isStaging(config) ? lastMergeCheck : lastFullCheck)(jp.dir, "check-");
       const fullOk = !!last?.ok && last.head === tip, dirty = fullOk && last?.clean !== true;
-      if (dirty) throw await refuse(`no green full check at ${tip.slice(0, 7)} without uncommitted changes: the lead commits them `
-        + `and runs factory check ${id} --full`, { dirty: true });
-      if (!fullOk) throw await refuse(`no green full check at ${tip.slice(0, 7)}: the lead runs factory check ${id} --full`, {});
+      if (dirty) throw await refuse(`no green ${what} at ${tip.slice(0, 7)} without uncommitted changes: the lead commits them `
+        + `and runs ${command}`, { dirty: true });
+      if (!fullOk) throw await refuse(`no green ${what} at ${tip.slice(0, 7)}: the lead runs ${command}`, {});
+      const missing = last && await missingSteps(ctx, repo, { config, job, tip, changed, last });
+      if (missing) throw await refuse(`check-${last.n} does not cover ${missing}: the lead runs ${command}`, { missing });
     }
 
     /** The job folder and history file warnings, then the design ones. @type {string[]} */

@@ -3,7 +3,7 @@
 // fails its command: what cannot go is `kept` or a warning.
 import { lstat, readdir, realpath } from "node:fs/promises";
 import { basename, join, relative, sep } from "node:path";
-import { readBoard } from "./board.js";
+import { isStandIn, readBoard, standIn } from "./board.js";
 import { blockedAt, isRegularFile, oneLine, someOf } from "./files.js";
 import { hcList, ownTerminal } from "./herdr.js";
 import { jobTerminals } from "./job-terminals.js";
@@ -235,6 +235,13 @@ export async function sweep(ctx, repo, { dryRun = false } = {}) {
   let live = null;
   for (const { path, id } of found) {
     const job = jobs.find((j) => j.id === id);
+    // The check of staging or of a release cleans up itself; what a killed one left goes here, unless one is at work.
+    if (!job && isStandIn(id)) {
+      const { cleaned, kept } = await cleanJob(ctx, repo, standIn(id, ""), { dryRun, name: basename(path) });
+      result.cleaned.push(...cleaned);
+      result.kept.push(...kept.filter((k) => k.failed));
+      continue;
+    }
     if (!job) { result.kept.push({ path, why: `${id} is not on the board: delete the folder yourself when that job is done` }); continue; }
     if (job.stage !== "merged" && job.stage !== "split") continue;
     live ??= await hcList(ctx).catch((e) => /** @type {Error} */ (e).message);

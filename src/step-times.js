@@ -23,12 +23,14 @@ async function newestFiles(dirs, re) {
   return files.sort((a, b) => b.at - a.at);
 }
 
-/** The final results of jobs and tasks, newest file first; `partial`: also those of checks that were stopped or still run.
- *  @param {string} jobs @param {boolean} partial */
-async function resultFiles(jobs, partial) {
-  if (!(await lstat(jobs).then((s) => s.isDirectory(), () => false))) return [];
-  // isDirectory is false for a link: a linked JOB is not read.
-  const dirs = (await readdir(jobs, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory()).map((e) => join(jobs, e.name));
+/** The folders in one. isDirectory is false for a link: a linked JOB is not read. @param {string} dir @returns {Promise<string[]>} */
+const foldersOf = async (dir) => !(await lstat(dir).then((s) => s.isDirectory(), () => false)) ? []
+  : (await readdir(dir, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory()).map((e) => join(dir, e.name));
+
+/** The final results of jobs, tasks, staging and releases, newest file first; `partial`: also those of checks that were stopped or still run.
+ *  @param {string} factory the folder of that name @param {boolean} partial */
+async function resultFiles(factory, partial) {
+  const dirs = [...await foldersOf(join(factory, "jobs")), ...(await foldersOf(factory)).filter((d) => basename(d) === "staging"), ...await foldersOf(join(factory, "release"))];
   const files = await newestFiles(dirs, partial ? /^(?:partial-)?check-.*\.json$/ : /^check-.*\.json$/);
   // A partial file that could not be removed beside its result has the same steps.
   const final = new Set(partial ? files.map((f) => f.path) : []);
@@ -48,7 +50,7 @@ const longest = (values) => values.every((v) => typeof v === "number") ? [...val
  *  @param {string} repo @param {{partial?: boolean}} [opts] as for resultFiles @returns {AsyncGenerator<{path: string, at: number, result: Record<string, unknown>}>} */
 export async function* results(repo, { partial = false } = {}) {
   // One file at a time: there are hundreds.
-  for (const { path, at } of await resultFiles(join(repo, "factory/jobs"), partial)) {
+  for (const { path, at } of await resultFiles(join(repo, "factory"), partial)) {
     const result = await readResult(path);
     if (result) yield { path, at, result };
   }

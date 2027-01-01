@@ -49,7 +49,7 @@ export async function spentTime(repo, { days, now }) {
       own: OWN.test(basename(path)), ended: step.timedOut === true || step.tooMuch === true,
       // Not one that got green by repeating only what failed (as in check-reuse.js).
       all: code === 0 && !step.reused && !isCut(step) && (step.rerun === undefined || step.whole === true), reused: Boolean(step.reused), cut: isCut(step),
-      whole: wholeRun(step), full: result.full === true, files: filesOf(result, step), tests: isCount(step.tests) ? step.tests : null });
+      whole: wholeRun(step), full: result.full === true || result.merge === true, files: filesOf(result, step), tests: isCount(step.tests) ? step.tests : null });
   }
   /** @type {Map<string, {name: StepName, seconds: number, runs: number, red: number, reused: number, picked: number, later: number, redLater: number, again: number, full: number, whole: number[], tests: number|null}>} */
   const steps = new Map();

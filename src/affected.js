@@ -3,9 +3,9 @@ import { matchesAny } from "./glob.js";
 import { LANE_KEYS, REVIEWER_KEYS } from "./config.js";
 
 /** @typedef {import("./config.js").ProjectConfig} ProjectConfig */
-/** `rerun`: the command for only what failed (last-failed.js says which steps of a check have one); not part of the step's name (stepKey).
+/** `name`, `env`: of a step that only a release has (release.steps). `rerun`: the command for only what failed (last-failed.js says which steps of a check have one); not part of the step's name (stepKey).
  *  `picked`, `leftOut`, `cut`: only of a UI step that runs a part of its tests (ui-run.js); `key` names that part.
- *  `build`: only in VMs, what compiles a component's tests. @typedef {{component: string|null, kind: "gate"|"setup"|"build"|"test"|"e2e", command: string, rerun?: string, picked?: {specs: number, of: number, why: string},
+ *  `build`: only in VMs, what compiles a component's tests. @typedef {{component: string|null, kind: "gate"|"setup"|"build"|"test"|"e2e", command: string, name?: string, env?: Record<string, string>, rerun?: string, picked?: {specs: number, of: number, why: string},
  *    leftOut?: {test: string, since: string}[], cut?: {task: string, key: string}}} Step */
 /** @typedef {{picked: string[], skipped: {key: string, why: string}[]}} Choice */
 

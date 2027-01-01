@@ -17,7 +17,13 @@ import { chooseTests } from "./ui-run.js";
 /** @typedef {import("./affected.js").Step} Step */
 /** @typedef {import("./config.js").ProjectConfig} ProjectConfig */
 /** Whose check it is and what it reads. `dir`: the worktree; `small`: a small job's task works in the job worktree; `command`: this check's own.
- *  @typedef {{repo: string, dir: string, jobDir: string, job: import("./board.js").Job, taskId?: string, small: boolean, full: boolean, config: ProjectConfig, command: string}} Check */
+ *  `full`: good enough for a merge: whole steps, green only from a run on exactly this code; `every`: of all components (--full), not only of those the change touches (--merge).
+ *  `fixed`: of a commit of staging, with a stand-in for the job (src/commit-check.js): nothing of an earlier check counts, its own commands do; `steps`: what runs after the others; `fresh`: from nothing (a release).
+ *  @typedef {{repo: string, dir: string, jobDir: string, job: import("./board.js").Job, taskId?: string, small: boolean, full: boolean, every: boolean, fixed?: {steps: Step[], fresh: boolean}, config: ProjectConfig, command: string}} Check */
+/** For a check that takes nothing over. */
+export const NOTHING = async () => () => undefined;
+/** What a result says about how much was checked: `merge` has the whole steps of its `components`. @param {Pick<Check, "full"|"every">} check @returns {{full: boolean, merge?: true}} */
+export const gradeOf = ({ full, every }) => ({ full: every, ...(full && !every ? { merge: /** @type {const} */ (true) } : {}) });
 
 /**
  * Stops the check (exit 3) when a step it would run has a command main has changed since: the old one may be slow or broken.
@@ -54,19 +60,19 @@ async function assertCurrent(ctx, steps, { dir, jobDir, job, taskId, small, main
 }
 
 /** What the change of a check concerns, and every step for it. @param {Ctx} ctx @param {Check} check */
-export async function chooseSteps(ctx, { repo, dir, jobDir, job, taskId, small, full, config }) {
+export async function chooseSteps(ctx, { repo, dir, jobDir, job, taskId, small, full, every, fixed, config }) {
   // Nothing changed means nothing to choose by: run everything rather than a green check with no tests.
   // Only ignored files changed (docs): no component, just the repo gate.
-  const changed = taskId && !small ? await workingChanges(ctx, dir, job.branch) : await ownChanges(ctx, dir, job, config.mainBranch);
+  const changed = fixed ? [] : taskId && !small ? await workingChanges(ctx, dir, job.branch) : await ownChanges(ctx, dir, job, config.mainBranch);
   const picked = componentsFor(config, changed);
-  const components = full || (!picked.length && !changed.length) ? Object.keys(config.components) : picked;
-  const { steps: whole, why: whyWhole, players } = await withReruns(dir, config, stepsFor(config, components, { full }), full);
+  const components = every || (!picked.length && !changed.length) ? Object.keys(config.components) : picked;
+  const { steps: whole, why: whyWhole, players } = await withReruns(dir, config, stepsFor(config, components, { full: every }), full);
   // Only a task's check runs a part of the UI tests: the job's own and a --full check look at everything.
   const { steps: chosen, choices, fewer } = !taskId || full ? { steps: whole, choices: new Map(), fewer: new Map() } : await chooseTests(ctx, { repo, dir, jobDir: jobDir, config, steps: whole, players, changed,
     base: async () => small ? ownStart(ctx, dir, job, config.mainBranch) : (await git(ctx, ["merge-base", job.branch, "HEAD"], dir)).trim(),
     task: { id: taskId, files: async () => parsePlanTasks(await readPlainText(join(jobDir, "plan.md")) ?? "").find((t) => t.id === taskId)?.files ?? [] } });
   if (!chosen.length && !Object.keys(config.components).length) throw new FactoryError("nothing to run: factory/project.json has no components or gate – add them (the walking skeleton job does)", 3);
-  return { changed, picked, components, chosen, choices, fewer, whyWhole, players };
+  return { changed, picked, components, chosen: fixed ? [...chosen, ...fixed.steps] : chosen, choices, fewer, whyWhole, players };
 }
 
 /**
@@ -75,7 +81,7 @@ export async function chooseSteps(ctx, { repo, dir, jobDir, job, taskId, small, 
  * @param {{chosen: Step[], fewer: Map<string, (share: number, why?: string) => Step|null>, all: boolean, repoConfig: ProjectConfig|null, defaults: ProjectConfig, vm?: import("./task-budget.js").VmBudget,
  *   reusableOf: (steps: Step[]) => Promise<(step: Step) => S|undefined>}} opts `repoConfig`: REPO's; null: it cannot be read, then `defaults`
  */
-export async function settleSteps(ctx, { repo, dir, jobDir, job, taskId, small, full, command }, { chosen, fewer, all, repoConfig, defaults, vm, reusableOf }) {
+export async function settleSteps(ctx, { repo, dir, jobDir, job, taskId, small, full, fixed, command }, { chosen, fewer, all, repoConfig, defaults, vm, reusableOf }) {
   const ofAll = await reusableOf(chosen);
   // The check of a small job's task is that of the job.
   const { steps, later } = !taskId || full || small || all ? { steps: chosen, later: [] }
@@ -83,7 +89,7 @@ export async function settleSteps(ctx, { repo, dir, jobDir, job, taskId, small, 
   // Which setup is needed, and which run of some UI tests counts, depends on what is left.
   const reusable = later.length ? await reusableOf(steps) : ofAll;
   // Without REPO's config factory job rebase fails too: a stop would send the agent into a dead end.
-  if (repoConfig) await assertCurrent(ctx, steps.filter((st) => !reusable(st)),
+  if (repoConfig && !fixed) await assertCurrent(ctx, steps.filter((st) => !reusable(st)),
     { dir, jobDir: jobDir, job, taskId, small, mainBranch: repoConfig.mainBranch, command });
   return { steps, later, reusable };
 }
