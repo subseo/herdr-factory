@@ -7,6 +7,30 @@ not written down (0.9.0 is everything up to 2026-12-15).
 After 0.44.0 every section has the same form, and the notes of the GitHub release are made from it: a
 summary, then what applies of Before you update, New, Changed, Fixed and Security.
 
+## 0.52.0 – 2027-01-01
+
+You say how closely you follow the work, and the factory tests each job accordingly: little when you look at it yourself, more when nobody does, everything where a fault would cost most.
+
+### Before you update
+
+- While the autopilot is off or in the new mode `supervised`, a job that changes what your app shows now waits for your look before its merge, also in a project without a staging branch. You don't want that: `/factory auto standard`. An autopilot that is on now stays on, as `standard`.
+- `factory auto` can only be switched by the manager or in the band, no longer from any terminal.
+- With a staging branch, jobs are tested less before their merge than in 0.51.0. What is left out runs in the check of the staging branch. Let the manager propose the lists `critical` and `shared` for your project first: `factory doctor` says where they help.
+
+### New
+
+- The autopilot has modes: `/factory auto supervised` and `/factory auto standard`; a night run is the third. The band's Settings tab has a switch for it. See [Modes](docs/manual.md#modes).
+- In `supervised` and with the autopilot off, the manager shows you each job that changed the app, before it merges. A wish goes back to the agents that built it. The jobs nobody looked at are named in the next release.
+- With a staging branch, the factory works out the risk of each job from the files it changes. Risk and mode say how much is tested before the merge; the check says it in its first line and names what it left out. See [How much a job is checked](docs/manual.md#how-much-a-job-is-checked).
+- `critical` in `factory/project.json` (`factory config --critical`): the places where a fault costs most. A change there always runs all tests of what it touches.
+- `shared` for a component (`factory config --shared`): code it only uses. A change there no longer runs all its tests in every job.
+- `factory job full <job>`: this one is tested completely before its merge.
+
+### Changed
+
+- The staging branch is also checked when nobody has worked for 30 minutes and the last merges left tests out. When it is red, the merges that had left the red step out are named first.
+- `taskBudget` also counts for the task of a small job and of a job with a single task, in a project with a staging branch. Before, those ran every test.
+
 ## 0.51.0 – 2027-01-01
 
 Jobs can merge into a staging branch that is checked as a whole now and then, instead of the whole project being checked in every job. A release brings it to your main branch as a pull request that you merge.

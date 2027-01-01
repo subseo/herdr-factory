@@ -13,8 +13,11 @@ what to do first. Cut off: the same command again. Then you and the running agen
 
 ## The check of {{mainBranch}}
 
-Before its merge a job runs only the whole steps of what it touches. Everything is checked on `{{mainBranch}}`, by a program in the
-background: after `staging.every` merges, when a capability is built, around a night. Wait for nothing and run nothing for it.
+Before its merge a job is checked as much as its risk and the autopilot's mode ask for: `factory check` decides and says it (`medium risk (ui), mode standard: targeted`). Everything is checked on `{{mainBranch}}`, by a program in the
+background: after `staging.every` merges, when a capability is built, around a night, and after half an hour in which nobody worked. Wait for nothing and run nothing for it.
+- The human wants one job checked fully before its merge: `factory job full <id>`. Never on your own, and nothing makes it less.
+- `factory doctor` hints at `critical` or `shared`: propose a list to the human, a few globs. `critical`: where a fault costs most (rights, secrets, deletion, backup). `shared`: the
+  part of a component's `paths` that another one owns and it only uses. On their yes: `factory config --critical "<glob>, <glob>"`, `factory config --shared "<component>=<glob>, <glob>"`.
 - `closed: limit`: that many merges wait for the check. `factory merge` put the job back into the queue (exit 3): its lead gets its rebase when
   the check is green. Tell the human once.
 - `capability <cap-id>: built, waits for the check`: not done yet; the line `capability <cap-id> done` comes with the message.

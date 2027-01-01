@@ -76,6 +76,7 @@ src/*.js             config (project.json schema), board (with its lock), backlo
                      test (vm-command.js), what task checks left out, in the background (runner.js, runner-state.js);
                      the staging branch: what the board knows of it and what is due (staging.js), its check (staging-check.js), a check of one commit without a job (commit-check.js), what each check runs
                      (run-check.js), turning it on (staging-on.js), the hook in the human's checkout (main-hook.js), a release (release.js), what the board says of it (release-state.js), its pull request's text (release-report.js), remotes (git-remote.js), the program gh (gh.js), starting such a program (program.js),
+                     how the human works now (mode.js), the risk of a change (risk.js), how much that asks for (level.js), what each step has to show for it (needs.js), what is red in a job (job-red.js), the human's look before a merge (look.js),
                      capabilities that are done (cap-done.js), messages to the manager (tell-manager.js), entries of decisions.md (decisions.js)
 templates/claude/    the kit's .claude/: skill (manager), agents (lead, developer, subagents),
                      hooks (log, no push, board guard, read-only, resume, manager hint)
@@ -162,14 +163,16 @@ CHANGELOG.md         one section per version (see Conventions: Versions)
   (`src/backlog.js`); the board's lock is taken inside it, never the other way round, and messages go out after it.
 - **The board** is read only through `readBoard`: a broken `board.json` is never an empty board (the copy in `factory/log/board.last.json`, else exit 3).
 - **A step no agent may skip** rests on a board field the CLI sets inside the board lock (e.g.
-  `designPick`, `fixPick`, `specApproved`, `approvedFix`, `reviewerPicks`, `approvedCheckChanges`, `gatePassed`, `night`, `basedOn`), never on a file in `JOB/`: any agent can
+  `designPick`, `fixPick`, `specApproved`, `approvedFix`, `reviewerPicks`, `approvedCheckChanges`, `gatePassed`, `night`, `basedOn`, `mode`, `lookedAt`), never on a file in `JOB/`: any agent can
   write those. A pick fixed earlier is checked against the current state: `factory gate`
   recomputes the reviewers of the diff at HEAD (`diffChoice` in `src/affected.js`).
 - **Staging** (a project with `releaseBranch`; `isStaging` in `src/staging.js`): its state is `staging` and `release` on the board, files in `factory/staging/` are evidence only. What decides comes from the checked commit's or REPO's
   `project.json`. Every step of a release looks first whether it is done, so a cut-off one goes on. The factory pushes only in `pushNew` (`src/release.js`): one sha to a full new ref, never forced; `gh` runs with `--repo`, never merges.
+- **How much a job is checked** (staging only): `judge` in `src/needs.js` is the one place that says it, from REPO's rules, the diff and the board; the check, its "already checked", the gate and the merge all ask it. Nothing it reads
+  may come from the branch, JOB, a check's own words about its level, or a measured time; what is red in the job (`src/job-red.js`) only ever adds. `job.mode` and `job.fullCheck` only make it stricter.
 - **After a restart** (`src/restart.js`): a command that starts work in a job calls `assertNotPaused` behind its usage and manager
   checks. fakeCtx knows no herdr run (`herdrRun: null`), so nothing is paused unless a test says so.
-- **Manager-only commands** (`approve`, `rework`, `hold`, `job start` of a paused job or with an open `stateCheck`, `cleanup --old`, `triage later`, `capability approve`, `job new --repair`, `staging on|check`, `release` and its parts, `night start|park|stop`, `findings` with
+- **Manager-only commands** (`approve`, `rework`, `hold`, `job start` of a paused job or with an open `stateCheck`, `cleanup --old`, `triage later`, `capability approve`, `job new --repair`, `job full`, `auto` with a mode or `off`, `config --critical|--shared`, `staging on|check`, `release` and its parts, `night start|park|stop`, `findings` with
   `F<n>=…`) call `assertManager(ctx, repo, "<factory cmd>")` (`src/manager.js`) after their
   usage checks and before any other read, write or message. A new command that sets a field
   only the human decides calls it too. The board guard hook denies agents' Write/Edit on

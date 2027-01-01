@@ -38,7 +38,7 @@ the template): a new tool.
      e2e smoke and design.render if UI, and the real components in factory/project.json"`, then
      `factory job start <id>`. "Project setup" in `factory/README.md` is the walking skeleton's
      work. The autopilot starts no backlog job before the skeleton is merged.
-   - Suggest `/factory auto on <n>` for the backlog.
+   - Suggest `/factory auto supervised <n>` for the backlog, `standard` when they do not want to look at each job.
 
 **A repo with code** (`architecture.md` still the template):
 1. Run 2–3 `factory-recon` subagents in parallel before the first question, one focus each:

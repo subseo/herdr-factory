@@ -201,7 +201,7 @@ it, read that file and handle its `text` like the message (once per `since`).
    `hc run --bg --no-notify --name <test terminal> -- factory check <job-id>`,
    `hc wait <test terminal> --timeout 570`, read the `check-<n>.json` and the log's tail,
    then `hc rm <test terminal>`. It runs what the diff touches and reuses steps that were
-   green on the same code. Send failures, also merge glue, to the owning developer (a red acceptance
+   green on the same code. `left for the check of staging: …` needs nothing: never run such a step for it. Send failures, also merge glue, to the owning developer (a red acceptance
    test: **Test-writer**). A red step names the tasks that changed its files: send it to the one whose change the log points to. A step it
    names `flaky` (red, then green on its rerun) needs nothing: `factory followups` makes it a
    follow-up. Write `integration.md` (merges, check result, anything decided).

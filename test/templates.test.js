@@ -1389,3 +1389,12 @@ test("staging AC18 in a project with a staging branch no text sends an agent to 
   assert.ok(lead.includes("the check it prints:") && lead.includes("factory check <job-id> --full` (or `--merge`)"));
   assert.ok(flat(all["factory/README.md"]).includes("with a staging branch `--merge`"));
 });
+
+test("modes AC17 the manager's texts name the modes, the look and the two lists, and no text has the old switch", () => {
+  const flat = (/** @type {string} */ s) => s.replace(/\s+/g, " "), skill = flat(skillFile("SKILL.md")), guide = flat(skillFile("staging.md"));
+  for (const part of ["`factory auto <mode> [--jobs <n>]`", "… changed what the human sees"]) assert.ok(skill.includes(part), part);
+  for (const part of ["`factory job full <id>`", "factory config --critical", "factory config --shared", "`critical`", "`shared`"]) assert.ok(guide.includes(part), part);
+  assert.ok(registry.has("job full"));
+  assert.ok(flat(all[".claude/agents/factory-lead.md"]).includes("`left for the check of staging: …` needs nothing"));
+  for (const [name, text] of Object.entries(all)) assert.doesNotMatch(text, /factory auto on/, name);
+});

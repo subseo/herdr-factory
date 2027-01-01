@@ -130,7 +130,7 @@ Then, in a herdr terminal in that folder:
    (3–8 features), commits, and starts the **walking skeleton** job: the smallest runnable app
    with format, lint and type checks, one unit test, an e2e smoke test if there is a UI, and
    the real components in `factory/project.json` (for a UI also `design.render`).
-3. `/factory auto on 5`: once the skeleton is merged, the autopilot builds the backlog, at most
+3. `/factory auto standard 5`: once the skeleton is merged, the autopilot builds the backlog, at most
    5 jobs.
 
 ### An existing repo
@@ -181,7 +181,7 @@ In the manager's session (the Claude Code session where you typed `/factory`):
 | `/factory next` | the first open backlog line becomes a job |
 | `/factory review <targets> <request>` | a review job: the reviewers audit existing code (a folder, file, glob or git range such as `A^..A`), you decide per finding at the findings check |
 | `/factory capability <text>` | a request too big for one job: the planner cuts it into 2–6 features, you check them with `/factory approve <cap-id>`, then they run as backlog lines in order |
-| `/factory auto on [n]` / `off` | the autopilot: start the next backlog line whenever a slot is free, at most n jobs |
+| `/factory auto supervised [n]`, `standard [n]`, `off` | the autopilot: start the next backlog line whenever a slot is free, at most n jobs, in one of its [modes](#modes) |
 | `/factory night <cap-id\|n\|all>` | work alone overnight: settles your questions first, reports in the morning (see [Night run](#night-run)); `stop` ends it, `report` shows the report |
 | `/factory status` | every job, its stage and agents, what needs you |
 | `/factory approve [job]` | accept a spec (L jobs, or a job queued with `--spec-check`) or a job waiting for you; without a job you pick from a menu; in the [design check](#design-check) tell the manager the artboard you pick (e.g. "B") |
@@ -1689,7 +1689,7 @@ Approved jobs merge into main one at a time, never two at once ("main" here is `
 2. The lead runs `factory job rebase`: it merges main into the job branch (a merge, not a real
    rebase, so the task merges stay intact); if there are conflicts, the owning developer
    resolves them. With a git merge still open in the worktree it refuses (exit 3), as `factory task merge`
-   does, so half-solved conflicts are never thrown away. Then it always runs `factory check <job> --full` and reports
+   does, so half-solved conflicts are never thrown away. Then it always runs `factory check <job> --full` (with a staging branch `--merge`) and reports
    "ready to merge".
 3. The manager runs `factory merge <job>`. It needs a branch tip that contains main (a tip that
    lacks only commits to `factory/backlog.md` and `factory/later.md`, like a triage commit, or to `maxParallel` and the `queue` and `rerun` values alone (`factory config`), counts as containing it) and a green
@@ -1773,13 +1773,55 @@ where your main checkout stands, switches the checkout to it, and commits `"main
 (the old one stays in `refs/factory/before-staging`). It also puts a hook into `.git/hooks/pre-push` that refuses every push to `main`, yours too; a hook that is already there stays, and the command prints the lines to add.
 Nothing is pushed. Cut off in the middle, the same command goes on. Afterwards start the manager again. `factory doctor` says when the hook is missing, and how to protect the branch on GitHub too.
 
-**Before its merge** a job runs all steps of the components it touches, whole (`factory check <job> --merge`); the other components wait for the check of `staging`. A file that belongs to no component counts for all of them. A job that changes `factory/project.json` or a `.gitattributes` still runs `--full`.
+**Before its merge** a job runs `factory check <job> --merge`. How much that is depends on what it changes and on the mode: see [How much a job is checked](#how-much-a-job-is-checked). The rest waits for the check of `staging`.
 
-**The check of staging** runs everything on one commit of `staging`, in a worktree of its own, in the background and without an agent: after `staging.every` merges (10), when all features of a capability are merged, and before and after a night run. Jobs go on
+**The check of staging** runs everything on one commit of `staging`, in a worktree of its own, in the background and without an agent: after `staging.every` merges (10), when all features of a capability are merged, before and after a night run, and when nobody has worked for 30 minutes and the merges since the last green check left a step out. Jobs go on
 merging meanwhile, until as many merges as `staging.every` have no green check behind them: then the next one waits for it. A capability is `done` only when this check is green. `factory staging` shows where it stands, `factory staging check` starts it now. Its results are in `factory/staging/`.
 
-**When it is red,** only a repair merges: a job the manager starts with `factory job new --repair`, which needs no free slot and runs `--full` before its merge. The manager gets the red steps with the merges since the last green check.
+**When it is red,** only a repair merges: a job the manager starts with `factory job new --repair`, which needs no free slot and runs everything before its merge. The manager gets the red steps with the merges since the last green check; those that had left such a step out come first.
 The check of another job that fails on the same step says that `staging` is red there. A step that failed by chance, or a merge you took out of `staging` yourself (`git reset`): `factory staging check` runs everything again. Jobs that are red only for this reason wait, and their leads hear when `staging` is green again.
+
+### How much a job is checked
+
+Only with a staging branch: without one, every job runs the whole project before its merge. The factory works out the risk of a job from the files it changes, each time anew and with the rules of your main checkout. The highest that fits counts:
+
+| Risk | When |
+|---|---|
+| unknown | a file that belongs to no component and is not in `ignore`, `factory/project.json`, a `.gitattributes` |
+| high | a file in `critical`, the `migrations` lane, a lock file of dependencies |
+| medium | everything else |
+| small | a job of size S with at most 10 files in one component and no hotspot |
+
+The risk and the [mode](#modes) give the level, for the check before the review and for the one before the merge:
+
+| Risk | manual, supervised | standard | autonomous |
+|---|---|---|---|
+| small | smoke | smoke | targeted |
+| medium | smoke | targeted | targeted |
+| high | affected | affected | full |
+| unknown | full | full | full |
+
+| Level | `test` steps of the touched components | `e2e` steps |
+|---|---|---|
+| smoke | all; of a component it touches only through `shared`, those that fit in `taskBudget` minutes | the specs the job changed or added, else none |
+| targeted | the same | the specs the change can concern, all when the factory cannot tell |
+| affected | all | all |
+| full | everything of every component | everything |
+
+`gate` and `setup` always run. A step or a UI test that was red in this job runs at every level until it is green. `inTask: "always"` runs a step at every level. A repair of `staging` and a job you want checked (`factory job full <job>`) run everything.
+The check says first what it does and why (`medium risk (app), mode standard: targeted`) and names what it leaves out (`left for the check of staging: app test (usually 21 min)`). `factory merge` works all of it out again and
+refuses a check that is not enough. Nothing is lost: the check of `staging`, the end of a capability and a release run everything.
+
+Two lists in `project.json` make it fit your project. The manager proposes them, you say yes, and a job that weakens one needs your approval:
+- `critical`: the few places where a fault costs most, such as rights, secrets, deletion, backup. Without it, the paths of the security reviewer count, which are often nearly all code. `[]`: none, on purpose.
+- `components.<name>.shared`: the part of its `paths` that it only uses and another component owns, such as the core library in the paths of the app. Without it, a change there runs all tests of every component that lists it.
+
+```
+factory config --critical "src/auth/**, src/backup/**"
+factory config --shared "app=core/**"
+```
+
+`factory doctor` says when one of them is missing where it would help.
 
 ### Releases
 
@@ -1849,10 +1891,30 @@ Without them, the pull request says that none of this was checked.
   gets `brief` on the board and its lead a `Brief:` line; `factory next` exits 3 and changes
   nothing while the brief is missing or not a plain file.
 
-**Autopilot** (`/factory auto on [n]`): at the end of every turn the manager runs
+**Autopilot** (`/factory auto standard [n]`, or `supervised`: see [Modes](#modes)): at the end of every turn the manager runs
 `factory next --auto`. It starts the first open line only if the autopilot is on, the budget
 isn't used up, fewer than `maxParallel` jobs wait for you, nothing waits in the queue or for
 triage, and a slot is free. A job that waits for you blocks only the lines `after:` it. The state lives in `board.json` (git-ignored), so it never makes your repo dirty.
+
+### Modes
+
+One setting says how you work on the project now:
+
+| Mode | How you turn it on | The next job starts alone | You look at what a job changes in the app |
+|---|---|---|---|
+| manual | `/factory auto off` | no | yes, before its merge |
+| supervised | `/factory auto supervised [n]` | yes | yes, before its merge |
+| standard | `/factory auto standard [n]` | yes | only what a spec marks `[manual]` |
+| autonomous | a [night run](#night-run) | yes | no: the report and the release tell you what to look at |
+
+`factory auto on` takes the mode you used last, else standard. Only the manager switches it, on your word, or you in the band's Settings. A job keeps the mode it started in, unless the mode now is the stricter one (standard is
+stricter than supervised, autonomous stricter than standard): that counts at once. A job from before 0.52.0 counts as autonomous.
+
+**The look.** In manual and supervised, `factory approve` refuses a job that changed files in the `paths` of the `ui` or `ux` reviewer (tests do not count). The manager then asks you with a manual check, and the band's ▶ starts the app of that
+job when `app.start` is set. Approve, and it merges; a rework goes to the lead, who still knows the job. When you switch to standard or start a night, the jobs that wait only for this look merge, and the text of the next release lists them under
+"Look at by hand". This works in every project, also without a staging branch.
+
+**How much is tested** before a merge depends on the mode too, in a project with a staging branch: see [How much a job is checked](#how-much-a-job-is-checked).
 
 ### Night run
 
@@ -2547,6 +2609,8 @@ projects one code). A `codes.json` with one code for two repos is refused (exit 
 | `components.<name>.size` | `medium` | for `test` and `e2e`, with `vm`: the size of their VM, `small`, `medium` or `large`. The factory fills it from measured runs, see [Checks in microVMs](#checks-in-microvms) |
 | `components.<name>.build` | from `cargo test` commands | with `vm`: the command that compiles the tests without running them, so that they start from a warm build |
 | `components.<name>.pick` | `{ "e2e": true }` | `"e2e": false`: the check of a task runs all UI tests of the component, see [Which UI tests a task check runs](#which-ui-tests-a-task-check-runs) |
+| `critical` | none | globs of the places where a fault costs most: a change there is a high [risk](#how-much-a-job-is-checked). None: the security reviewer's `paths`; `[]`: no such place. Set with `factory config --critical` |
+| `components.<name>.shared` | none | globs: what of its `paths` the component only uses, see [How much a job is checked](#how-much-a-job-is-checked). Set with `factory config --shared` |
 | `components.<name>.inTask` | none | for `test` and `e2e`: `"always"` runs the step in every task check, whatever it takes; `"never"` always leaves it for the job's check. The main checkout's value counts, see [The budget of a task check](#the-budget-of-a-task-check) |
 | `components.<name>.rerun` | none | for `test` and `e2e`: the command that runs only the tests that failed, when the step is red in a check without `--full`. A Playwright `e2e` step needs none; `"e2e": null` turns it off (`factory config --rerun`). Read "Rerun only what failed" under [Checks](#checks) before you write one |
 | `gate` | `[]` | gate steps for every check |
@@ -2590,9 +2654,10 @@ conflict, foreign files, a hand-edited file, no free slot, code that changed und
 | `factory job new --diagnose \| --diagnose-only "<text>"` | manager | a [bug job](#bug-jobs): the cause is proven before the fix (`diagnose: "fix"`), or only found out (`"only"`); combines with `--preset`, `--spec-check` and `--design`; with `--review` exit 2 |
 | `factory job start <job>` | manager | job worktree + seed, lead in a new space (also resumes a job whose lead is gone or only a shell; its first message has a `Capability:` line for a capability's feature and a `Brief:` line for a job with a brief), with the job's preset (the active one on the first start). A job that a [restart paused](#reboot-and-resume) goes on with it, manager only: a lead that lives gets `restart: … First run factory job state <job> and follow it.` and all that was kept for it; exit 3, and still paused, when the message does not arrive |
 | `factory job state [<job>] [--task <task>]` | lead, developer, you | what a restart cut off: per worktree the last commit, the changed files and an unfinished merge or rebase, the newest check, live or test run without a result and without a process, answers and messages that wait for the lead, reports that did not arrive, a kit older than main's, and below it the steps to follow. In a job or task worktree without arguments. Changes nothing |
-| `factory job rebase <job>` | lead | merge main into the job branch; removes `basedOn` once that job is merged; says whether HEAD changed and which check comes next (`--full` only in the merge queue) |
+| `factory job rebase <job>` | lead | merge main into the job branch; removes `basedOn` once that job is merged; says whether HEAD changed and which check comes next (in the merge queue `--full`, with a staging branch `--merge`) |
 | `factory next [--auto]` | manager | first open backlog line → job, started if a slot is free; a line tagged `design` becomes a design job (`design: true`), one tagged `brief: <slug>` gets `brief` on the board; a tag bracket not in the exact form exits 3, and so does a `brief:` line whose brief is missing or not a plain file (`<title>: factory/briefs/<slug>.md is missing: write the brief or remove (brief: <slug>) from the line`), changing nothing. `--auto` in a [night run](#night-run) starts the run's lines, or one that fills a free slot (`fill`) |
-| `factory auto [on [--jobs n] \| off]` | manager | show or switch the autopilot; `on` also starts `factory watch` |
+| `factory auto [supervised \| standard \| on [--jobs n]] \| off` | manager only (to show it: anyone) | show or switch the autopilot and its [mode](#modes); `on`: the last mode. On also starts `factory watch`. `standard` lets the jobs merge that wait only for your look (JSON `gone`) |
+| `factory job full <job>` | manager only, on your word | the job runs everything before its merge, whatever its [risk](#how-much-a-job-is-checked); nothing takes it back |
 | `factory staging` | you, manager | how the [staging branch](#a-staging-branch) stands: the last green check, the merges since, what is red or due, an open release |
 | `factory staging on`, `factory staging check` | manager only | turn it on for this project; check the staging branch now, in the background (`factory staging run` is the program behind it) |
 | `factory release [<version>]` | manager only, on your word | begin a [release](#releases); without a version: show it and do its next step (`factory release run` is the program behind it) |
@@ -2746,7 +2811,7 @@ nothing. Every 3 seconds and after each turn it runs `factory band --json`:
   that waits for its undo time;
 - `OPEN` (an asker's tab): each open question of `factory questions`: kind, age, title, text, a
   manual check's steps, links, numbered options, a note input and a send button;
-- `SETTINGS` (the Settings tab): the autopilot (`factory auto on`, `factory auto off`), its
+- `SETTINGS` (the Settings tab): the autopilot's [mode](#modes) (`off`, `supervised`, `standard`: `factory auto <mode>`), its
   budget (`−`/`+` runs `factory auto on --jobs <n>`, `∞ endless` runs `factory auto on`,
   `limit to <n> jobs` goes back to a budget of n = parallel), parallel (`factory config --max-parallel <n>`), the
   queue of each `test` and `e2e` step with its usual time (a click sets the next queue; amber: another one

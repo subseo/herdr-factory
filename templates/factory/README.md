@@ -248,8 +248,8 @@ Each AC in `spec.md` names the test that proves it:
 - **Its budget**: 5 minutes of `test` and `e2e` steps (`taskBudget`), quick ones first; the others are `left for
   the job's check`, as is `e2e` while other tasks build its component.
   A component's `inTask` (`always`, `never`) and `--all` override it.
-- **After the rebase** in the merge queue `factory check <job> --full` runs every component (with a staging
-  branch `--merge`: the touched ones); `factory merge` needs it green.
+- **After the rebase** in the merge queue `factory check <job> --full` runs every component; `factory merge`
+  needs it green. In a project with a staging branch `--merge`: there risk and mode say how much runs.
 - Steps that were green on the same code in any worktree of the job are **reused** (a task check counts for the job check after `factory task merge`, but no UI step that ran a part).
   During the job a component's steps are also reused while its files are unchanged (its
   `paths` plus files in no component that are not ignored), even if others changed, also while the step ran. The repo `gate` steps and these checks still need a step that ran on the same
@@ -275,7 +275,7 @@ A check that names `slow:` steps costs every job. Keep checks fast:
 - One component per package or crate, with its own `paths`: a change then runs only its tests.
 - One shared test database per run, not one per test.
 - Test commands scoped to paths (a filter or a folder), not the whole suite.
-- Only quick commands in `gate`: a slow one belongs in `test`.
+- Only quick commands in `gate`.
 - Reports the tests write in `.gitignore`: else finished steps run again, and a new file in a
   component's `paths` stops the gate and the merge.
 

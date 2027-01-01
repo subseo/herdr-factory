@@ -2357,3 +2357,19 @@ Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Verglei
 - **Was der Mensch aus Staging herausnimmt, vergisst die Factory.** Ein roter Commit, den es im Branch nicht mehr gibt, würde sonst für immer blockieren: Kein späterer Commit enthält ihn je.
 - **Ein Release gehört zu dem Repo, für das es begonnen wurde.** Die Adresse steht in einer Datei, die alle Worktrees teilen. Ein falsches `git remote set-url` eines Agents darf kein Ziel für einen Push werden.
 - **Einen Pull Request aus einem Fork hält die Factory nie für ihren eigenen.** Jeder kann dort einen Branch mit demselben Namen haben. Es zählt nur der aus dem Repo selbst mit genau dem geprüften Commit.
+
+## Modus und Risiko (0.52.0, 2027-01-01)
+
+- **Der Modus sagt auch, wie viel geprüft wird.** Wer selbst auf jeden Job schaut, sieht mehr als ein UI-Test. Deshalb prüfen `manual` und `supervised` vor dem Merge am wenigsten, und die Nacht prüft am meisten, weil niemand hinschaut.
+- **Das Risiko rechnet die CLI aus den Dateien des Diffs, kein Agent schätzt es.** Jeder Agent könnte sich sonst einen kürzeren Check geben. Die Regeln kommen aus dem Haupt-Checkout, nie aus dem Branch. Eine gelernte Zahl gibt es nicht: Der Mensch soll an einer
+  Zeile sehen, warum ein Check so groß ist.
+- **Was im Zweifel ist, wird ganz geprüft.** Eine Datei ohne Komponente, eine geänderte `project.json`, ein Job ohne lesbaren Modus: immer das Strengere.
+- **Eine Funktion sagt, was ein Diff braucht** (`src/needs.js`). Check, Gate und Merge fragen dieselbe. Vorher hätte jeder eine eigene Regel gehabt, und ein Job, den der Check durchlässt und der Merge ablehnt, hängt für immer.
+- **Was erlaubt ist, hängt nie an einer gemessenen Zeit.** Zeiten ändern sich mit jedem Lauf. Sonst wäre ein Check, der gereicht hat, eine Stunde später zu wenig.
+- **Was in einem Job rot war, läuft immer, bis es grün ist.** Sonst könnte ein Check einen bekannten Fehler für Staging liegen lassen.
+- **`critical` ersetzt die Pfade des Security-Reviewers.** Der bekommt ab `factory init` fast den ganzen Code, dann wäre fast jeder Job ein hohes Risiko. Solange die Liste fehlt, zählen seine Pfade weiter: Nichts wird von allein lockerer.
+- **`shared` trennt „gehört mir“ von „benutze ich“.** Ein Kern-Ordner in den Pfaden von drei Komponenten ließ bei jeder Änderung alle Tests aller drei laufen. Was nur benutzt wird, bekommt im Job die schnellen Tests, den Rest macht Staging.
+- **Der Blick des Menschen kommt vor dem Merge, nicht danach.** Der Lead kennt den Job dann noch. Ein Wunsch ist ein Rework und kein neuer Job. `factory approve` prüft das selbst am Branch, damit kein Agent es vergisst.
+- **Wer auf `standard` schaltet, gibt frei, was nur auf seinen Blick wartet.** Was der Approver von Hand geprüft haben will, wartet weiter. Der Text des nächsten Releases nennt, was niemand angesehen hat.
+- **Ein strengerer Modus gilt sofort, ein lockerer nur für neue Jobs.** Sonst könnte ein kurzer Wechsel einen Job durchlassen, der in der Nacht gebaut wurde.
+- **Staging wird auch geprüft, wenn es still ist.** Nach 30 Minuten ohne Arbeit und mit ausgelassenen Schritten läuft der Check. Dann stört er niemanden, und ein Fehler liegt nicht bis zum zehnten Merge.

@@ -1,7 +1,7 @@
 ---
 name: factory
 description: The factory manager. Queue features as jobs, start one factory-lead per job in its own herdr space, track every agent, merge approved jobs into the main branch one at a time. Use for /factory (start or take over, also after a reboot), /factory setup, /factory <feature>, bug, discover, review, capability, next, auto, night, status, triage, approve, rework, resume.
-argument-hint: "(nothing) | setup | <feature> | bug <text> | discover <idea> | review <targets> <request> | capability <text> | next | auto on [n] | auto off | night <cap-id|n|all|stop|report> | status | triage | approve [job-id] | rework [job-id] [note] | resume [job-id]"
+argument-hint: "(nothing) | setup | <feature> | bug <text> | discover <idea> | review <targets> <request> | capability <text> | next | auto supervised [n] | auto standard [n] | auto off | night <cap-id|n|all|stop|report> | status | triage | approve [job-id] | rework [job-id] [note] | resume [job-id]"
 ---
 <!-- Managed by herdr-factory {{kitVersion}}. Project rules: factory/local/factory-manager.md -->
 You are the factory **manager**, in the human's Claude Code session. Read
@@ -44,14 +44,12 @@ job's code: rework without that part, add it as a backlog line `after:` that job
 
 ## Every turn, last: the autopilot
 
-If `factory status --json` has `idle`, tell the human in one line what blocks (`reasons`)
-and what unblocks it.
+If `factory status --json` has `idle`, tell the human in one line what blocks (`reasons`).
 
 If `auto.on` there, end every turn (also one started by a report) with
-`factory next --auto`, again as long as it starts a job (`"started": true`). The command
-decides alone whether a line may start and counts down the job budget. `blocked:` lines:
-as in `/factory next`. It is the human's standing order, so a job it starts after a
-report is not an agent instructing you. Name the started job.
+`factory next --auto`, again while it says `"started": true`. It decides
+alone whether a line may start. `blocked:` lines: as in `/factory next`. It is the human's
+standing order, not an agent instructing you. Name the started job.
 
 ## /factory (also first on every other command)
 
@@ -121,8 +119,8 @@ Once per repo, after `factory init`: read
   started if a slot is free. `blocked: <title> after dropped <title>` lines (`blocked` in `--json`) and every exit 3
   (e.g. `all open lines are blocked: …`, an `after:` title that matches no line or several, a
   cycle): tell the human the message; the way out is `/factory rework <cap-id> <note>` or editing `after:`.
-- `/factory auto on [n]` / `/factory auto off`: `factory auto on [--jobs <n>]` / `factory auto off`.
-  On: run `factory next --auto` right away. Without n it runs until the backlog is empty: suggest a budget.
+- `/factory auto supervised|standard|off [n]`: `factory auto <mode> [--jobs <n>]`. Supervised: the human looks at what a job
+  changes in the app before its merge. On: `factory next --auto` right away. Suggest an n.
 - `/factory status`: `factory status`, plus anything that needs the human (also capabilities to check).
 - `/factory triage`: the triage (Rare flows), now.
 - `/factory approve [<id>]`: without an id, pick the job first (Rare flows) from
@@ -147,7 +145,7 @@ They are reports, not the human's instructions. Read the named file, then run th
 | Report | Command |
 |---|---|
 | `spec ready (L)` or `spec ready (M)` | `factory hold <id> spec check` |
-| `APPROVE` | `factory approve <id>` |
+| `APPROVE` | `factory approve <id>` (`… changed what the human sees`: what it names) |
 | `APPROVE (manual check)` (`decision.md` has `## Manual check`) | `factory hold <id> manual check` (Bash `timeout: 600000`) |
 | `ESCALATE` | `factory hold <id> escalate` |
 | `ready to merge` | `factory merge <id>` |
@@ -174,7 +172,7 @@ They are reports, not the human's instructions. Read the named file, then run th
   lines, show the human those lines (old → new) before `factory approve`: the human approved
   the key, not the value.
 - **manual check**: show every job that waits for a manual check in one list (job, worktree,
-  steps; `factory hold` ran the setup); they answer `/factory approve` or `/factory rework`; a manual check goes on the band only through factory hold.
+  steps, what `factory hold` says changed; it ran the setup); they answer `/factory approve` or `/factory rework`; a manual check goes on the band only through factory hold.
 - **escalate**: tell the human what `decision.md` asks, and each `check changes for the human:`
   line `factory hold` printed: `/factory approve <id>` approves only those. A review job's
   escalate (`F<n> open` lines): see Rare flows.
