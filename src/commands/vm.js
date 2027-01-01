@@ -15,7 +15,7 @@ import { duration } from "../step-queue.js";
 import { stepName } from "../time-spent.js";
 import { vmReady } from "../vm.js";
 import { snapshotCode } from "../vm-code.js";
-import { allLayers, clearLayers, dropLayers, layersOf, sweepLayers, useBase } from "../vm-layers.js";
+import { allLayers, clearLayers, dropLayers, layersGb, layersOf, sweepLayers, useBase } from "../vm-layers.js";
 import { machineShare, poolState } from "../vm-pool.js";
 import { runInVms } from "../vm-steps.js";
 
@@ -115,11 +115,12 @@ async function clean(ctx, repo) {
 
 /** @param {Ctx} ctx @param {string} repo @returns {Result} */
 async function show(ctx, repo) {
-  const { config, vm } = await settingsOf(repo), layers = await allLayers(ctx, repo), share = await machineShare(ctx), { running } = await poolState(ctx);
+  const { config, vm } = await settingsOf(repo), layers = await allLayers(ctx, repo), share = await machineShare(ctx), { running } = await poolState(ctx), disk = await layersGb(ctx, repo);
   const used = running.reduce((n, h) => ({ cores: n.cores + h.cores, memoryGb: n.memoryGb + h.memoryGb }), { cores: 0, memoryGb: 0 });
   const rows = layers.map(({ name, kind, job, task, main, usedKb, users }) => ({ name, kind, job: job ?? null, task: task ?? null, main: main ?? null, usedKb, inUse: users.length > 0 }));
-  return { data: { on: config.vm !== null, vm, share, used, layers: rows }, text: [`checks run ${config.vm ? "in VMs" : "on this machine: vm is off (factory vm try, then factory vm on)"}`,
+  return { data: { on: config.vm !== null, vm, share, used, layersGb: disk, layers: rows }, text: [`checks run ${config.vm ? "in VMs" : "on this machine: vm is off (factory vm try, then factory vm on)"}`,
     `VMs of this machine: ${used.cores} of ${share.cores} cores, ${used.memoryGb} of ${share.memoryGb} GB in use`,
+    `layers: ${disk.own} GB of this project, ${disk.all} GB of all projects`,
     // A layer shares most of its disk with the one it comes from.
     ...rows.map((l) => `layer ${l.kind}${l.job ? ` ${l.job}${l.task ? ` ${l.task}` : ""}` : ` ${String(l.main).slice(0, 7)}`}: a disk of ${gb(l.usedKb)}${l.inUse ? ", in use" : ""}`)].join("\n") };
 }

@@ -7,6 +7,33 @@ not written down (0.9.0 is everything up to 2026-12-15).
 After 0.44.0 every section has the same form, and the notes of the GitHub release are made from it: a
 summary, then what applies of Before you update, New, Changed, Fixed and Security.
 
+## 0.49.0 – 2027-01-01
+
+You decide how much of your machine the VMs may use, with a click in the band. Its new VMs tab shows what they use now, and how this project's checks run.
+
+### Before you update
+
+- Run `factory update` in each project: the tab is part of the band.
+- A key in `vm` of `~/.config/factory/settings.json` that the factory does not know is an error now. `cores`, `memoryGb` and `minFreeDiskGb` are allowed.
+- `factory vm off` counts at once for open jobs too. Before, they went on in VMs until they had merged main.
+
+### New
+
+- **The VMs tab in the band.** The cores, memory and free disk for all VMs of all projects, and what is in use. For this project: checks in VMs or on your machine, the network of the tests, the size of each VM next to the usual time of its step, and the disk its layers take.
+- **`factory settings --vm-cores`, `--vm-memory` and `--vm-free-disk`** set what all VMs together may use. Two thirds of the cores and half of the memory are only the default now; `default` goes back to it. A change counts at once, also for checks that wait.
+- **`factory config --vm network=…` and `--vm build=…`** set the network of the test VMs and the size of the VM that builds.
+
+### Changed
+
+- Every check removes the VM layers of repos that are gone, and those of other projects that nobody used for 3 days. Before, only a project's own checks removed its layers, so a resting project kept its disk.
+- A single `factory test` goes first only in the 2 cores and 4 GB kept for it. Before, many short tests one after the other could hold up a job that merges.
+- `network`, `user`, `env` and `buildSize` always come from the main branch, also while `vm` is off there.
+
+### Fixed
+
+- A run in a VM ends with exit 3 when less than 5 GB of disk are free. Before, your disk could run full, and the step looked red.
+- Two VMs that start one after the other no longer get the same free memory promised.
+
 ## 0.48.1 – 2027-01-01
 
 For projects whose checks run in microVMs: the check before the merge runs every setup itself, and the VMs' layers take much less of your disk.

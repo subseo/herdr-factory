@@ -72,7 +72,7 @@ src/*.js             config (project.json schema), board (with its lock), backlo
                      (night-run.js), the evening's questions (night-questions.js), the report (night-report.js); checks in microVMs: the only module that calls
                      `msb` (vm.js), a worktree's state for a VM (vm-code.js), commands in a VM (vm-guest.js), what comes out of one (vm-out.js), disks that are kept
                      (vm-layers.js), cores and memory (vm-pool.js), time limits and what a run used (vm-limits.js), the size of a step's VM (step-size.js), the build VM
-                     (vm-run.js), the test VMs (vm-steps.js), a check (vm-check.js), factory test (vm-test.js), a design render (vm-design.js), one command for live and
+                     (vm-run.js), what the band's VMs tab shows (vm-page.js), the test VMs (vm-steps.js), a check (vm-check.js), factory test (vm-test.js), a design render (vm-design.js), one command for live and
                      test (vm-command.js), what task checks left out, in the background (runner.js, runner-state.js)
 templates/claude/    the kit's .claude/: skill (manager), agents (lead, developer, subagents),
                      hooks (log, no push, board guard, read-only, resume, manager hint)

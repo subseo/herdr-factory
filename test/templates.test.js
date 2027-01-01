@@ -1033,7 +1033,7 @@ test("band: README and docs/design.md describe the band, its commands and app.st
   const doc = (/** @type {string} */ f) => readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
   const readme = doc("docs/manual.md");
   for (const c of ["`factory ask <job\\|-> \"<text>\"", "`factory questions [<id>] [--job <id>]`", "`factory answer <id> <option…>",
-    "`factory band [--steps] [--json]`", "`factory app <job>`", "`factory config --max-parallel <n>`", "| `app.start` |"])
+    "`factory band [--steps] [--vms] [--json]`", "`factory app <job>`", "`factory config --max-parallel <n>`", "| `app.start` |"])
     assert.ok(readme.includes(c), `docs/manual.md: ${c}`);
   assert.match(readme, /^## The factory band$/m);
   const band = readme.split(/^## The factory band$/m)[1]?.split(/^## /m)[0].replace(/\s+/g, " ") ?? "";

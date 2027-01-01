@@ -2309,3 +2309,15 @@ Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Verglei
 - **Der Runner ist ein Programm, kein Agent.** Teure Tests zu starten braucht kein Urteil. Er läuft zuletzt und macht jedem Check Platz. Das Gate zählt ihn nicht: Es liest nur den Check des Jobs, der seine grünen Ergebnisse übernimmt.
 - **Das Archiv aus der VM liest die CLI selbst.** Projektcode hat es geschrieben, und `tar` folgt Links je nach Version anders.
 - **Der alte Weg bleibt für Projekte ohne `vm`,** bekommt aber nichts Neues.
+
+## Einstellungen für VMs und der Tab „VMs“ im Band (0.49.0, 2027-01-01)
+
+- **Ein eigener Tab, und er ruft nur Kommandos auf.** Der Settings-Tab ist voll. Was ein Klick kann, geht auch im Terminal, und die Regeln (Grenzen, nur der Manager, ein Commit) stehen nur an einer Stelle.
+- **Der Anteil der VMs gehört zum Rechner, nicht zum Projekt.** Alle Projekte teilen sich Kerne, Speicher und Platte. Deshalb steht er in `~/.config/factory/settings.json`. Zwei Drittel der Kerne und die Hälfte des Speichers sind nur noch der Standard.
+- **Eine Änderung zählt sofort, auch für Wartende.** Jeder Blick in den Pool liest die Einstellung neu. Laufende VMs behalten ihre Größe. Ist die Datei gerade kaputt, gilt für Wartende der letzte gute Wert.
+- **`vm off` gilt auch für offene Jobs.** Wer abschaltet, hat meist ein Problem mit VMs, und die offenen Jobs haben es auch. Ihr Check läuft auf dem Rechner und sagt das. Ein Job, der `vm` selbst einschaltet, behält seine VMs: Sonst ließe sich die Umstellung nicht in einem Job bauen.
+- **Kein Schalter für alle Projekte zugleich.** Grün auf dem Rechner und grün in der VM heißen nicht dasselbe. Jedes Projekt entscheidet für sich.
+- **Kein Klick stellt das Netz auf `all`.** Damit erreichen Tests das eigene Netz zu Hause oder in der Firma. Das soll niemand aus Versehen einschalten.
+- **Speicher wird nicht zweimal versprochen.** Eine neue VM belegt ihren Speicher erst nach und nach, der freie Speicher sieht so lange zu groß aus. Zwei Minuten lang zählt deshalb, was sie bekommen hat.
+- **Ein einzelner `factory test` ist nur in dem Platz zuerst dran, der für ihn frei bleibt.** Vorher konnten viele kurze Tests hintereinander einen Job vor dem Merge aufhalten.
+- **Eine volle Platte ist kein roter Test.** Unter 5 GB endet der Lauf mit Exit 3. Vorher räumt jeder Check auch Layer anderer Projekte weg, die niemand benutzt: Sonst füllen ruhende Projekte die Platte für alle.
