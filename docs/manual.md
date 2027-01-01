@@ -1392,7 +1392,7 @@ that fits into the component's `size`. What is written there changes only when a
 two thirds of the machine's cores, half of its memory (24 cores and 62 GB: 16 and 31) and 20 GB of disk; `--vm-cores default` goes back to that. It stands in `~/.config/factory/settings.json` as `"vm": {"cores": 12, "memoryGb": 24, "minFreeDiskGb": 30}`.
 A change counts at once, also for what waits; a VM that runs keeps its size. A step
 waits until its cores and memory are free: a merging job first, then the checks of jobs, then those of tasks, fair between projects, then fill jobs of a night run, the runner last. Two cores and 4 GB are kept for a single `factory test`, when the share has at
-least 8 cores and 16 GB; a test that needs more than that waits in the same order as the others. On Linux the VMs come before the agents when cores are short. `queues.*.slots`, `maxChecks`, `minFreeGb` and `tempInRam` have no effect in such a project.
+least 8 cores and 16 GB; a test that needs more than that, or comes while the place is taken, waits in the same order as the others. With a smaller share it comes right after merging jobs. On Linux the VMs come before the agents when cores are short. `queues.*.slots`, `maxChecks`, `minFreeGb` and `tempInRam` have no effect in such a project.
 
 **Limits.** A run may use the `minutes` of its queue on all its cores (`factory test`: all its runs together). A step that waits for a busy machine uses none, so it is not ended for that. It also ends when it has done nothing for 10 minutes, or after three times its minutes on
 the clock. The log says which one it was. `out of memory` behind a step means that something in its VM was killed for want of memory: it needs a larger size.

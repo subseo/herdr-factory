@@ -68,7 +68,7 @@ async function allQueues(ctx, repo) {
 
 /** @param {ProjectConfig} config */
 function assertVm(config) {
-  if (!config.vm) throw new FactoryError("factory/project.json has no vm: sizes are for checks in microVMs", 2);
+  if (!config.vm && !config.vmOff) throw new FactoryError("factory/project.json has no vm, and sizes are for checks in microVMs: run factory vm init first", 2);
 }
 
 /** @param {Ctx} ctx @param {string} repo @param {string} component @param {"test"|"e2e"} kind @param {Size} size @returns {Result} */

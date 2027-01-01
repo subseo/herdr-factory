@@ -115,8 +115,8 @@ async function clean(ctx, repo) {
 
 /** @param {Ctx} ctx @param {string} repo @returns {Result} */
 async function show(ctx, repo) {
-  const { config, vm } = await settingsOf(repo), layers = await allLayers(ctx, repo), share = await machineShare(ctx), { running } = await poolState(ctx), disk = await layersGb(ctx, repo);
-  const used = running.reduce((n, h) => ({ cores: n.cores + h.cores, memoryGb: n.memoryGb + h.memoryGb }), { cores: 0, memoryGb: 0 });
+  const { config, vm } = await settingsOf(repo), layers = await allLayers(ctx, repo), share = await machineShare(ctx), { running, left } = await poolState(ctx), disk = await layersGb(ctx, repo);
+  const used = [...running, ...left].reduce((n, h) => ({ cores: n.cores + h.cores, memoryGb: n.memoryGb + h.memoryGb }), { cores: 0, memoryGb: 0 });
   const rows = layers.map(({ name, kind, job, task, main, usedKb, users }) => ({ name, kind, job: job ?? null, task: task ?? null, main: main ?? null, usedKb, inUse: users.length > 0 }));
   return { data: { on: config.vm !== null, vm, share, used, layersGb: disk, layers: rows }, text: [`checks run ${config.vm ? "in VMs" : "on this machine: vm is off (factory vm try, then factory vm on)"}`,
     `VMs of this machine: ${used.cores} of ${share.cores} cores, ${used.memoryGb} of ${share.memoryGb} GB in use`,

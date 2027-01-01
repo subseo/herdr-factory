@@ -12,12 +12,12 @@ import { boundsOf, defaultsOf, forChecks, poolState, sizeOf, vmOfMachine } from 
 
 /** @param {Ctx} ctx */
 async function machineOf(ctx) {
-  const now = await vmOfMachine(ctx), { vm } = await readUserSettings(ctx), own = isObject(vm) ? vm : {}, { running, waiting } = await poolState(ctx);
+  const now = await vmOfMachine(ctx), { vm } = await readUserSettings(ctx), own = isObject(vm) ? vm : {}, { running, waiting, left } = await poolState(ctx);
   const value = (/** @type {keyof ReturnType<typeof defaultsOf>} */ key) => {
     const [least, most] = boundsOf(ctx)[key];
     return { n: now[key], least, most: Number.isFinite(most) ? most : null, isDefault: own[key] === undefined };
   };
-  const used = (/** @type {"cores"|"memoryGb"} */ key) => running.reduce((n, h) => n + h[key], 0);
+  const used = (/** @type {"cores"|"memoryGb"} */ key) => [...running, ...left].reduce((n, h) => n + h[key], 0);
   return { cores: { ...value("cores"), used: used("cores") }, memoryGb: { ...value("memoryGb"), used: used("memoryGb") }, minFreeDiskGb: value("minFreeDiskGb"),
     freeDiskGb: Math.floor(await ctx.freeDiskGb(ctx.home) ?? 0) || null, running: running.length, waiting: waiting.length, keepsRoom: forChecks(now).cores < now.cores };
 }
@@ -26,7 +26,7 @@ async function machineOf(ctx) {
 async function projectOf(ctx, repo, config) {
   const vm = config.vm ?? config.vmOff;
   if (!vm) return null;
-  const fits = new Map((await measuredSizes(ctx, repo, config)).map((s) => [`${s.component}.${s.kind}`, s])), times = new Map((await measuredSteps(repo, config)).map((s) => [`${s.component}.${s.kind}`, s]));
+  const fits = new Map((await measuredSizes(ctx, repo, config).catch(() => [])).map((s) => [`${s.component}.${s.kind}`, s])), times = new Map((await measuredSteps(repo, config)).map((s) => [`${s.component}.${s.kind}`, s]));
   const steps = Object.entries(config.components).flatMap(([component, c]) => /** @type {const} */ (["test", "e2e"]).filter((kind) => c[kind]).map((kind) => {
     const key = `${component}.${kind}`, time = times.get(key), fit = fits.get(key);
     return { component, kind, size: sizeOf(config, { component, kind }), time: !time || time.median === null || time.runs < MIN_RUNS ? null : duration(time.median), fits: fit?.fits ?? null, why: fit?.why ?? null };

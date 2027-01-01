@@ -351,7 +351,9 @@ export async function sweepLayers(ctx, repo) {
 
 /** What the layers take of this machine's disk, in GB: `own` of this repo, `all` of every one. @param {Ctx} ctx @param {string} repo */
 export async function layersGb(ctx, repo) {
-  const gb = (/** @type {Item[]} */ items) => items.reduce((n, i) => n + (i.ownKb ?? 0), 0) / 2 ** 20;
+  // Nobody noted the own part of an older one: then it is what it takes beyond its base.
+  const partOf = (/** @type {Item} */ i, /** @type {Item[]} */ items) => i.ownKb ?? Math.max(0, (i.diskKb ?? 0) - (i.kind === "base" ? 0 : items.find((b) => b.name === i.base)?.diskKb ?? 0));
+  const gb = (/** @type {Item[]} */ items) => items.reduce((n, i) => n + partOf(i, items), 0) / 2 ** 20;
   const own = gb(await allLayers(ctx, repo)), others = (await otherRepos(ctx, repo)).map((o) => gb(o.items));
   return { own: Math.round(own), all: Math.round(others.reduce((n, v) => n + v, own)) };
 }

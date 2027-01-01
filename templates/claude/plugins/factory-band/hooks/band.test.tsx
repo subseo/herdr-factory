@@ -1211,3 +1211,14 @@ test('VMs AC8 off, no vm, all networks, a broken settings file and an older fact
   await ui.press({ key: 'tab:lead-017-x' })
   await ui.unmount()
 })
+
+test('VMs AC8 a second quick click on + goes on from the first', async ($, on) => {
+  const w = world(on, band([SPEC], { vms: VMS }))
+  const ui = await openVms($, w)
+  await Promise.all([ui.press({ key: 'set:vm:cores+' }), ui.press({ key: 'set:vm:cores+' })])
+  expect(clicks(w)).toEqual(['settings --vm-cores 17', 'settings --vm-cores 18'])
+  await w.clock.advance(3_000)
+  expect(await ui.find({ type: 'Text', text: /^16$/ })).toBeDefined()
+  await ui.press({ key: 'tab:lead-017-x' })
+  await ui.unmount()
+})

@@ -2319,5 +2319,5 @@ Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Verglei
 - **Kein Schalter für alle Projekte zugleich.** Grün auf dem Rechner und grün in der VM heißen nicht dasselbe. Jedes Projekt entscheidet für sich.
 - **Kein Klick stellt das Netz auf `all`.** Damit erreichen Tests das eigene Netz zu Hause oder in der Firma. Das soll niemand aus Versehen einschalten.
 - **Speicher wird nicht zweimal versprochen.** Eine neue VM belegt ihren Speicher erst nach und nach, der freie Speicher sieht so lange zu groß aus. Zwei Minuten lang zählt deshalb, was sie bekommen hat.
-- **Ein einzelner `factory test` ist nur in dem Platz zuerst dran, der für ihn frei bleibt.** Vorher konnten viele kurze Tests hintereinander einen Job vor dem Merge aufhalten.
+- **Ein einzelner `factory test` ist nur in dem Platz zuerst dran, der für ihn frei bleibt.** Dieser Platz zählt nicht gegen die Checks. Vorher konnten viele kurze Tests hintereinander einen Job vor dem Merge aufhalten. Ist der Anteil zu klein für einen eigenen Platz, kommt ein Test gleich nach den Jobs vor dem Merge.
 - **Eine volle Platte ist kein roter Test.** Unter 5 GB endet der Lauf mit Exit 3. Vorher räumt jeder Check auch Layer anderer Projekte weg, die niemand benutzt: Sonst füllen ruhende Projekte die Platte für alle.

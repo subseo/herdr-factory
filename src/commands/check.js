@@ -99,8 +99,8 @@ register("check", {
     // The checked code defines its commands; factory gate refuses a job that weakens main's.
     const config = await loadJobConfig(repo, dir);
     const last = full ? await lastFullCheck(jp.dir, prefix) : null;
-    // A check on uncommitted changes is never reused: factory merge does not take it.
-    if (last?.ok && last.clean === true && last.head === head && last.tree === await fingerprint(ctx, dir))
+    // Green in a VM says nothing of this machine. A check on uncommitted changes is never reused: factory merge does not take it.
+    if (last?.ok && last.place !== "vm" && last.clean === true && last.head === head && last.tree === await fingerprint(ctx, dir))
       return { data: { skipped: `already checked at ${head.slice(0, 7)} (${prefix}${last.n}.json)`, head, ok: true },
         text: `already checked at ${head.slice(0, 7)}: ${prefix}${last.n}.json is green` };
 

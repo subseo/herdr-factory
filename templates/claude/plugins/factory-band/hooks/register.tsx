@@ -65,6 +65,7 @@ let root: string | null = null
 let isPolling = false
 let undoTimer: { cancel: () => void } | null = null
 let lastText = ''
+let vmClicks: Promise<void> = Promise.resolve()
 let lastStatus: string | undefined = undefined
 
 // ---- text: every agent- or board-written string is clipped before it is drawn
@@ -455,6 +456,28 @@ async function runCommand($: $, argv: string[]): Promise<void> {
   void poll($)
 }
 
+/**
+ * A click on − or + of the VMs tab. It counts from what the band shows by then, and the number moves at once: a second quick click
+ * goes on from it, and the commands run one after the other.
+ */
+async function stepVm($: $, key: keyof typeof VM_STEPS, way: 1 | -1): Promise<void> {
+  const { by, flag } = VM_STEPS[key]
+  let to: number | null = null
+  await update($, dataAtom, (data) => {
+    const machine = data?.vms?.machine
+    if (!data?.vms || !machine || 'error' in machine) return data
+    const v = machine[key]
+    to = Math.max(v.least, Math.min(v.most ?? Infinity, v.n + way * by))
+    return to === v.n ? data : { ...data, vms: { ...data.vms, machine: { ...machine, [key]: { ...v, n: to, isDefault: false } } } }
+  })
+  if (to === null) return
+  // The next poll draws what is really set, also when the command failed.
+  lastText = ''
+  const argv = ['factory', 'settings', flag, String(to)]
+  vmClicks = vmClicks.then(() => runCommand($, argv))
+  await vmClicks
+}
+
 /** Shows a tab. The Settings and the VMs tab need data the last poll did not ask for. */
 async function openTab($: $, tab: string): Promise<void> {
   await update($, tabAtom, () => tab)
@@ -762,16 +785,15 @@ export const register: Register = (on) => {
     const vms = data.vms
     const isBroken = (m: BandMachine | { error: string }): m is { error: string } => 'error' in m
     const vmValue = (key: keyof typeof VM_STEPS, label: string, v: BandValue, unit: string, now: string, more: string) => {
-      const { by, flag } = VM_STEPS[key]
-      const set = (to: string) => runCommand($, ['factory', 'settings', flag, to])
+      const reset = () => runCommand($, ['factory', 'settings', VM_STEPS[key].flag, 'default'])
       // A place for each key, so the numbers of the rows stand below each other.
       const key3 = (child: RenderChildren) => <Box width={3} flexShrink={0}>{child}</Box>
       return row(`row:vm:${key}`, label,
-        key3(v.n > v.least ? chip(`set:vm:${key}-`, '−', () => set(String(Math.max(v.least, v.n - by)))) : null),
+        key3(v.n > v.least ? chip(`set:vm:${key}-`, '−', () => stepVm($, key, -1)) : null),
         <Box width={3} flexShrink={0} justifyContent="flex-end"><Text bold>{String(v.n)}</Text></Box>,
-        key3(v.most === null || v.n < v.most ? chip(`set:vm:${key}+`, '+', () => set(String(Math.min(v.most ?? Infinity, v.n + by)))) : null),
+        key3(v.most === null || v.n < v.most ? chip(`set:vm:${key}+`, '+', () => stepVm($, key, 1)) : null),
         <Box width={12} flexShrink={0}><Text>{v.most === null ? unit : `of ${v.most}${unit ? ` ${unit}` : ''}`}</Text></Box>,
-        <Box width={9} flexShrink={0}>{v.isDefault ? <Text dimColor> default</Text> : chip(`set:vm:${key}=`, 'reset', () => set('default'))}</Box>,
+        <Box width={9} flexShrink={0}>{v.isDefault ? <Text dimColor> default</Text> : chip(`set:vm:${key}=`, 'reset', reset)}</Box>,
         <Box width={17} flexShrink={0}><Text>{now}</Text></Box>,
         <Text dimColor>{more}</Text>)
     }

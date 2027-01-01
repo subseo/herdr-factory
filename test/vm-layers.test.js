@@ -256,3 +256,15 @@ test("layers: what all of them take of the disk, each part once", async () => {
   await (await s.check("1", "t1", "x")).release();
   assert.deepEqual(await layersGb(s.ctx, s.repo), { own: 1300, all: 1300 });
 });
+
+test("layers: those an older factory measured count with what they take beyond their base", async () => {
+  const s = await setup();
+  msb.onDisk(1000 * 2 ** 20);
+  await (await s.use()).release();
+  msb.onDisk(1300 * 2 ** 20);
+  await (await s.check("1", "t1", "x")).release();
+  const { file } = layersOf(s.ctx, s.repo), old = JSON.parse(readFileSync(file, "utf8"));
+  for (const i of old.items) delete i.ownKb;
+  writeFileSync(file, JSON.stringify(old));
+  assert.deepEqual(await layersGb(s.ctx, s.repo), { own: 1300, all: 1300 });
+});

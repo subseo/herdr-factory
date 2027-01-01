@@ -80,7 +80,7 @@ test("AC6 pool: never more than the share is out, and a room that comes back goe
   const third = await three;
   assert.deepEqual((await poolState(ctx)).running.map((r) => [r.job, r.cores]), [["1", 8], ["3", 4]]);
   await Promise.all([one, third].map((r) => r.release()));
-  assert.deepEqual(await poolState(ctx), { running: [], waiting: [] });
+  assert.deepEqual(await poolState(ctx), { running: [], waiting: [], left: [] });
 });
 
 test("AC6 pool: nobody overtakes the first in line, however small", async () => {
@@ -291,4 +291,52 @@ test("AC6 pool: single tests one after the other do not hold up a merging job", 
   await (await merging).release();
   for (const r of next) await (await r).release();
   await held[2].release();
+});
+
+/** A single test (`factory test`) that would like a medium VM and takes a small one. @param {ReturnType<typeof setup>} s @param {string} job */
+const single = (s, job) => takeRoom(s.ctx, { size: "medium", orSmall: true, quick: true, owner: { project: "/p", job, task: null, rank: 2, since: 1 } });
+/** Does it wait in line? @param {ReturnType<typeof setup>} s @param {string} job */
+const inLine = async (s, job) => { for (let i = 0; i < 500 && !(await poolState(s.ctx)).waiting.some((w) => w.job === job); i++) await new Promise((r) => { setTimeout(r, 2); }); };
+
+test("AC6 pool: a single test in the place kept for it takes nothing from the checks", async () => {
+  const s = setup(), held = [await s.take("a", "large"), await s.take("b", "small"), await takeRoom(s.ctx, { size: "small", quick: true, owner: { project: "/p", job: "q", task: null, rank: 2, since: 1 } })];
+  const merging = s.take("m", "medium", { rank: 1 });
+  assert.equal(await state(merging), true, "8 + 2 + 4 are the 14 of the checks");
+  for (const r of [...held, await merging]) await r.release();
+});
+
+test("AC6 pool: while that place is taken the next single test waits behind a merging job", async () => {
+  const s = setup(), held = [await s.take("a", "large"), await s.take("b", "medium"), await s.take("c", "small")], first = single(s, "q1");
+  assert.equal((await first).size, "small");
+  const merging = s.take("m", "medium", { rank: 1 });
+  await inLine(s, "m");
+  const next = single(s, "q2");
+  await inLine(s, "q2");
+  await held[1].release();
+  assert.equal(await state(merging), true);
+  assert.equal(await state(next), false);
+  await (await first).release();
+  assert.equal((await next).size, "small", "now the place is free");
+  for (const r of [held[0], held[2], await merging, await next]) await r.release();
+});
+
+test("AC6 pool: before others that wait a single test gets a small VM, also when a larger one would fit", async () => {
+  const s = setup(), held = [await s.take("a", "large"), await s.take("b", "small")], waits = s.take("m", "large", { rank: 1 });
+  await inLine(s, "m");
+  const test = await single(s, "q");
+  assert.equal(test.size, "small");
+  await held[0].release();
+  for (const r of [held[1], test, await waits]) await r.release();
+});
+
+test("AC6 pool: a share too small to keep a place lets single tests in after merging jobs and before the rest", async () => {
+  const s = setup({ vm: { cores: 4, memoryGb: 8 } }), held = await s.take("a", "medium");
+  /** @type {string[]} */
+  const order = [];
+  const wait = (/** @type {string} */ name, /** @type {Promise<any>} */ room) => room.then(async (r) => { order.push(name); await r.release(); });
+  const all = [wait("check", s.take("c", "medium")), wait("test", single(s, "q")), wait("merging", s.take("m", "medium", { rank: 1 }))];
+  for (const job of ["c", "q", "m"]) await inLine(s, job);
+  await held.release();
+  await Promise.all(all);
+  assert.deepEqual(order, ["merging", "test", "check"]);
 });

@@ -320,3 +320,11 @@ test("AC4 config --vm changes the network and the size of the build VM, one comm
   for (const bad of ["network=x", "build=huge", "on=true", "network"]) assert.equal((await run(s, ["--vm", bad])).code, 2, bad);
   assert.equal((await run(await repoWith(), ["--vm", "network=off"])).code, 2, "no vm");
 });
+
+test("AC4 config --size also sets a size while vm is off, as the band offers it", async () => {
+  const s = await repoWith(JSON.stringify({ ...FULL, vm: { on: false, image: "debian:trixie" } }, null, 2) + "\n"), [name, c] = Object.entries(FULL.components).find(([, c]) => /** @type {any} */ (c).test) ?? [];
+  assert.ok(name && c);
+  const { code } = await run(s, ["--size", `${name}.test=large`]);
+  assert.equal(code, 0);
+  assert.equal(JSON.parse(readFileSync(join(s.repo, "factory/project.json"), "utf8")).components[name].size.test, "large");
+});

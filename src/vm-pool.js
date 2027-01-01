@@ -20,8 +20,8 @@ import { hasVm, sweepVms, vmHome } from "./vm.js";
 /** `rank`: 1 merging, 2 normal, 3 a fill job, 4 the runner; `since`: the start of its check, epoch ms.
  *  @typedef {{project: string|null, job: string, task: string|null, rank: number, since: number, work?: Work|null}} Owner */
 /** `until`: when its VM is gone at the latest; `left`: its command is done, but not its VM. @typedef {Owner & Room & {left?: true, token: string, id: any, size: Size, quick?: boolean, began: number, until: number}} Holder */
-/** `queued`: when this wait began; `seen`: its last look; `least`: the smallest room it takes, when that is less.
- *  @typedef {Owner & Room & {token: string, id: any, size: Size, quick: boolean, least?: Room, queued: number, seen: number}} Waiter */
+/** `queued`: when this wait began; `seen`: its last look; `least`: the smallest room it takes, when that is less; `hasPlace`: the share is
+ *  large enough to keep a place for single tests. @typedef {Owner & Room & {token: string, id: any, size: Size, quick: boolean, least?: Room, hasPlace?: boolean, queued: number, seen: number}} Waiter */
 /** @typedef {{holders: Holder[], waiters: Waiter[]}} Pool */
 /** Room that was given. `token`: names it, for the VM in it (NewVm); `size`: the real one; `nextRun`: another run begins in it now; `release`: a VM that is still there keeps
  *  it. @typedef {Room & {token: string, size: Size, waitedMs: number, nextRun: () => Promise<void>, release: () => Promise<void>}} Given */
@@ -30,7 +30,7 @@ import { hasVm, sweepVms, vmHome } from "./vm.js";
 export const SIZES = { small: { cores: 2, memoryGb: 4 }, medium: { cores: 4, memoryGb: 8 }, large: { cores: 8, memoryGb: 12 } };
 /** What stays for `factory test`: an agent that tries one test does not wait behind whole checks. Beyond it such a test waits as everybody does. */
 const QUICK = SIZES.small;
-/** A smaller share is too small to keep something back: there `factory test` is only first in line. */
+/** A smaller share is too small to keep something back: there `factory test` comes right after merging jobs. */
 const KEEPS_FROM = { cores: 8, memoryGb: 16 };
 /** The rank of the runner (src/runner.js): last in line, and it gives back what it has when others wait. */
 export const RUNNER_RANK = 4;
@@ -135,10 +135,16 @@ const fits = (room, used, limit) => used.cores + room.cores <= limit.cores && us
  *  @param {Holder[]} holders @param {Room} room */
 const inKept = (holders, room) => fits(room, sum(holders.filter((h) => h.quick)), QUICK);
 
+/** What counts for the checks: a test in the place kept for it takes nothing from them. @param {Holder[]} holders @param {boolean} hasPlace @returns {Room} */
+function usedByChecks(holders, hasPlace) {
+  const all = sum(holders), tests = sum(holders.filter((h) => h.quick));
+  return hasPlace ? { cores: all.cores - Math.min(tests.cores, QUICK.cores), memoryGb: all.memoryGb - Math.min(tests.memoryGb, QUICK.memoryGb) } : all;
+}
+
 /** Who comes before whom. All waiters must agree. @param {Pool} pool */
 function inOrder({ holders, waiters }) {
   const held = (/** @type {Waiter} */ w) => sum(holders.filter((h) => h.project === w.project)).cores;
-  const rank = (/** @type {Waiter} */ w) => w.quick && inKept(holders, w.least ?? w) ? 0 : w.rank === 3 && !isPatient(w) ? 2 : w.rank;
+  const rank = (/** @type {Waiter} */ w) => w.quick && !w.hasPlace ? Math.min(w.rank, 1.5) : w.quick && inKept(holders, w.least ?? w) ? 0 : w.rank === 3 && !isPatient(w) ? 2 : w.rank;
   // A lead waits for the check of its job, and with it all its tasks.
   const place = (/** @type {Waiter} */ w) => [rank(w), w.task === null ? 0 : 1, held(w), w.since, w.queued];
   return [...waiters].sort((a, b) => {
@@ -178,11 +184,11 @@ export async function takeRoom(ctx, { size, owner, minutes = 24 * 60, quick = fa
       }
       const got = await inPool(ctx, (pool) => {
         const at = pool.waiters.find((w) => w.token === token);
-        const rooms = sizes.map((s) => roomFor(s, share)), now = { ...rooms[0], least: rooms[rooms.length - 1], seen: Date.now() };
+        const rooms = sizes.map((s) => roomFor(s, share)), forAll = forChecks(share), hasPlace = forAll !== share, now = { ...rooms[0], least: rooms[rooms.length - 1], hasPlace, seen: Date.now() };
         if (at) Object.assign(at, now);
         else pool.waiters.push({ ...me, ...now, quick, queued });
         if (inOrder(pool)[0].token !== token) return null;
-        const used = sum(pool.holders), limit = quick ? share : forChecks(share), untouched = sum(pool.holders.filter((h) => Date.now() - h.began < SETTLES_MS)).memoryGb;
+        const used = quick ? sum(pool.holders) : usedByChecks(pool.holders, hasPlace), limit = quick ? share : forAll, untouched = sum(pool.holders.filter((h) => Date.now() - h.began < SETTLES_MS)).memoryGb;
         // Before others that wait, a single test gets only the place that is kept for it.
         const others = quick && pool.waiters.some((w) => !w.quick && !isPatient(w));
         const room = rooms.find((r) => fits(r, used, limit) && (!others || r === rooms[rooms.length - 1]) && (free === null || !pool.holders.length || free - untouched >= r.memoryGb));
@@ -212,10 +218,11 @@ async function leave(ctx, token) {
   }, isTaken ? [] : [token]);
 }
 
-/** Who holds room and who waits, the next first. It only looks. @param {Pick<Ctx, "home">} ctx @returns {Promise<{running: Holder[], waiting: Waiter[]}>} */
+/** Who holds room and who waits, the next first; `left`: whose command is gone, but maybe not its VM: that room is taken too. It only looks.
+ *  @param {Pick<Ctx, "home">} ctx @returns {Promise<{running: Holder[], waiting: Waiter[], left: Holder[]}>} */
 export async function poolState(ctx) {
   const pool = await readPool(ctx);
-  return { running: pool.holders, waiting: inOrder(pool) };
+  return { running: pool.holders, waiting: inOrder(pool), left: pool.dead };
 }
 
 /** Is it a size? @param {unknown} v @returns {v is Size} */

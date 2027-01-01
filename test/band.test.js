@@ -209,4 +209,8 @@ test("AC8 band --vms has what the VMs of the machine may use and use, and how th
   const broken = await ask();
   assert.match(broken.vms.machine.error, /vm has no "core"/);
   assert.equal(broken.vms.project.on, false, "the rest stays");
+  writeFileSync(file, JSON.stringify({ ...config, vm: { image: "debian:trixie" } }));
+  const on = await ask();
+  assert.match(on.vms.machine.error, /vm has no "core"/);
+  assert.deepEqual([on.error, on.vms.project.on, on.vms.project.steps.length], [undefined, true, 3]);
 });

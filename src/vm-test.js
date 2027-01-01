@@ -50,6 +50,8 @@ export async function commandInVms(ctx, { repo, config, main, vm, code, changed,
       // Both limits are for all runs together: the CPU time, and the clock.
       let used = 0;
       const ran = await runRepeated({ log, minutes: clock, repeat, keepGoing }, ({ n, left, isLast }) => inVm(ctx, { ...at, layer: next.layer.name, minutes: clock }, async (name) => {
+        // Its memory is not taken yet, as little as that of the VM before it was.
+        await room.nextRun();
         const { last: _, ...ended } = await vmRun(ctx, name, command, { log, label: null, vm,
           limit: { cores: room.cores, minutes: Math.max(minutes - used / 60 / room.cores, 0), clockMs: left, ...(repeat > 1 ? { together: minutes } : {}) } });
         used += ended.cpuSeconds ?? 0;

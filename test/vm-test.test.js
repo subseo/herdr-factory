@@ -200,3 +200,11 @@ test("a tag that is called as the main branch changes nothing for a job that tur
   git(s.repo, "tag", "main", git(s.repo, "commit-tree", "-m", "x", git(s.repo, "write-tree").trim()).trim());
   assert.match((await run(s, ["check", "001-export"], 3)).r.error, /has turned `vm` off/);
 });
+
+test("main turns vm off: a whole check on this machine does not take the green one of the VMs", async () => {
+  const s = await vmJob(core({}));
+  await run(s, ["check", "001-export", "--full"]);
+  commit(s.repo, { "factory/project.json": JSON.stringify({ ...core({}), vm: { on: false, ...VM } }) });
+  const { r } = await run(s, ["check", "001-export", "--full"]);
+  assert.deepEqual([r.skipped, r.place, r.steps.length > 0], [undefined, undefined, true]);
+});
