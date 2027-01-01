@@ -162,8 +162,13 @@ export const isIn = async (ctx, repo, older, newer) => older === newer || (await
 export async function wantCheck(ctx, repo, why, { force = false } = {}) {
   const config = await loadConfig(repo);
   if (!isStaging(config)) return false;
-  const { red, green } = stagingOf(await readBoard(repo));
-  if (!force && (red || (green && await sameCode(ctx, repo, green.sha, await mainSha(ctx, repo, config.mainBranch))))) return false;
+  const { red, green } = stagingOf(await readBoard(repo)), tip = await mainSha(ctx, repo, config.mainBranch);
+  if (!force && red) return false;
+  if (!force && green && await sameCode(ctx, repo, green.sha, tip)) {
+    // Nobody will check it, so the merges that are in it, or that the human took out of the branch, would wait for ever.
+    await noteGreen(ctx, repo, { sha: tip, check: green.check });
+    return false;
+  }
   await updateBoard(repo, (b) => change(b, (s) => {
     s.asked += 1;
     s.wanted = { why, n: s.asked };

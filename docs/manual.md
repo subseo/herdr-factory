@@ -1805,7 +1805,7 @@ The risk and the [mode](#modes) give the level, for the check before the review 
 | Level | `test` steps of the touched components | `e2e` steps |
 |---|---|---|
 | smoke | all; of a component it touches only through `shared`, those that fit in `taskBudget` minutes | the specs the job changed or added, else none |
-| targeted | the same | the specs the change can concern, all when the factory cannot tell |
+| targeted | the same | the specs the change can concern, all when the factory cannot tell. With a new test folder, or a red test the recording does not know, both levels run all |
 | affected | all | all |
 | full | everything of every component | everything |
 

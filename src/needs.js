@@ -11,7 +11,7 @@ import { matchesAny } from "./glob.js";
 import { isJobCut, redKey, redOpen } from "./job-red.js";
 import { jobMeta } from "./job-meta.js";
 import { levelOf } from "./level.js";
-import { specsOf } from "./pick-tests.js";
+import { specsOf, strangeSpecs } from "./pick-tests.js";
 import { diffFiles, isStaging } from "./staging.js";
 import { namedSteps } from "./step-times.js";
 import { repoMap } from "./test-map.js";
@@ -106,7 +106,8 @@ export async function judge(ctx, { repo, jobDir, board, job, own, rules, files, 
   const specs = new Map();
   for (const [component, { e2e }] of Object.entries(own.components)) {
     const map = e2e === null ? null : await repoMap(repo, { component, command: e2e });
-    specs.set(component, map ? specsOf(map) : namedLikeSpec);
+    const known = map && specsOf(map), strange = map && strangeSpecs(map, files);
+    specs.set(component, known && strange ? (f) => known(f) || strange(f) : namedLikeSpec);
   }
   return { ...about, ...needsOf({ own, rules, level: about.level, files, gone, red: await redOpen(jobDir), design: job.design === true, isSpec: (c, f) => specs.get(c)?.(f) ?? false }) };
 }

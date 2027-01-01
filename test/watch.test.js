@@ -6,7 +6,7 @@ import { main } from "../src/cli.js";
 import "../src/commands/index.js";
 import { patchJob, sends, startedJob } from "./helpers/job-setup.js";
 import { hcRunOutput } from "./helpers/fixtures.js";
-import { writeFiles } from "./helpers/git-repo.js";
+import { git, writeFiles } from "./helpers/git-repo.js";
 import { IGNORED, STAGING, patchBoard, shaOf, started } from "./helpers/staging-setup.js";
 
 const min = 60_000;
@@ -526,6 +526,19 @@ test("quiet AC12 what merges left out is checked once nothing has been at work f
   for (const [what, fn] of /** @type {[string, (b: any) => void][]} */ ([["a job at work", (b) => { b.jobs[0].stage = "review"; }], ["a queued one", (b) => { b.queue = ["002-x"]; }],
     ["red", (b) => { b.staging.red = { sha: "a".repeat(40), at: "", check: "check-1", steps: [] }; b.jobs[0].stage = "needs-human"; }]])) assert.deepEqual((await busy(fn)).asked, [], what);
   assert.equal((await busy((b) => { b.jobs[0].stage = "needs-human"; })).asked.length, 1, "a job that waits for the human is not at work");
+});
+
+test("quiet AC12 a merge the human took out of staging, or one with the code that is green, keeps no watch", async () => {
+  for (const gone of [true, false]) {
+    let last = 0, merges = [{}];
+    await watch({ n: 40, config: STAGING, files: IGNORED, live: [],
+      before: (s) => { patchBoard(s, (b) => { b.jobs[0].stage = "merged"; b.auto = { on: false, left: null };
+        b.staging = { green: { sha: shaOf(s), at: "", check: "check-1" }, merges: [{ job: "001-export", sha: gone ? "a".repeat(40) : git(s.repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "notes"), level: "smoke", left: [{ component: "core", kind: "test", command: "true" }] }] }; });
+        if (!gone) git(s.repo, "reset", "-q", "--hard", JSON.parse(readFileSync(join(s.repo, "factory/board.json"), "utf8")).staging.merges[0].sha); },
+      each: (round, s) => { last = round; merges = s.board().staging.merges; } });
+    assert.ok(last > 5 && last < 12, `round ${last}`);
+    assert.deepEqual(merges, []);
+  }
 });
 
 test("quiet AC12 with nothing left out the watch ends, and asks for nothing", async () => {

@@ -5,6 +5,7 @@ import { realpath } from "node:fs/promises";
 import { basename, sep } from "node:path";
 import { register } from "../cli.js";
 import { readBoard, updateBoard } from "../board.js";
+import { loadConfig } from "../config.js";
 import { FactoryError } from "../errors.js";
 import { oneLine } from "../files.js";
 import { isActive } from "./job.js";
@@ -12,6 +13,7 @@ import { hcList, herdrSpaces, whereIs } from "../herdr.js";
 import { cleanedLine, sweepBeside } from "../old-data.js";
 import { repoRoot } from "../repo.js";
 import { startRelease } from "../release.js";
+import { waitsForQuiet } from "../staging.js";
 import { goOn } from "../staging-check.js";
 import { startWatch } from "../watch-start.js";
 
@@ -85,7 +87,7 @@ register("manager claim", {
     const warnings = await folderWarnings(ctx, repo, address);
     // After a reboot herdr resumes the leads, not the watch; and jobs may run from before a kit update.
     const now = await readBoard(repo);
-    if (now.auto.on || now.jobs.some((j) => isActive(j.stage))) {
+    if (now.auto.on || now.jobs.some((j) => isActive(j.stage)) || await loadConfig(repo).then((config) => waitsForQuiet(now, config), () => false)) {
       const noWatch = await startWatch(ctx, repo);
       if (noWatch) warnings.push(noWatch);
     }

@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "no
 import { join } from "node:path";
 import { test } from "node:test";
 import { commit, writeFiles } from "./helpers/git-repo.js";
-import { patchJob, setManager } from "./helpers/job-setup.js";
+import { CONFIG, patchJob, setManager, startedJob } from "./helpers/job-setup.js";
 import { mergingJob, patchBoard, run } from "./helpers/staging-setup.js";
 import { E2E, installUi, setUi, specFile, UI_FILES, uiRan } from "./helpers/ui-specs.js";
 
@@ -86,6 +86,40 @@ test("AC7 a red test runs again in every later check, whatever it can concern, a
   const r = await s.check("--merge");
   assert.deepEqual(r.ui, [["a1", "a2", "b1"]]);
   assert.equal((await s.merge()).code, 0);
+});
+
+const NEW_FOLDER = { "ui/smoke/new.spec.ts": specFile({ n1: ["app.ts"] }), "ui/playwright.config.ts": "export default { projects: [{ testDir: 'e2e' }, { testDir: 'smoke' }] };\n" };
+for (const mode of ["supervised", "standard"]) test(`AC7 a red test the recording does not know runs again, and a new one runs: ${mode}`, async () => {
+  const s = await levelJob({ "ui/src/a.ts": "a2\n" }, { mode });
+  commit(s.jobWt, { "ui/smoke/new.spec.ts": NEW_FOLDER["ui/smoke/new.spec.ts"], "ui/e2e/b.spec.ts": specFile({ b1: ["app.ts", "b.ts"], b2: ["b.ts"] }) });
+  setUi(s.jobWt, "red", "n1");
+  await s.check("--full");
+  const red = await s.check("--merge");
+  assert.deepEqual([red.code, red.ui[0].includes("n1"), (await s.merge()).code], [1, true, 3]);
+  setUi(s.jobWt, "red");
+  assert.equal((await s.check("--merge")).code, 0);
+  assert.equal((await s.merge()).code, 0);
+  const t = await levelJob({ "ui/src/a.ts": "a2\n", ...NEW_FOLDER }, { mode });
+  assert.ok((await t.check("--merge")).ui[0].includes("n1"), "in a new test folder");
+  const u = await levelJob({ "ui/src/a.ts": "a2\n" }, { mode });
+  commit(u.jobWt, { "ui/e2e/new.test.ts": specFile({ n1: ["app.ts"] }) });
+  assert.deepEqual((await u.check("--merge")).ui, [ALL], "with a name unlike the others (the stand-in lists only .spec.ts)");
+  const unit = await levelJob({ "ui/src/a.ts": "a2\n", "ui/src/a.test.ts": "unit\n", "ui/src/b.spec.ts": "unit\n" }, { mode });
+  assert.deepEqual((await unit.check("--merge")).ui, mode === "supervised" ? [] : [["a1", "a2"]], "a unit test in the sources is none of them");
+});
+
+test("AC10 without staging every merge needs the check of everything, in every mode", async () => {
+  for (const [auto, mode] of /** @type {[object, string|undefined][]} */ ([[{ on: false, left: null }, "manual"], [{ on: true, left: null, mode: "supervised" }, "supervised"], [{ on: true, left: null, mode: "standard" }, "standard"], [{ on: true, left: null }, undefined]])) {
+    const s = await startedJob({ config: { ...CONFIG, critical: [] } });
+    commit(s.jobWt, { "src/types.ts": "b\n" });
+    patchJob(s, (j) => Object.assign(j, { stage: "merging", mode, size: "S" }));
+    patchBoard(s, (b) => { b.auto = auto; b.mergeQueue = [ID]; });
+    const part = await run(s, "check", ID);
+    assert.deepEqual([part.code, part.data.level, part.data.later], [0, undefined, undefined], part.c.errors.join());
+    assert.match((await run(s, "merge", ID, "--keep")).data.error, /factory check 001-export --full/);
+    assert.equal((await run(s, "check", ID, "--full")).code, 0);
+    assert.equal((await run(s, "merge", ID, "--keep")).code, 0, String(mode));
+  }
 });
 
 test("AC8 the merge refuses a check that is not enough any more, and the command it names really runs one", async () => {

@@ -51,6 +51,21 @@ export function specsOf({ dirs, uses }) {
   return (f) => uses.has(f) || (inOne([...dirs], f) && endings.has(ending(f)));
 }
 
+/** A test by its name. */
+const TEST_NAME = /\.(?:spec|test|e2e)\.[cm]?[jt]sx?$/;
+/** Playwright's config says which folders and names are tests. */
+const PLAYWRIGHT_CONFIG = /(?:^|\/)playwright[^/]*\.config\.\w+$/;
+
+/**
+ * Changed tests the recording says nothing of: with a new kind of name beside the known specs, or in a new folder, which takes a change of Playwright's config. A choice would
+ * leave them out without a word, so a job's check runs the whole step then.
+ * @param {UiMap} map @param {string[]} changed of the whole diff @returns {(file: string) => boolean}
+ */
+export function strangeSpecs(map, changed) {
+  const isSpec = specsOf(map), homes = [...new Set([...map.uses.keys()].map((s) => posix.dirname(s)))].filter((d) => d !== "."), isNewFolder = changed.some((f) => PLAYWRIGHT_CONFIG.test(f));
+  return (f) => !isSpec(f) && TEST_NAME.test(f) && (inOne(homes, f) || (isNewFolder && !inOne([...map.dirs], f)));
+}
+
 /** The specs of the map that are there, the files of the test folders nobody knows, and how many specs that makes.
  *  @param {UiMap} map @param {string[]} onDisk @param {Map<string, Set<string>>} users */
 function specsThere(map, onDisk, users) {

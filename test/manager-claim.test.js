@@ -11,6 +11,7 @@ import "../src/commands/index.js";
 import { fakeCtx } from "./helpers/fake-ctx.js";
 import { git, makeRepo } from "./helpers/git-repo.js";
 import { lastJson } from "./helpers/job-setup.js";
+import { patchBoard, run, shaOf, stagingJob, started } from "./helpers/staging-setup.js";
 
 const ls = (/** @type {string[]} */ ...addrs) => ({ hc: { ls: { code: 0, stderr: "",
   stdout: JSON.stringify({ terminals: addrs.map((address) => ({ address, state: "live" })) }) } } });
@@ -184,4 +185,14 @@ test("claim without --harness takes FACTORY_MANAGER_HARNESS from factory manager
   const odd = fakeCtx({ cwd: repo, env: { HC_TERMINAL_ID: "t9", FACTORY_MANAGER_HARNESS: "pi" }, responses: ls("t9") });
   assert.equal(await main(["manager", "claim", "--json"], odd), 0);
   assert.equal(board(repo).managerHarness, "claude");
+});
+
+test("quiet AC12 claim starts the watch for what merges left to the check of staging", async () => {
+  for (const left of [[], [{ component: "core", kind: "test", command: "true" }]]) {
+    const s = await stagingJob({ live: [] });
+    patchBoard(s, (b) => { Object.assign(b, { managerAddress: null, auto: { on: false, left: null }, staging: { merges: [{ job: "001-export", sha: shaOf(s), level: "smoke", left }] } }); b.jobs[0].stage = "merged"; });
+    const r = await run(s, "manager", "claim");
+    assert.equal(r.code, 0, r.data.error);
+    assert.equal(started(r.c).filter((x) => x.endsWith("factory watch")).length, left.length);
+  }
 });

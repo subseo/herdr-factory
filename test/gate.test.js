@@ -4,7 +4,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/cli.js";
 import { commit, git, writeFiles } from "./helpers/git-repo.js";
-import { CONFIG, REVIEW_CONFIG, startedJob, lastJson, patchJob, setPicks, useMixed } from "./helpers/job-setup.js";
+import { CONFIG, REVIEW_CONFIG, startedJob, lastJson, patchJob, setManager, setPicks, useMixed } from "./helpers/job-setup.js";
 
 const REVIEWS = { security: "SKIPPED – no match", ux: "PASS", ui: "PASS", code: "PASS", architecture: "PASS" };
 const SPOT = "## Spot check\n- AC1: broke it, test failed\n";
@@ -611,4 +611,20 @@ test("no job may move the branches of staging: the gate refuses it also with the
   const c = s.ctx();
   assert.equal(await main(["gate", "001-export", "--json"], c), 3);
   assert.match(lastJson(c).problems.join("\n"), /no job may change releaseBranch in factory\/project\.json: the lead takes that back/);
+});
+
+test("modes AC13 the gate notes on the board that the human has not looked at what they see, and it stays there when they switch to standard", async () => {
+  const s = await readyJob({ "ui/a.ts": "a\n" }, { config: { ...CONFIG, reviewers: { ui: { paths: ["ui/**"] } } } });
+  setManager(s.repo);
+  patchJob(s, (j) => { j.mode = "supervised"; });
+  assert.equal(await main(["auto", "supervised"], s.ctx()), 0);
+  const job = () => JSON.parse(readFileSync(join(s.repo, "factory/board.json"), "utf8")).jobs[0], gate = async () => {
+    const c = s.ctx();
+    assert.equal(await main(["gate", "001-export", "--json"], c), 0, c.output.join("\n"));
+  };
+  await gate();
+  assert.equal(job().lookDue, true);
+  assert.equal(await main(["auto", "standard"], s.ctx()), 0);
+  assert.equal(await main(["approve", "001-export"], s.ctx()), 0);
+  assert.deepEqual([job().stage, job().lookDue, job().lookedAt], ["merging", true, undefined]);
 });

@@ -5,9 +5,9 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, rm, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { componentsFor, stepKey } from "./affected.js";
-import { oneLine, readPlainText, someOf, writeTextAtomic } from "./files.js";
+import { exists, oneLine, readPlainText, someOf, writeTextAtomic } from "./files.js";
 import { redOnly, TRACE } from "./last-failed.js";
-import { fewSpecs, pickSpecs, skipLines, specsOf } from "./pick-tests.js";
+import { fewSpecs, pickSpecs, skipLines, specsOf, strangeSpecs } from "./pick-tests.js";
 import { leftOut, nextRed, readRed, RED_TESTS, updateRed } from "./red-tests.js";
 import { git } from "./repo.js";
 import { specImports } from "./spec-imports.js";
@@ -71,7 +71,10 @@ export async function chooseTests(ctx, { repo, dir, jobDir, config, steps, playe
       .filter((f) => !gone.has(f) && (map.uses.has(f) || [...map.dirs].some((d) => d === "." || f.startsWith(`${d}/`))));
     const before = new Set(await files("ls-tree", "-r", "--name-only", "--full-tree", await base()));
     const { users, unsure } = await specImports(dir, onDisk.filter(specsOf(map)), player.packages);
-    const pick = level === "smoke" ? fewSpecs({ map, changed: own, planFiles, onDisk, users, share: 0, must }) ?? { whole: "the changed specs cannot be written into Playwright's list", of: map.uses.size }
+    // A job's check is the last one before staging: what the recording cannot name is no reason to leave it out.
+    const unnamed = task ? [] : [...new Set([...own.filter(strangeSpecs(map, changed)), ...must.filter((f) => !onDisk.includes(f))])];
+    const strange = (await Promise.all(unnamed.map(async (f) => await exists(join(dir, f)) ? f : null))).filter((f) => f !== null);
+    const pick = strange.length ? { whole: `the recording does not know ${someOf(strange.map(oneLine), 2)}`, of: map.uses.size } : level === "smoke" ? fewSpecs({ map, changed: own, planFiles, onDisk, users, share: 0, must }) ?? { whole: "the changed specs cannot be written into Playwright's list", of: map.uses.size }
       : pickSpecs({ map, changed: own, added: new Set(own.filter((f) => !before.has(f))), planFiles, onDisk, users, unsure, ignore: config.ignore, must });
     const left = !task ? [] : skipLines(map.root, leftOut((await readRed(jobDir)).get(component) ?? [], { task: task.id, planFiles, changed: own, merged }), map.tests);
     const skipped = new Set(left.map((l) => l.test.id));
