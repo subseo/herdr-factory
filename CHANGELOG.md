@@ -7,6 +7,29 @@ not written down (0.9.0 is everything up to 2026-12-15).
 After 0.44.0 every section has the same form, and the notes of the GitHub release are made from it: a
 summary, then what applies of Before you update, New, Changed, Fixed and Security.
 
+## 0.51.0 – 2027-01-01
+
+Jobs can merge into a staging branch that is checked as a whole now and then, instead of the whole project being checked in every job. A release brings it to your main branch as a pull request that you merge.
+
+### Before you update
+
+- Nothing changes in a project until you turn staging on. To do that, merge or drop all open jobs, then let the manager run `factory staging on`, and start the manager again.
+- A release needs the program `gh`, logged in, and a repo on GitHub.
+
+### New
+
+- `factory staging on` moves the jobs of a project to a branch `staging`. Your main branch then changes only with a release. A hook in your checkout refuses pushes to the main branch, yours too. See [A staging branch](docs/manual.md#a-staging-branch).
+- With staging, a job runs all steps of the components it touches before its merge (`factory check <job> --merge`). Before, every job ran the whole project. The whole staging branch is checked in the background after 10 merges (`staging.every`), when a capability is complete and around a night run.
+- When that check is red, the manager hears the steps and the merges that may have caused it, and only a repair (`factory job new --repair`) merges until it is green. A capability counts as done only after a green check.
+- `factory release <version>` checks the staging branch from nothing, pushes it as `release/<version>` and opens a pull request that says what to look at by hand and what was not checked. After you merged it, `factory release` tags it. See [Releases](docs/manual.md#releases).
+- `release.steps` in `factory/project.json`: checks that only a release runs, such as an update from the last version.
+- The band and `factory status` show a red staging branch and an open release.
+
+### Changed
+
+- `factory doctor` says how large the base is that each microVM copies, when your disk cannot copy without cost (ext4).
+- The manual says how tests run Podman without root in a microVM.
+
 ## 0.50.0 – 2027-01-01
 
 Agents write fewer UI tests, and UI tests no longer run for a part that other tasks are still building. A small job that grows while it is built goes on without work by hand.

@@ -15,7 +15,7 @@ the latest `JOB/check-<n>.json` and `JOB/live-<n>.json`, every `round-*/review-*
 Write `JOB/decision.md` (it replaces the gate's; copy the gate's `Note:` lines into it word for
 word, and its `## Manual check`; the gate's file is `JOB/gate-decision.md` when that exists). First line `VERDICT: APPROVE` or `VERDICT: ESCALATE`.
 - APPROVE when every acceptance criterion is met and tested, the last round has no CHANGES
-  (PASS or SKIPPED), the latest check at HEAD is green and covers the diff (the full check
+  (PASS or SKIPPED), the latest check at HEAD is green and covers the diff (the whole one
   comes after the rebase), every polish item is done or has a reason, and nothing risky is
   left (data loss, migrations without a way back, new dependencies without a reason).
   "Tested": `[unit]`, `[integration]` and `[e2e]` ACs have a passing test (UI tests are named

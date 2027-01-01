@@ -6,7 +6,7 @@ import { updateBoard, readBoard } from "./board.js";
 import { mainConfigAt } from "./check-changes.js";
 import { ACCEPTANCE } from "./test-tasks.js";
 import { loadConfig } from "./config.js";
-import { oneLine } from "./files.js";
+import { oneLine, someOf } from "./files.js";
 import { LATER } from "./later.js";
 import { git, mainSha } from "./repo.js";
 import { isOpen, releaseLine } from "./release.js";
@@ -51,6 +51,16 @@ export function stagingLines(board, config, checking) {
     ...isOpen(s.release ?? undefined) ? [releaseLine(/** @type {import("./board.js").Release} */ (s.release))] : [],
     ...s.releaseBlocks.map((b) => `no release before: ${b.n}. ${oneLine(b.what)}`),
   ];
+}
+
+/** What the band shows of it: only what somebody has to know. @param {Pick<Board, "staging"|"release"|"releaseBlocks">} board @param {ProjectConfig} config @param {boolean} checking
+ *  @returns {{text: string, tone: "error"|"warning"|"info"}|null} */
+export function stagingNote(board, config, checking) {
+  const s = stagingState(board, config, checking), name = config.mainBranch;
+  if (s.red) return { tone: "error", text: `${name} red: ${someOf(s.red.steps.map((st) => `${oneLine(st.component ?? "repo")} ${st.kind}`), 3)} – only a repair merges` };
+  if (s.failed && !s.checking) return { tone: "error", text: `the check of ${name} could not run: ${oneLine(s.failed.why)}` };
+  if (isOpen(s.release ?? undefined)) return { tone: s.release?.state === "open" ? "warning" : "info", text: releaseLine(/** @type {import("./board.js").Release} */ (s.release)) };
+  return s.closed ? { tone: "warning", text: `${s.merges} merges wait for the check of ${name}` } : null;
 }
 
 /** What is red in a check's result, a step that did not run too. @param {Result} result @returns {import("./board.js").Red["steps"]} */

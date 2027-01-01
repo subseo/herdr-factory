@@ -143,7 +143,7 @@ function vmsOf(x: unknown): BandVms {
 /** `factory band --json` checked field by field: anything off is dropped, never drawn raw. */
 function checkData(raw: unknown): BandData {
   const r = rec(raw)
-  const empty: BandData = { manager: false, summary: '', now: '', idle: null, settings: null, vms: null, questions: [], undelivered: [], commands: [] }
+  const empty: BandData = { manager: false, summary: '', now: '', idle: null, staging: null, settings: null, vms: null, questions: [], undelivered: [], commands: [] }
   if (r.manager !== true) return empty
   if (typeof r.error === 'string') return { ...empty, manager: true, error: r.error }
   const s = rec(r.settings)
@@ -161,6 +161,7 @@ function checkData(raw: unknown): BandData {
     reruns: rerunsOf(s.reruns),
   }
   const idle = rec(r.idle)
+  const staging = rec(r.staging)
   const questions: BandQuestion[] = list(r.questions).slice(0, 50).map((x) => {
     const q = rec(x)
     const options = list(q.options).map(rec).map((o) => ({
@@ -184,6 +185,7 @@ function checkData(raw: unknown): BandData {
   return {
     manager: true, summary: str(r.summary), now: str(r.now),
     idle: r.idle ? { minutes: typeof idle.minutes === 'number' ? idle.minutes : null, reasons: list(idle.reasons).map(str) } : null,
+    staging: str(staging.text) ? { text: str(staging.text), tone: staging.tone === 'error' || staging.tone === 'warning' ? staging.tone : 'info' } : null,
     settings, vms: r.vms === undefined ? null : vmsOf(r.vms), questions, undelivered: list(r.undelivered).map(str).filter(Boolean),
     commands: list(r.commands).slice(0, 30).map(rec)
       .filter((c) => typeof c.name === 'string' && typeof c.args === 'string' && typeof c.text === 'string')
@@ -1023,6 +1025,9 @@ export const register: Register = (on) => {
             <Text bold color="warning" backgroundColor={TONE_BG.warning}>{` idle${data.idle.minutes === null ? '' : ` ${data.idle.minutes} min`} `}</Text>
             <Text dimColor wrap="truncate-end">{clip(`no job works – ${data.idle.reasons.join(', ')}`, width - 30)}</Text>
           </Box>
+        ) : null,
+        data.staging ? (
+          <Text {...(data.staging.tone === 'info' ? { dimColor: true } : { color: data.staging.tone })} wrap="truncate-end">{clip(data.staging.text, inner - LABEL_W)}</Text>
         ) : null,
         data.undelivered.length ? (
           <Text color="warning" wrap="truncate-end">

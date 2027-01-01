@@ -58,6 +58,8 @@ the template): a new tool.
    - do "Project setup" in `factory/README.md` for the existing code: `project.json`, the
      component files, the UI test setup and `design.render` if there is a web UI. Checks in microVMs, when the human wants them:
      `factory vm init`, `factory vm try` until every step is green, `factory vm on`;
+   - a repo with a remote: ask once whether jobs should merge into a branch `staging`, with releases by pull request (`factory staging on`, after
+     the commit; `staging.md`);
    - ask the human to read the new files like code, and suggest the commit (`.claude/` and
      `factory/`, and the UI test setup); after the commit, `factory doctor`. Worktrees only see
      what is committed on `{{mainBranch}}`.

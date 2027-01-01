@@ -25,7 +25,7 @@ capability-planner, the designer and recon inside the manager, before a night ru
 none).
 
 **The `factory` CLI does every mechanical step** (worktrees, starting agents, merging,
-checks, picking reviewers, collecting follow-ups, merging to main, cleaning up). Call it;
+checks, picking reviewers, collecting follow-ups, merging, cleaning up). Call it;
 don't rebuild its steps by hand. Every command takes `--json`. Exit code 3 means "look at
 this": read the message, then decide.
 
@@ -248,11 +248,11 @@ Each AC in `spec.md` names the test that proves it:
 - **Its budget**: 5 minutes of `test` and `e2e` steps (`taskBudget`), quick ones first; the others are `left for
   the job's check`, as is `e2e` while other tasks build its component.
   A component's `inTask` (`always`, `never`) and `--all` override it.
-- **After the rebase** in the merge queue `factory check <job> --full` runs every component;
-  `factory merge` needs it green at the branch tip.
+- **After the rebase** in the merge queue `factory check <job> --full` runs every component (with a staging
+  branch `--merge`: the touched ones); `factory merge` needs it green.
 - Steps that were green on the same code in any worktree of the job are **reused** (a task check counts for the job check after `factory task merge`, but no UI step that ran a part).
   During the job a component's steps are also reused while its files are unchanged (its
-  `paths` plus files in no component that are not ignored), even if others changed, also while the step ran. The repo `gate` steps and `--full` checks still need a step that ran on the same
+  `paths` plus files in no component that are not ignored), even if others changed, also while the step ran. The repo `gate` steps and these checks still need a step that ran on the same
   code (never one marked `byKey`). `setup` is reused only in the same worktree.
 - A failed `test` or `e2e` step runs once more: in a `--full` check the whole step, else only what
   failed when that is known (Playwright, or `rerun`). A step that got green by repeating only what
@@ -370,8 +370,7 @@ Files are the truth: they survive a reboot and let a new lead resume. Messages o
   a person and never use `--force`: report it up.
 - Only the manager starts leads; only leads start developers. Developers and subagents start
   no agents.
-- Keep no herdr task notes: your status file is your notes.
-- Never `git push`.
+- No herdr task notes, no `git push`.
 
 ## Skills (superpowers)
 

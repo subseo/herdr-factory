@@ -2339,3 +2339,18 @@ Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Verglei
 - **Wo ein Task gebaut wird, entscheidet sein Start.** Beginnt er in einem Job der Größe S, bleibt er im Job-Worktree, auch wenn der Job danach auf M oder L wächst. Vorher ging die CLI nach der Größe von jetzt und suchte einen Branch, den es nie gab.
 - **Das steht im Board (`inJobWorktree`, `taskMerges`), nicht in `lead.json` oder in den Merge-Betreffs.** Davon hängt ab, für welche Dateien der Task geradestehen muss. `JOB/` und Commit-Texte kann jeder Agent schreiben.
 - **Eine Datei gilt nur dann als die eines anderen Tasks, wenn dessen Merge sie gebracht hat** und seither kein eigener Commit des Jobs sie geändert hat. Was main oder der Basis-Job dort ändert, zählt nicht als Änderung des Tasks.
+
+## Ein Staging-Branch und Releases (0.51.0, 2027-01-01)
+
+- **Alles wird einmal auf Staging geprüft, nicht in jedem Job.** Vorher lief vor jedem Merge das ganze Projekt. Zwei Jobs, die einzeln grün sind, können zusammen trotzdem rot sein. Deshalb prüft die Factory den Commit, der auf Staging wirklich liegt.
+- **Vor dem Merge laufen die berührten Komponenten ganz, nicht nur ausgewählte Tests.** So wird Staging selten rot, und ein roter Schritt hat wenige mögliche Ursachen.
+- **Zwei Schwellen.** Nach 10 Merges wird geprüft, nach 20 ohne grünen Check merged niemand mehr. So blockiert ein langer Check die Jobs nicht, und der Abstand bis zum letzten grünen Stand bleibt trotzdem begrenzt.
+- **Ist Staging rot, merged nur eine Reparatur, und die braucht `--full`.** Sonst baut jeder weitere Merge auf einem kaputten Stand auf. Die Factory nimmt keinen Merge selbst zurück: Andere Jobs können schon darauf bauen.
+- **Der Check läuft als Programm, nicht als Job.** Er braucht kein Modell. Sein Zustand steht im Board, das nur die CLI schreibt. Die Ergebnisse in `factory/staging/` sind Belege, aus ihnen wird nichts entschieden.
+- **Ein Release prüft ganz von vorn.** Kein altes Ergebnis, kein warmer Build, in VMs eine eigene Grundlage: Sonst würde es nur bestätigen, was die Jobs schon gesagt haben. Ist es rot, gilt Staging deshalb nicht als rot. Die Ursache kann auch in den eigenen
+  Schritten des Releases liegen, und das sagt erst der Check von Staging.
+- **Den Merge macht der Mensch auf GitHub.** Die Factory pusht genau zwei Dinge: den Branch `release/<version>` und den Tag. Beide mit vollem Namen, als fester Commit und nie mit Gewalt. Vor dem Tag vergleicht sie die Dateien auf `main` mit den geprüften.
+- **Der Merge kommt nach Staging zurück, ohne eine Datei zu ändern.** Der neue Commit hat genau die Dateien von Staging und beide Vorgänger. Das geht ohne Checkout, stört also keine offenen Änderungen, und es funktioniert auch nach einem Squash-Merge.
+- **Jeder Schritt schaut zuerst, ob er schon getan ist.** Ein Release dauert Stunden, dazwischen liegen Neustarts. Nach einem Abbruch geht derselbe Befehl weiter.
+- **Der Hook gegen Pushes schützt vor Versehen.** Wirklich sperren kann nur GitHub, und das geht in privaten Repos nicht mit jedem Tarif. `factory doctor` sagt, was fehlt.
+- **Die Nacht gilt erst als fertig, wenn Staging grün ist.** Nach zwei Reparaturen, die nicht geholfen haben, endet sie trotzdem und der Bericht sagt es.

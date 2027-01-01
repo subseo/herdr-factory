@@ -15,6 +15,8 @@ import { newJobPreset, readPresetsSafe } from "../presets.js";
 import { openQuestions } from "../questions.js";
 import { repoRoot } from "../repo.js";
 import { duration, measuredSteps, MIN_RUNS } from "../step-queue.js";
+import { isStaging, stagingNote, stagingOf } from "../staging.js";
+import { isChecking } from "../staging-check.js";
 import { readUserSettings } from "../user-settings.js";
 import { vmPage } from "../vm-page.js";
 
@@ -116,7 +118,7 @@ register("band", {
       const preset = newJobPreset(board, settings);
       const jobs = status.jobs;
       const data = { manager: true,
-        summary: jobs.map(summaryOf).join(" · "), now: nowOf(jobs), idle: status.idle,
+        summary: jobs.map(summaryOf).join(" · "), now: nowOf(jobs), idle: status.idle, ...(isStaging(config) ? { staging: stagingNote(board, config, isChecking(stagingOf(board))) } : {}),
         settings: { auto: board.auto, night: await nightOf(repo, board, now), maxParallel: config.maxParallel, preset: preset.name, presetSource: preset.source, presets, resume: settings.resume === true,
           // Reads the results of every check: only while the Settings tab is open.
           ...(values.steps ? await stepSettings(repo, config) : {}) },

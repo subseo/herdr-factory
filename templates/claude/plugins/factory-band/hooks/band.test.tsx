@@ -269,6 +269,15 @@ test('the chosen tab falls back to the first when its asker is gone', async ($, 
   await ui.unmount()
 })
 
+test('a red staging branch and a release that waits stand under NOW', async ($, on) => {
+  const w = world(on, band([SPEC], { staging: { text: 'staging red: core test – only a repair merges', tone: 'error' } }))
+  await $.session.start({ cwd: REPO, surface: 'terminal', isInteractive: true })
+  await w.clock.settle()
+  const ui = await $.ui.mount({ plugin: 'factory-band', surface: 'terminal', component: 'AbovePrompt', props: PROPS })
+  expect((await ui.find({ type: 'Text', text: /staging red: core test – only a repair merges/ }))?.props.color).toBe('error')
+  await ui.unmount()
+})
+
 test('sections carry their labels; idle, undelivered and pending sit under NOW', async ($, on) => {
   const w = world(on, band([SPEC], { idle: { minutes: 12, reasons: ['backlog empty'] }, undelivered: ['q3'] }))
   await $.session.start({ cwd: REPO, surface: 'terminal', isInteractive: true })

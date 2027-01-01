@@ -54,6 +54,7 @@ Decisions and their reasons: [design.md](design.md) (German).
 | **Linux** | Used on Fedora and Ubuntu; the test suite runs on Ubuntu 24.04 for every change. Other systems are untested. |
 | **Node ≥ 22** and **pnpm** | The CLI is plain JavaScript with no build step and no runtime dependencies. It uses only Node's built-ins, including `parseArgs` and `node:test`. pnpm installs it from GitHub. |
 | **git ≥ 2.46** | Every job and every task works in its own worktree and branch. Merges, the merge queue and the history all run on git. The push guard resets push URLs with an empty value and uses `git config get/set/unset`, both new in git 2.46: on an older git no agent starts in a repo with a remote. Ubuntu 24.04 ships 2.43: use ppa:git-core/ppa. `factory doctor` checks the version. |
+| optional: **[gh](https://cli.github.com)**, logged in | Opens the pull request of a [release](#releases). Only a project with a staging branch needs it. |
 | **`flock`** (util-linux) | Serializes the copy of build caches into new worktrees, so two worktrees don't copy a cache while a build writes it. `factory doctor` checks for it. |
 | **`jq`** | The manager uses it once to pick its name from the list of free names. |
 | optional: a **copy-on-write file system** (btrfs, XFS) | New worktrees get build caches (`seed`) in seconds instead of a cold build. Without one, nothing is copied and the first build is just slower. |
@@ -1355,12 +1356,12 @@ disk that already holds the tools and a warm build, and removed after the step. 
 step has fixed cores and memory, so its times can be compared.
 
 You need [microsandbox](https://docs.microsandbox.dev) 0.8 (`msb`; the factory never installs it) and KVM (`/dev/kvm` must be yours). A disk that can copy without cost
-(btrfs, XFS, APFS) makes each start fast. Used on Linux only: microsandbox also runs on macOS with Apple Silicon and on Windows, but nobody has tried the factory's checks there.
+(btrfs, XFS, APFS) makes each start fast. On another one (ext4) each VM copies the whole base first; `factory doctor` says how much that is. Used on Linux only: microsandbox also runs on macOS with Apple Silicon and on Windows, but nobody has tried the factory's checks there.
 
 **Move a project over**
 1. `factory vm init` writes `vm` into `factory/project.json`, from the stack it finds (Rust, Node with pnpm and Playwright, Python, Go, containers), and commits it. It is still off.
 2. `factory vm try` runs every step of the main branch in VMs, as a `--full` check would, and says what is red there. Mostly a tool is missing, or the image has another version of it than your machine (`shellcheck`, a linter): add its installation, with the version you need, to `vm.setup`, commit, try again. `init` writes `debian:trixie`; when the tests rely on your distribution (its `sh`, its version of `bash`), set `vm.image` to the same one, such as `fedora:43`, and install its packages in `vm.setup` instead.
-   Containers run with Podman in the VM: `init` writes what it needs, and a service that does not answer makes `vm.start` red, with its log. Images that every run needs belong in `vm.setup`: `env -u CONTAINER_HOST podman pull <image>`.
+   Containers run with Podman in the VM: `init` writes what it needs, and a service that does not answer makes `vm.start` red, with its log. Images that every run needs belong in `vm.setup`: `env -u CONTAINER_HOST podman pull <image>`. Without root, see below.
    When a longer command hides your `cargo test` (`sh scripts/select.sh || cargo test`), nothing is compiled ahead and each test VM compiles everything: `init`, `try` and `factory doctor` name the component, and `components.<name>.build` is the answer.
 3. `factory vm on`. From then on every check of the project runs in VMs. An open job goes on on the machine until it has main in its branch (`factory job rebase <job>`); its checks say so.
 
@@ -1372,6 +1373,12 @@ machine instead, because green would mean something else there.
 ```sh
 rm -rf /run/podman.sock /run/containers /run/libpod; (env -u CONTAINER_HOST podman system service -t 0 unix:///run/podman.sock >/var/log/podman.log 2>&1 &); for i in $(seq 100); do podman --url unix:///run/podman.sock info >/dev/null 2>&1 && chmod 666 /run/podman.sock && exit 0; sleep 0.1; done; cat /var/log/podman.log; exit 1
 ```
+
+**Containers without root.** For tests that must run Podman as a normal user. The steps of a check run as the user with the id 1000, so give this one a service of its own:
+- `vm.setup` also installs `uidmap passt fuse-overlayfs crun` and adds `1000:100000:65536` to `/etc/subuid` and `/etc/subgid`.
+- `vm.start` runs `mount --make-rshared /` and starts the service with `setpriv --reuid 1000 --regid 1000 --init-groups`, with a `XDG_RUNTIME_DIR` of its own that belongs to this user.
+- Keep the images outside the user's home folder (`rootless_storage_path` in `/etc/containers/storage.conf`): the factory gives the whole home folder to this user after `vm.setup`, and the files of an image belong to several users.
+- The disk of a VM has no ACLs, its `tmpfs` has: a test that sets ACLs needs its folder under `/dev/shm`.
 
 **What runs where**
 
@@ -1672,7 +1679,7 @@ reviewer rule or hotspot, adds an ignore glob, widens the docs lane or narrows a
 
 ## The merge queue
 
-Approved jobs merge into main one at a time, never two at once:
+Approved jobs merge into main one at a time, never two at once ("main" here is `mainBranch`: with [a staging branch](#a-staging-branch) that is `staging`):
 
 1. `factory approve <job>` puts the job into the queue. It needs a `factory gate` that passed at the
    tip of the job's branch (else exit 3: the lead runs the gate again); your yes to an `escalate`
@@ -1754,7 +1761,44 @@ changes in the main checkout and never touches them. It refuses (exit 3) when yo
 changes, when the checkout isn't on main, or when the job changes a file you are editing. A
 conflict aborts the merge: the job stays `merging` and its lead gets the rebase message again.
 
-Nothing is ever pushed. Pushing, changelog and versions stay with you.
+Nothing is ever pushed, but the branch and the tag of a [release](#releases) you asked for. Changelog and versions stay with you.
+
+### A staging branch
+
+Without one, jobs merge into the branch you use, and each job checks the whole project before its merge. With a staging branch the whole project is checked there, after several merges,
+and your branch changes only with a release that you merge yourself on GitHub.
+
+**Turning it on.** `factory staging on`, once per project, on your word. It needs a remote, and no open job, no open night run and no uncommitted change under `factory/`. It makes the branch `staging` from
+where your main checkout stands, switches the checkout to it, and commits `"mainBranch": "staging"` and `"releaseBranch": "main"`. When your local `main` has commits that GitHub does not have, `staging` keeps them and `main` goes back to GitHub's commit
+(the old one stays in `refs/factory/before-staging`). It also puts a hook into `.git/hooks/pre-push` that refuses every push to `main`, yours too; a hook that is already there stays, and the command prints the lines to add.
+Nothing is pushed. Cut off in the middle, the same command goes on. Afterwards start the manager again. `factory doctor` says when the hook is missing, and how to protect the branch on GitHub too.
+
+**Before its merge** a job runs all steps of the components it touches, whole (`factory check <job> --merge`); the other components wait for the check of `staging`. A change to a lockfile, `project.json` or a file of no component still means `--full`.
+
+**The check of staging** runs everything on one commit of `staging`, in a worktree of its own, in the background and without an agent: after `staging.every` merges (10), when all features of a capability are merged, and before and after a night run. Jobs go on
+merging meanwhile. After twice as many merges without a green check no job merges until it is green. A capability is `done` only when this check is green. `factory staging` shows where it stands, `factory staging check` starts it now. Its results are in `factory/staging/`.
+
+**When it is red,** only a repair merges: a job the manager starts with `factory job new --repair`, which needs no free slot and runs `--full` before its merge. The manager gets the red steps with the merges since the last green check.
+The check of another job that fails on the same step says that `staging` is red there. A step that failed by chance: `factory staging check` runs everything again.
+
+### Releases
+
+On your word, such as "release 1.4.0", the manager runs `factory release 1.4.0`. That covers the push of one branch and one tag and the pull request, never the merge. You need [`gh`](https://cli.github.com), logged in (`gh auth login`).
+
+1. The commit `staging` has now is checked from nothing: no result of an earlier check, no warm build, in microVMs a base of its own, and then your `release.steps`. Jobs go on merging.
+2. Green: the commit is pushed as `release/1.4.0`, and a pull request to `main` opens. It lists what to look at by hand, what was not checked, the jobs, the capabilities, the steps and the changes of checks you approved. Red: nothing is pushed and the release is over; a job mends it, then you release the same version again.
+3. You look at it and merge it with "Create a merge commit". Tell the manager: `factory release` compares `main` with what was checked, tags the merge `v1.4.0`, pushes the tag and brings the merge back into `staging`. When `main` has other files than the ones that were checked, it tags nothing and names them.
+
+`factory release` without a version shows where it stands and does the next step, also after a restart. `factory release stop "<why>"` ends it and closes the pull request. `factory release block "<what>"` notes something that must be mended before any release.
+A night run starts and continues no release.
+
+`release.steps` are checks that only a release runs: an installation, an update from the last version, more themes and sizes. Each is a name and a command, with the version in `$FACTORY_RELEASE_VERSION` and the commit of the last release in `$FACTORY_RELEASE_BASE`:
+
+```json
+"release": { "steps": [{ "name": "update from the last release", "command": "sh scripts/update-test.sh" }] }
+```
+
+Without them, the pull request says that none of this was checked.
 
 ---
 
@@ -2347,6 +2391,7 @@ sessions have none. They copy only from `~/.claude/projects`, `~/.codex/sessions
 | `factory/board.json` | manager, git-ignored | jobs, stages, queues, autopilot; agents' Write/Edit on it is denied by the board guard hook |
 | `factory/jobs/<job>/` | agents, git-ignored | the JOB folder while a job runs |
 | `factory/night/<run>/` | spec-reviewer, manager, CLI; git-ignored | a [night run](#night-run)'s `questions.md` with your answers and `report.md` |
+| `factory/staging/`, `factory/release/<version>/` | CLI; git-ignored | results and logs of the checks of [staging](#a-staging-branch) and of a [release](#releases), and the text of its pull request |
 | `factory/log/test-map-<component>.json` | `factory merge`, git-ignored | which source files each UI test uses, from the last full check that was merged. Delete it, and the next jobs start without it |
 | `factory/log/ui-tests.json` | `factory merge`, git-ignored | how many UI tests each component has. Delete it, and the next merge names no difference |
 | `factory/log.on`, `factory/log/` | `factory log`, git-ignored | the log switch, the manager's logs; also `board.last.json`, a copy of the board after each write. When `board.json` cannot be read, the CLI goes on with the copy, warns, and keeps the broken file as `board.broken-<time>.json`; without a good copy every command exits 3 and writes nothing |
@@ -2485,6 +2530,9 @@ projects one code). A `codes.json` with one code for two repos is refused (exit 
 | Key | Default | Meaning |
 |---|---|---|
 | `mainBranch` | detected | the branch jobs start from and merge into |
+| `releaseBranch` | none | the branch you use, changed only by a [release](#releases). `factory staging on` sets it; with it, `mainBranch` is the [staging branch](#a-staging-branch) |
+| `staging.every` | 10 | after so many merges the staging branch is checked as a whole (1 to 50) |
+| `release.steps` | `[]` | `name` and `command` of the checks only a release runs |
 | `maxParallel` | 3 | jobs that hold a slot (not `waiting` or `needs-human`) at once |
 | `queues.<name>` | `short` 4 slots, 10 min; `mid` 2, 20; `long` 2, 30 | per queue `slots` (check steps and `factory test` runs at once on this machine) and `minutes` (the time limit of one run, for `factory test` of all its runs together), see [Checks](#checks) |
 | `minFreeGb` | 8 | a `mid` or `long` step waits for this much free memory (GB) while another one runs; `0`: no such wait |
@@ -2537,7 +2585,7 @@ conflict, foreign files, a hand-edited file, no free slot, code that changed und
 | `factory mod install` | init, you | install the herdr panel |
 | `factory status [--for approve\|rework\|resume]` | manager | the preset for new jobs and where it is set (`preset` in `--json`), every job: stage, live lead and developers, what they do, verdicts, and every capability not done (`cap-x  approved  3/5 merged, 1 running`, `(waits for the human check)` when it has `[~]` lines); `--for approve\|rework` also lists capabilities with `[~]` lines (stage `capability`, after the jobs); a job with `design` shows `(design check)` after its stage until the pick or the waiver (also when it has `specCheck`), a job with only `specCheck` `(spec check)` until the spec is approved, a report its lead could not deliver a line `report not delivered (<n> tries): <text>`, a developer's report that did not reach its lead a line `report to the lead not delivered (<n> tries): <text>` after the task (a status file that is not valid JSON, or not a regular file – a link, folder or FIFO –, shows `(status file broken: lead.json)`, JSON `lead.broken`, `broken` per task and `brokenFiles` per job (the names of its broken status files, e.g. `lead.json`); JSON: `specCheck`, `design`, `designPick` – the letter, `"none"` or `null` –, `brief` – the slug or `null` –, `pendingReport` per job and per task, `designer` per job – `{state, doing}` from `factory-designer.json` or `null`, shown as a `designer:` line until it is done –, and `idle`: `{minutes, reasons}` when no terminal of an active job works and no status file changed for 10 minutes, shown first as `idle 20 min: no job works – 007 needs the human (manual check), …`; `null` otherwise and when `hc ls` fails). A job that a [restart paused](#reboot-and-resume) shows `(paused since the restart)` (JSON `paused: true`); `--for resume` lists these and the jobs whose lead is gone or only a shell, each with its cut-off runs and the number of changed files (JSON `paused`, `cutOff`, `changed`, and `problem` when git or the CLI cannot read a worktree or its files). While something runs or waits in a slot, the last line of `factory checks`, over all projects (JSON `checks`: `{running, waiting, longestMinutes}`) |
 | `factory status set <job> <agent> [--reset] <key>=<value>…` | lead, developer, subagents | set fields in `JOB/status/<agent>.json` and keep the others (`tasks`, `pendingReport`); keys: `stage`, `round` (a number), `size` (S, M, L or XL), `type`, `sizeWhy`, `state`, `done`, `doing`, `next`; the value is everything after the first `=`; only the lead sets `size` and `type` (another agent: exit 2); `type` is `feature`, `bugfix`, `refactor`, `chore`, `skeleton` or `review` (exit 2), goes to the board and names the job's herdr space and the lead's tab; a bug job stays `bugfix`, a review job `review` (exit 3); the first `size` is also written to the board, a larger one later replaces it, a smaller one exits 3 (`size is L: a job never gets smaller – keep L (a bigger size only adds checks)`); from `factory go` on the board keeps the size, so a hand edit of `lead.json` no longer changes it; a status file that is not valid JSON or not a regular file (a link, folder or FIFO, never read through) exits 3, `--reset` moves it to `<agent>.json.broken` and writes only the named fields (exit 2 on a file that is not broken) |
-| `factory job new [--preset <name>] [--spec-check] [--design] "<feature>"` | manager | a job id and a queued job; `--preset` fixes the job's preset; `--spec-check`: the lead stops for your spec check also at size M (stored on the job, kept on resume); `--design`: a [design check](#design-check) instead (`design: true`, text `queued <id> (design check)`) |
+| `factory job new [--preset <name>] [--spec-check] [--design] "<feature>"` | manager | a job id and a queued job; with `--repair` (also for a bug job) it mends a red [staging branch](#a-staging-branch); `--preset` fixes the job's preset; `--spec-check`: the lead stops for your spec check also at size M (stored on the job, kept on resume); `--design`: a [design check](#design-check) instead (`design: true`, text `queued <id> (design check)`) |
 | `factory job new --review <target> … "<request>"` | manager | a [review job](#review-jobs) on paths, globs or git ranges (repeatable; combines with `--preset` and `--spec-check`); a bad target exits 2 |
 | `factory job new --diagnose \| --diagnose-only "<text>"` | manager | a [bug job](#bug-jobs): the cause is proven before the fix (`diagnose: "fix"`), or only found out (`"only"`); combines with `--preset`, `--spec-check` and `--design`; with `--review` exit 2 |
 | `factory job start <job>` | manager | job worktree + seed, lead in a new space (also resumes a job whose lead is gone or only a shell; its first message has a `Capability:` line for a capability's feature and a `Brief:` line for a job with a brief), with the job's preset (the active one on the first start). A job that a [restart paused](#reboot-and-resume) goes on with it, manager only: a lead that lives gets `restart: … First run factory job state <job> and follow it.` and all that was kept for it; exit 3, and still paused, when the message does not arrive |
@@ -2545,6 +2593,10 @@ conflict, foreign files, a hand-edited file, no free slot, code that changed und
 | `factory job rebase <job>` | lead | merge main into the job branch; removes `basedOn` once that job is merged; says whether HEAD changed and which check comes next (`--full` only in the merge queue) |
 | `factory next [--auto]` | manager | first open backlog line → job, started if a slot is free; a line tagged `design` becomes a design job (`design: true`), one tagged `brief: <slug>` gets `brief` on the board; a tag bracket not in the exact form exits 3, and so does a `brief:` line whose brief is missing or not a plain file (`<title>: factory/briefs/<slug>.md is missing: write the brief or remove (brief: <slug>) from the line`), changing nothing. `--auto` in a [night run](#night-run) starts the run's lines, or one that fills a free slot (`fill`) |
 | `factory auto [on [--jobs n] \| off]` | manager | show or switch the autopilot; `on` also starts `factory watch` |
+| `factory staging` | you, manager | how the [staging branch](#a-staging-branch) stands: the last green check, the merges since, what is red or due, an open release |
+| `factory staging on`, `factory staging check` | manager only | turn it on for this project; check the staging branch now, in the background (`factory staging run` is the program behind it) |
+| `factory release [<version>]` | manager only, on your word | begin a [release](#releases); without a version: show it and do its next step (`factory release run` is the program behind it) |
+| `factory release stop "<why>"`, `block "<what>"`, `unblock <n>` | manager only | end an open release; note or remove what stands against the next one |
 | `factory night check <cap-id\|n\|all>` | manager | what would stop a [night run](#night-run) with this scope: exit 3 with a list; changes nothing. Prints the path of the questions file and the lines that could fill free slots (`fill`) |
 | `factory night start <cap-id\|n\|all> [--until HH:MM] [--decide] [--only] [--anyway "<your words>"]` | manager only | starts the run: every question of the questions file needs an answer (`--decide` takes the recommendation), every blocker `--anyway`; `--only`: no fill jobs. Switches the autopilot on without a budget, sets `night` on the board and `specReview` on the jobs, starts `factory watch` |
 | `factory night park <job> "<question>"` | manager only | leave a job of the run to you: it keeps the check it waits in and frees its slot |
@@ -2558,7 +2610,7 @@ conflict, foreign files, a hand-edited file, no free slot, code that changed und
 | `factory split <job>` | manager, on the lead's `split` report | the job is too big: stage `split` (holds no slot), a `proposed` capability from its feature title (`Origin: split of <job>`), its backlog line becomes `- [-] … (split into <cap-id>)`, jobs that waited for it get `go` (`released`), then the job is cleaned up |
 | `factory task start <job> <task>` | lead | task worktree + seed, developer in a new tab; exit 3 while the task that adds its component is not merged |
 | `factory task merge <job> <task>` | lead | merge a finished task if it only touched its own files (its line, or files of its own component no other line names and no hotspot, manifest or lockfile: `accepted`); clears the task's `pendingReport` in `status/developer-<task>.json`; a [test-writer](#claude-builds-codex-reviews)'s task comes after all developers' tasks, and no other task may change its tests (exit 3). It notes which UI tests the task left red (`red-tests.json`, JSON `uiTests`). Then it empties the task's temp folder and deletes its build folders (JSON `cleaned`, `kept`), see [Temp folders and old data](#temp-folders-and-old-data) |
-| `factory check <job> [--full] [--task t [--all]]` | lead, developer | gate and tests the diff touches (`--full`: all), in a task's check only those that fit [its budget](#the-budget-of-a-task-check) (`--all`: also the others; JSON: `later`; a red step of the job's own check has `tasks`, those that changed its component), of the UI tests in a task's check only [those it can concern](#which-ui-tests-a-task-check-runs) (JSON: `picked`, `leftOut` in a step), each step in a slot of its [queue](#checks) and with a time limit; reused and flaky steps, log and result in JOB; exit 3 without a result when the code changed under it, or main changed a command it would run |
+| `factory check <job> [--full \| --merge] [--task t [--all]]` | lead, developer | gate and tests the diff touches (`--full`: all; `--merge`, with a staging branch: all steps of the touched components), in a task's check only those that fit [its budget](#the-budget-of-a-task-check) (`--all`: also the others; JSON: `later`; a red step of the job's own check has `tasks`, those that changed its component), of the UI tests in a task's check only [those it can concern](#which-ui-tests-a-task-check-runs) (JSON: `picked`, `leftOut` in a step), each step in a slot of its [queue](#checks) and with a time limit; reused and flaky steps, log and result in JOB; exit 3 without a result when the code changed under it, or main changed a command it would run |
 | `factory test <job> [--task <task>] [--repeat <n>] [--keep-going] [--queue mid\|long] [--size small\|medium\|large] [--bring <path>]… [--dir <worktree>] -- <command>` | developer | a test command once or several times, in a slot and with one time limit for all runs, see [Tests outside a check](#tests-outside-a-check); no gate counts it |
 | `factory checks` | you, manager, panel | what runs and waits in the slots of this machine, across projects, and what ended runs left running, see [What runs on this machine](#what-runs-on-this-machine); changes nothing (JSON: `line`, `running`, `waiting`, `leftovers`) |
 | `factory checks --spent [days]` | you, manager | [where the check time went](#where-the-check-time-went) in this project; changes nothing (JSON: `days`, `checks`, `minutes`, `steps`, `again`) |

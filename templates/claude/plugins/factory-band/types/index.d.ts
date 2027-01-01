@@ -79,6 +79,8 @@ export type BandData = {
   summary: string
   now: string
   idle: { minutes: number | null; reasons: string[] } | null
+  /** What somebody has to know of the staging branch and a release; null: nothing, or no staging. */
+  staging: { text: string; tone: 'error' | 'warning' | 'info' } | null
   settings: BandSettings | null
   /** Only while the VMs tab is open; null until it is read. */
   vms: BandVms | null

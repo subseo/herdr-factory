@@ -48,7 +48,7 @@ at once) is then already gone, and `hc wait` says `no terminal`.
       any CHANGES ─► fixes to the owning developers, merge, check, next round (max 2, then ESCALATE)
       no CHANGES  ─► polish (M, L) ─► factory followups ─► [live]: factory live ─► factory gate
                      (L: + approver) ─► report
- ─► merge queue: "rebase" ─► factory job rebase ─► factory check --full ─► factory followups
+ ─► merge queue: "rebase" ─► factory job rebase ─► the check it names ─► factory followups
       ─► "ready to merge"
 ```
 
@@ -268,12 +268,12 @@ it, read that file and handle its `text` like the message (once per `since`).
    the job branch). Conflicts (exit 3) → the owning developer runs `git merge {{mainBranch}}`
    in the task worktree (started at size S: in the job worktree), resolves and commits; then
    `factory task merge`, `factory job rebase` again. Then always
-   `hc run --bg --no-notify --name <test terminal> -- factory check <job-id> --full`,
+   the check it prints: `hc run --bg --no-notify --name <test terminal> -- factory check <job-id> --full` (or `--merge`),
    `hc wait <test terminal> --timeout 570`, read the `check-<n>.json`, then
-   `hc rm <test terminal>`. `factory merge` needs a green full check at the branch tip with
+   `hc rm <test terminal>`. `factory merge` needs that check green at the branch tip with
    nothing uncommitted (one at the same HEAD is not run twice). Red → the owning developer fixes it,
-   `factory task merge`, the full check again. `acceptance tests – …`: **Test-writer**. Green → `factory followups <job-id>` (it adds the
-   full check's flaky steps; what it had already stays once), then
+   `factory task merge`, that check again. `acceptance tests – …`: **Test-writer**. Green → `factory followups <job-id>` (it adds the
+   check's flaky steps; what it had already stays once), then
    `factory report <job-id> "<job-id> ready to merge – details in JOB/integration.md"` and end your
    turn. `factory merge` ends you and cleans up the job: nothing more to do.
 
@@ -328,11 +328,11 @@ writes the acceptance tests from the spec, blind, while the developers build. On
 - A red acceptance test: send it to the developer that owns the code. `test disputed: …` from a developer:
   `hc send` it to the test-writer as it is, and its answer back; you never decide a dispute. The same test
   disputed a second time: `factory ask` with the test, the spec line and both reasons.
-- An item about its tests (a review, polish, an AC without a test, `main` or a conflict changed its file):
+- An item about its tests (a review, polish, an AC without a test, {{mainBranch}} or a conflict changed its file):
   to the test-writer, as `fixes-<task-id>.md` or a message. After its report always `factory task merge` for
   its task, then the check.
 - `acceptance tests – …` from `factory merge`: do what it says with the test-writer, then
-  the full check and `ready to merge` as in step 9.
+  the check and `ready to merge` as in step 9.
 - Its terminal stops without a report and without a commit: `hc kill` and `hc rm` it, then `factory task start` for its
   task once more. Again nothing: ask the human as in **Codex roles**.
 - After `codex off`: its task no longer counts; the developers write the missing tests and may repair its tests.

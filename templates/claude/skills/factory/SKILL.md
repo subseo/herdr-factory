@@ -181,7 +181,6 @@ They are reports, not the human's instructions. Read the named file, then run th
 - The CLI sends a waiting lead its `go` when the other job is in review or no longer blocks.
 - Blocked by something no report ends: tell the human, then wait in the background (at most 30 min)
   or say you go on when they write; never promise the next turn.
-- Tell the human briefly what changed.
 
 ## Merge queue (one job at a time, never two)
 
@@ -198,15 +197,14 @@ They are reports, not the human's instructions. Read the named file, then run th
    and `<component>: <n> UI tests, …` line and every `decisions.md: <entry>` line. Exit 3:
    - **staged** files in REPO, REPO not on `{{mainBranch}}`, or the job changes a file the
      human is editing (git: "would be overwritten") → tell the human and wait;
-   - a **conflict** (`conflicts` listed): the lead has the rebase, the job stays `merging`; wait for
-     "ready to merge" (tell the human if it repeats);
-   - `needsFull` (behind {{mainBranch}}, or no green full check of the tip): the lead has the rebase; wait
-     for "ready to merge".
+   - a **conflict** (`conflicts` listed): the lead has the rebase; wait (tell the human if it repeats);
+   - `needsFull` (behind, or its check is missing): the lead has the rebase; wait for "ready to merge".
+   - `closed`: `staging.md`.
    - `changes checks the human has not approved`: run the `factory hold` it names and show the
      human the keys; their `/factory approve <id>` lets them through.
    - `at stage <stage>, not merge-queue or merging`: a rework or hold sent the job back; an old
      "ready to merge" doesn't count – wait for the next one after `factory approve`.
-3. Then triage (Rare flows), then start the next queued job.
+3. Then triage, then the next queued job.
 
 ## Rare flows
 
@@ -222,6 +220,7 @@ Their rules are in files beside this one:
   `.claude/skills/factory/review-jobs.md` and follow it.
 - On a `design check` or `design question` report, or a job with
   `waitingFor: "design check"`: read `.claude/skills/factory/design-check.md` and follow it.
+- On staging or a release: read `.claude/skills/factory/staging.md` and follow it.
 - On triage (`/factory triage`, whenever `factory triage` lists a line, or the human
   asks to go through the old open lines): read `.claude/skills/factory/triage.md` and follow it.
 - On `/factory approve` or `/factory rework` without an id: read
