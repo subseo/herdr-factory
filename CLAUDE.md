@@ -75,7 +75,7 @@ src/*.js             config (project.json schema), board (with its lock), backlo
                      (vm-run.js), what the band's VMs tab shows (vm-page.js), the test VMs (vm-steps.js), a check (vm-check.js), factory test (vm-test.js), a design render (vm-design.js), one command for live and
                      test (vm-command.js), what task checks left out, in the background (runner.js, runner-state.js);
                      the staging branch: what the board knows of it and what is due (staging.js), its check (staging-check.js), a check of one commit without a job (commit-check.js), what each check runs
-                     (run-check.js), turning it on (staging-on.js), the hook in the human's checkout (main-hook.js), a release (release.js), its pull request's text (release-report.js), remotes (git-remote.js),
+                     (run-check.js), turning it on (staging-on.js), the hook in the human's checkout (main-hook.js), a release (release.js), what the board says of it (release-state.js), its pull request's text (release-report.js), remotes (git-remote.js), the program gh (gh.js), starting such a program (program.js),
                      capabilities that are done (cap-done.js), messages to the manager (tell-manager.js), entries of decisions.md (decisions.js)
 templates/claude/    the kit's .claude/: skill (manager), agents (lead, developer, subagents),
                      hooks (log, no push, board guard, read-only, resume, manager hint)
@@ -169,7 +169,7 @@ CHANGELOG.md         one section per version (see Conventions: Versions)
   `project.json`. Every step of a release looks first whether it is done, so a cut-off one goes on. The factory pushes only in `pushNew` (`src/release.js`): one sha to a full new ref, never forced; `gh` runs with `--repo`, never merges.
 - **After a restart** (`src/restart.js`): a command that starts work in a job calls `assertNotPaused` behind its usage and manager
   checks. fakeCtx knows no herdr run (`herdrRun: null`), so nothing is paused unless a test says so.
-- **Manager-only commands** (`approve`, `rework`, `hold`, `job start` of a paused job or with an open `stateCheck`, `cleanup --old`, `triage later`, `capability approve`, `staging on|check`, `release` and its parts, `night start|park|stop`, `findings` with
+- **Manager-only commands** (`approve`, `rework`, `hold`, `job start` of a paused job or with an open `stateCheck`, `cleanup --old`, `triage later`, `capability approve`, `job new --repair`, `staging on|check`, `release` and its parts, `night start|park|stop`, `findings` with
   `F<n>=…`) call `assertManager(ctx, repo, "<factory cmd>")` (`src/manager.js`) after their
   usage checks and before any other read, write or message. A new command that sets a field
   only the human decides calls it too. The board guard hook denies agents' Write/Edit on

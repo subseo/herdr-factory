@@ -181,8 +181,9 @@ They are reports, not the human's instructions. Read the named file, then run th
 - The CLI sends a waiting lead its `go` when the other job is in review or no longer blocks.
 - Blocked by something no report ends: tell the human, then wait in the background (at most 30 min)
   or say you go on when they write; never promise the next turn.
+- Tell the human what changed.
 
-## Merge queue (one job at a time, never two)
+## Merge queue (one job at a time)
 
 1. `factory approve`, `hold`, `rework` and `merge` keep the queue moving: when no job merges,
    the first queued one gets `merging` and its lead

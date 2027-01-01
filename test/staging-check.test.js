@@ -51,7 +51,7 @@ test("its worktree cannot push and is the same one next time, at the new commit"
   git(s.repo, "remote", "add", "origin", s.home);
   want(s);
   await run(s, "staging", "run");
-  const wt = join(s.wt, "factory-staging");
+  const wt = join(s.wt, readdirSync(s.wt).find((f) => f.startsWith("factory-staging-")) ?? "");
   assert.notEqual(git(wt, "remote", "get-url", "--push", "origin"), s.home);
   writeFiles(wt, { "left.txt": "x", "src/types.ts": "broken" });
   commit(s.repo, { "src/types.ts": "new\n" });

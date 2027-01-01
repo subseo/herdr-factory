@@ -400,8 +400,8 @@ export function weakenedChecks(main, job) {
   if (main.live.vm !== job.live.vm) out.push("live.vm");
   for (const key of BRANCHES) if (main[key] !== job[key]) out.push(key);
   if (main.staging.every !== job.staging.every) out.push("staging.every");
-  const stepsOf = (/** @type {ProjectConfig} */ c) => c.release.steps.map((st) => JSON.stringify([st.name, st.command]));
-  if (missing(stepsOf(main), stepsOf(job))) out.push("release.steps");
+  // A new one too: it runs on the human's word for a release, and without VMs on their machine.
+  if (JSON.stringify(main.release.steps) !== JSON.stringify(job.release.steps)) out.push("release.steps");
   // The start command runs on the human's machine at a manual check: any new or changed one is theirs to approve.
   if (job.app && job.app.start !== main.app?.start) out.push("app.start");
   if (missing(main.gate, job.gate)) out.push("gate");

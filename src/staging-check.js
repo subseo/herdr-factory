@@ -6,13 +6,13 @@ import { checkCommit } from "./commit-check.js";
 import { loadConfig, loadJobConfig } from "./config.js";
 import { componentsFor } from "./affected.js";
 import { oneLine, someOf } from "./files.js";
-import { hcRun } from "./herdr.js";
 import { advanceMergeQueue } from "./merge-queue.js";
-import { isGone, ownId } from "./process-id.js";
-import { projectCode } from "./project-code.js";
+import { ownId } from "./process-id.js";
+import { startProgram } from "./program.js";
+import { isOpen, releaseLine } from "./release-state.js";
 import { stopRelease } from "./release.js";
 import { mainSha } from "./repo.js";
-import { change, checkDue, noteGreen, noteRed, queueClosed, redSteps, sameCode, stagingOf, suspects } from "./staging.js";
+import { change, checkDue, isChecking, isStaging, noteGreen, noteRed, queueClosed, redSteps, sameCode, stagingOf, suspects } from "./staging.js";
 import { tellManager } from "./tell-manager.js";
 import { keepMaps } from "./test-map.js";
 import { stepName } from "./time-spent.js";
@@ -22,9 +22,6 @@ import { keepCounts } from "./ui-count.js";
 
 export const STAGING_FOLDER = "factory/staging";
 const COMMAND = "factory staging check";
-
-/** Is the program of this board at work? One nobody can judge (from a sandbox) is. @param {import("./board.js").Staging} staging */
-export const isChecking = ({ running }) => running !== null && isGone(/** @type {any} */ (running.id)) !== true;
 
 /**
  * Starts the program when a check is due and none runs. Everything that looks at staging calls it, so a check comes back after a reboot.
@@ -36,18 +33,28 @@ export async function startStagingCheck(ctx, repo, { again = false } = {}) {
     // Without a readable project.json nobody knows whether there is a staging branch, and every command that needs the file says so.
     const config = await loadConfig(repo).catch(() => null), board = await readBoard(repo), staging = stagingOf(board);
     if (!config || !checkDue(board, config) || isChecking(staging) || (staging.failed && !again)) return null;
-    for (let tries = 1; ; tries++) {
-      try {
-        await hcRun(ctx, { name: `staging-${await projectCode(ctx, repo)}`, cwd: repo, noParent: true, rm: true, argv: ["factory", "staging", "run"] });
-        return null;
-      } catch (e) {
-        // hc names are unique: another start may have won the race, or the terminal of the last one is just closing.
-        if (isChecking(stagingOf(await readBoard(repo)))) return null;
-        if (tries === 5) throw e;
-        await ctx.sleep(1000);
-      }
-    }
+    await startProgram(ctx, repo, { name: "staging", argv: ["factory", "staging", "run"], runs: async () => isChecking(stagingOf(await readBoard(repo))) });
+    return null;
   } catch (e) { return `the check of staging did not start (${oneLine(e instanceof Error ? e.message : String(e))}): run ${COMMAND}`; }
+}
+
+/**
+ * The look of the watch and of a manager that starts: what a program did not get to that was killed between its green check and what follows, then the check that is due.
+ * @param {Ctx} ctx @param {string} repo @returns {Promise<string[]>} warnings
+ */
+export async function goOn(ctx, repo) {
+  /** @type {string[]} */
+  const warnings = [];
+  try {
+    const config = await loadConfig(repo).catch(() => null);
+    if (!config || !isStaging(config)) return [];
+    if (!isChecking(stagingOf(await readBoard(repo)))) {
+      await settleCaps(ctx, repo);
+      await advanceMergeQueue(ctx, repo, warnings);
+    }
+  } catch (e) { warnings.push(`the merge queue did not go on: ${oneLine(e instanceof Error ? e.message : String(e))}`); }
+  const notChecked = await startStagingCheck(ctx, repo);
+  return notChecked ? [...warnings, notChecked] : warnings;
 }
 
 /** @param {Ctx} ctx @param {string} repo @param {import("./board.js").Red["steps"]} steps @param {string} sha @param {string} log */
@@ -56,7 +63,7 @@ async function redText(ctx, repo, steps, sha, log) {
   const touches = (/** @type {string[]} */ files) => names.has(null) || componentsFor(config, files).some((c) => names.has(c));
   const jobs = await suspects(ctx, repo, stagingOf(await readBoard(repo)), sha, touches);
   return `${config.mainBranch} is red at ${sha.slice(0, 7)}: ${someOf(steps.map(stepName), 5)}. Log: ${log}. `
-    + `${jobs.length ? `Merges since the last green check that touch it: ${someOf(jobs, 10)}. ` : ""}Only a repair merges now: factory job new --repair --diagnose "<what is red>", `
+    + `${jobs.length ? `Merges since the last green check that touch it: ${someOf(jobs, 10)}. ` : ""}Only a repair merges now: factory job new --repair --diagnose "<what is red>" (one repair for a step, whatever is wrong in it), `
     + `or ${COMMAND} when it was chance`;
 }
 
@@ -73,8 +80,9 @@ async function checkNow(ctx, repo, sha, n) {
     await advanceMergeQueue(ctx, repo);
     // The very code somebody is about to bring out.
     const { release } = await readBoard(repo);
-    if (release && await sameCode(ctx, repo, release.sha, sha)) await stopRelease(ctx, repo, `${config.mainBranch} is red at its commit (${check})`);
-    if (red) await tellManager(ctx, repo, await redText(ctx, repo, steps, sha, data.log));
+    const stopped = isOpen(release) && await sameCode(ctx, repo, release.sha, sha) ? await stopRelease(ctx, repo, `${config.mainBranch} is red at its commit (${check})`) : null;
+    const news = [...red ? [await redText(ctx, repo, steps, sha, data.log)] : [], ...stopped ? [stopped.stopped ? releaseLine(stopped.release) : "", ...stopped.warnings].filter(Boolean) : []];
+    if (news.length) await tellManager(ctx, repo, news.join(". "));
     return { sha, check, ok: false, red: steps.map(stepName) };
   }
   await noteGreen(ctx, repo, { sha, check, n });
@@ -101,6 +109,7 @@ export async function runStaging(ctx, repo) {
   if (!claimed) return { already: true };
   /** @type {Ran[]} */
   const ran = [];
+  let last = "";
   try {
     for (;;) {
       /** @type {number|undefined} */
@@ -115,7 +124,9 @@ export async function runStaging(ctx, repo) {
         });
       });
       if (!due) return { ran, failed: null };
-      const sha = await mainSha(ctx, repo, config.mainBranch), { green } = stagingOf(await readBoard(repo));
+      const sha = await mainSha(ctx, repo, config.mainBranch), { green } = stagingOf(await readBoard(repo)), round = `${sha} ${n}`;
+      if (round === last) throw new Error(`a check of ${sha.slice(0, 7)} is still due after it was checked`);
+      last = round;
       if (green && await sameCode(ctx, repo, green.sha, sha)) {
         await noteGreen(ctx, repo, { sha, check: green.check, n });
         await settleCaps(ctx, repo);

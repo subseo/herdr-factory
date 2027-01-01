@@ -1,7 +1,7 @@
 // factory release: what stops one, the check from nothing, the pull request, and what follows the human's merge. GitHub is a bare repo here and gh a fake.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { main } from "../src/cli.js";
@@ -22,20 +22,20 @@ async function project({ config = {}, files = {}, releaseBranch = "main" } = {})
   const bare = addBareRemote(s.repo);
   git(s.repo, "push", "-q", "origin", `${releaseBranch}:${releaseBranch}`);
   commit(s.repo, { "src/types.ts": "new\n" });
-  /** What GitHub knows, and what gh was asked. @type {{open: boolean, view: any, created: string[]|null, closed: string[]|null, loggedIn: boolean}} */
-  const hub = { open: false, view: { state: "OPEN", mergeCommit: null }, created: null, closed: null, loggedIn: true };
+  /** What GitHub knows, and what gh was asked. @type {{open: boolean, view: any, created: string[]|null, closed: string[]|null, loggedIn: boolean, foreign: any[], body: string, during: (() => Promise<unknown>)|null}} */
+  const hub = { open: false, view: { state: "OPEN", mergeCommit: null }, created: null, closed: null, loggedIn: true, foreign: [], body: "", during: null };
   const gh = { auth: () => hub.loggedIn ? OK() : { code: 1, stdout: "", stderr: "no" }, api: OK({ protected: false }), pr: (/** @type {string[]} */ a) => {
-    if (a[1] === "list") return OK(hub.open ? [{ number: 7, url: PR }] : []);
+    if (a[1] === "list") return OK([...hub.foreign, ...hub.open ? [{ url: PR, headRefOid: git(bare, "rev-parse", branches(bare).filter((b) => b.startsWith("release/")).at(-1) ?? ""), isCrossRepository: false }] : []]);
     if (a[1] === "view") return OK(hub.view);
     if (a[1] === "close") { hub.closed = a; return OK(); }
     hub.created = a; hub.open = true;
-    return OK(`Creating…\n${PR}\n`);
+    return (hub.during?.() ?? Promise.resolve()).then(() => OK(`Creating…\n${PR}\n`));
   } };
   /** @param {Record<string, any>} [over] */
   const ctx = (over = {}) => {
     const c = s.ctx(over), hc = s.ctx().run, real = c.run;
     c.run = async (cmd, args, opts) => {
-      if (cmd === "gh") { c.calls.push({ cmd, args }); return /** @type {any} */ (gh)[args[0]] instanceof Function ? /** @type {any} */ (gh)[args[0]](args) : /** @type {any} */ (gh)[args[0]]; }
+      if (cmd === "gh") { c.calls.push({ cmd, args }); if (args[1] === "create") hub.body = opts?.input ?? ""; return /** @type {any} */ (gh)[args[0]] instanceof Function ? /** @type {any} */ (gh)[args[0]](args) : /** @type {any} */ (gh)[args[0]]; }
       const r = await real(cmd, args, opts);
       return cmd === "git" && args[0] === "remote" && args[1] === "get-url" && r.stdout.trim() === bare ? OK("git@github.com:me/app.git\n") : r;
     };
@@ -70,19 +70,20 @@ test("the whole way: check, branch, pull request, the human's merge, tag, back i
   assert.match(started(begun.c).join(), /^release-\S+: factory release run$/);
   commit(s.repo, { "src/later.ts": "x" });
   const ran = await s.run("release", "run");
-  assert.deepEqual([ran.code, s.release().state, s.release().pr.url, pushes(ran.c)], [0, "open", PR, [`push -q origin ${sha}:refs/heads/release/1.2.0`]]);
+  assert.deepEqual([ran.code, s.release().state, s.release().pr.url, pushes(ran.c)], [0, "open", PR, [`push -q --no-follow-tags --recurse-submodules=no origin ${sha}:refs/heads/release/1.2.0`]]);
   assert.equal(git(s.bare, "rev-parse", "release/1.2.0"), sha);
   assert.equal(s.board().staging.green.sha, sha, "staging is green there too");
   assert.match(sent(ran.c).join(), /release 1\.2\.0 is checked and waits for the human: https:/);
   const file = join(s.repo, "factory/release/1.2.0/pull-request.md");
-  assert.deepEqual(s.hub.created, ["pr", "create", "--repo", "me/app", "--base", "main", "--head", "release/1.2.0", "--title", "Release 1.2.0", "--body-file", file]);
+  assert.deepEqual(s.hub.created, ["pr", "create", "--repo", "me/app", "--base", "main", "--head", "release/1.2.0", "--title", "Release 1.2.0", "--body-file", "-"]);
+  assert.equal(s.hub.body, readFileSync(file, "utf8"));
   const waits = await s.run("release");
   assert.deepEqual([waits.data.state, pushes(waits.c)], ["open", []]);
   const merge = s.mergeThere("merge"), tip = shaOf(s);
   writeFileSync(join(s.repo, "src/types.ts"), "an edit\n");
   const done = await s.run("release");
   assert.equal(done.code, 0, done.data.error);
-  assert.deepEqual([done.data.state, pushes(done.c)], ["done", [`push -q origin ${merge}:refs/tags/v1.2.0`]]);
+  assert.deepEqual([done.data.state, pushes(done.c)], ["done", [`push -q --no-follow-tags --recurse-submodules=no origin ${merge}:refs/tags/v1.2.0`]]);
   assert.deepEqual([git(s.repo, "rev-parse", "main"), git(s.repo, "rev-parse", "v1.2.0"), git(s.bare, "rev-parse", "v1.2.0")], [merge, merge, merge]);
   assert.deepEqual([git(s.repo, "rev-parse", "staging^1"), git(s.repo, "rev-parse", "staging^2"), git(s.repo, "diff", "--name-only", tip, "staging")], [tip, merge, ""]);
   assert.equal(git(s.repo, "status", "--porcelain"), "M src/types.ts", "the human's edit is theirs");
@@ -102,7 +103,7 @@ test("a squash merge is as good: the trees are the same, and the next release be
   assert.equal((await s.run("release", "1.1.0")).code, 0);
 });
 
-test("another tree than the checked one: no tag, the files are named, and stop ends it", async () => {
+test("another tree than the checked one: no tag, the files are named, and the release is over", async () => {
   const s = await project();
   await s.run("release", "1.0.0");
   await s.run("release", "run");
@@ -110,8 +111,11 @@ test("another tree than the checked one: no tag, the files are named, and stop e
   const r = await s.run("release");
   assert.equal(r.code, 3);
   assert.match(r.data.error, /main is not what was checked.*Different: src\/sneaked\.ts/);
-  assert.deepEqual([git(s.repo, "tag"), pushes(r.c), s.release().state], ["", [], "open"]);
-  assert.equal((await s.run("release", "stop", "a hand", "merge")).data.release.state, "stopped");
+  assert.deepEqual([git(s.repo, "tag"), pushes(r.c), s.release().state], ["", [], "stopped"]);
+  git(s.repo, "fetch", "-q", "origin", "main"); git(s.repo, "merge", "-q", "--no-edit", "origin/main");
+  s.hub.open = false;
+  commit(s.repo, { "src/types.ts": "and more\n" });
+  assert.equal((await s.run("release", "1.0.1")).code, 0, "a new one goes on from there");
 });
 
 test("a red check ends it: nothing was pushed, the manager hears the step, and the version is free", async () => {
@@ -133,7 +137,7 @@ test("release.steps run last, with the version and the base; the check takes not
   const res = JSON.parse(readFileSync(join(s.repo, "factory/release/1.0.0/check-1.json"), "utf8"));
   assert.deepEqual(res.steps.map((/** @type {any} */ st) => [st.component, st.command.slice(0, 6), st.reused]), [["core", "test !", undefined], [null, "echo \"", undefined]]);
   assert.match(readFileSync(res.log, "utf8"), new RegExp(`^v=1\\.0\\.0 b=${s.release().base}$`, "m"));
-  assert.equal(existsSync(join(s.wt, "factory-release-1.0.0")), false);
+  assert.deepEqual(readdirSync(s.wt).filter((f) => f.startsWith("factory-release")), []);
   await s.run("release", "stop", "again");
   assert.match(s.hub.closed?.join(" ") ?? "", /^pr close 7 --repo me\/app --comment Release 1\.0\.0 is stopped: again$/);
   s.hub.open = false;
@@ -156,7 +160,7 @@ test("the same version again with other code takes a second branch", async () =>
   s.hub.open = false;
   await s.run("release", "1.0.0");
   const r = await s.run("release", "run");
-  assert.deepEqual([pushes(r.c), s.hub.created?.[7]], [[`push -q origin ${shaOf(s)}:refs/heads/release/1.0.0-2`], "release/1.0.0-2"]);
+  assert.deepEqual([pushes(r.c), s.hub.created?.[7]], [[`push -q --no-follow-tags --recurse-submodules=no origin ${shaOf(s)}:refs/heads/release/1.0.0-2`], "release/1.0.0-2"]);
 });
 
 const RED = { sha: "b".repeat(40), at: "2026-12-10T12:00:00Z", check: "check-2", steps: [] };
@@ -259,11 +263,83 @@ test("the text: what to look at first, jobs, capabilities, steps, what was not c
     "factory/capabilities/cap-x.md": "# X\n\nStatus: done\n", "factory/decisions.md": "## 2026-12-10 use y\n" });
   const release = /** @type {any} */ ({ version: "1.0.0", try: 1, sha: shaOf(s), base, state: "checked", at: "", check: "check-1" });
   const job = { id: "001-export", feature: "Export – fixes #3 for @me", approvedCheckChanges: ["core test"] };
-  const text = await releaseText(s.ctx(), s.repo, /** @type {any} */ ({ jobs: [job] }), release, { steps: [{ component: "core", kind: "test", command: "x", code: 0, seconds: 300 }], place: "vm" });
+  const text = await releaseText(s.ctx(), s.repo, /** @type {any} */ ({ jobs: [job] }), { ...release, steps: [{ name: "core test", code: 0, seconds: 300 }], place: "vm" });
   assert.deepEqual([...text.matchAll(/^## (.+)$/gm)].map((m) => m[1]), ["Look at by hand", "Not checked", "Jobs", "Capabilities done", "Checked", "Changes of the checks that were approved", "Decisions"]);
   for (const part of [/001-export: AC2\\\*\\\* \\\[manual\\\] look at the list/, /cap-x: X/, /core test: green, 5 min/, /installation, update from the last release/, /2026-12-10 use y/, /001-export: core test/]) assert.match(text, part);
   assert.doesNotMatch(text, /@\w|#\d|<script/);
-  const many = await releaseText(s.ctx(), s.repo, /** @type {any} */ ({ jobs: [] }), release, { steps: Array.from({ length: 5000 }, (_, i) => ({ component: "core", kind: `k${i}`, command: "x", code: 0 })) });
+  const many = await releaseText(s.ctx(), s.repo, /** @type {any} */ ({ jobs: [] }), { ...release, steps: Array.from({ length: 5000 }, (_, i) => ({ name: `core k${i}`, code: 0 })) });
   assert.ok(many.length <= MAX_TEXT && /… and \d+ more lines/.test(many), String(many.length));
   assert.equal(plain("a\u0000b\nc\u001b[31m"), "a b c \\[31m");
+  assert.doesNotMatch(plain("Closes GH-3, www.x.example ftp://x a\u202eb"), /GH-3|www\.|:\/\/|\u202e/);
+});
+
+test("a pull request from a fork with the same branch name, or of another commit, is not the release", async () => {
+  const s = await project();
+  s.hub.foreign = [{ url: "https://github.com/me/app/pull/3", headRefOid: shaOf(s), isCrossRepository: true }, { url: "https://github.com/me/app/pull/4", headRefOid: shaOf(s, "main"), isCrossRepository: false }];
+  await s.run("release", "1.0.0");
+  assert.equal((await s.run("release", "run")).data.release.pr.url, PR);
+  assert.ok(s.hub.created);
+});
+
+test("a push goes only where the release was begun for, and only its branch leaves", async () => {
+  const s = await project(), other = addBareRemote(s.repo, "other");
+  git(s.repo, "config", "push.followTags", "true");
+  git(s.repo, "tag", "-a", "-m", "x", "private-note");
+  await s.run("release", "1.0.0");
+  assert.equal(s.release().github, "me/app");
+  git(s.repo, "config", "remote.origin.pushurl", other);
+  const r = await s.run("release", "run");
+  assert.deepEqual([s.release().state, pushes(r.c), branches(other)], ["checked", [], []]);
+  assert.match(s.release().why, /a push to origin would not go to me\/app alone/);
+  git(s.repo, "config", "unset", "remote.origin.pushurl");
+  patchBoard(s, (b) => { b.release.github = "me/before"; });
+  assert.match((await s.run("release", "run")).data.release.why, /origin is me\/app now, and the release was begun for me\/before/);
+  patchBoard(s, (b) => { b.release.github = "me/app"; });
+  assert.equal((await s.run("release", "run")).data.release.state, "open");
+  assert.equal(git(s.bare, "tag"), "", "no tag went along");
+});
+
+test("stopped while GitHub makes the pull request, or killed right after: it is closed all the same", async () => {
+  const s = await project();
+  await s.run("release", "1.0.0");
+  s.hub.during = async () => { patchBoard(s, (b) => { b.release.state = "stopped"; b.release.why = "x"; }); };
+  await s.run("release", "run");
+  assert.match(String(s.hub.closed), /^pr,close,7/);
+  s.hub.during = null; s.hub.closed = null; s.hub.open = false;
+  await s.run("release", "1.0.0");
+  const c = s.ctx(), real = c.run;
+  c.run = async (cmd, a, o) => { if (cmd === "gh" && a[1] === "create") { await real(cmd, a, o); throw new Error("killed"); } return real(cmd, a, o); };
+  await main(["release", "run"], c);
+  assert.equal(s.release().state, "checked");
+  await s.run("release", "stop", "no");
+  assert.match(String(s.hub.closed), /^pr,close,7/);
+});
+
+test("what the human has merged on GitHub is not stopped any more: release finishes it", async () => {
+  const s = await project();
+  await s.run("release", "1.0.0");
+  await s.run("release", "run");
+  s.mergeThere("merge");
+  const r = await s.run("release", "stop", "x");
+  assert.equal(r.code, 3);
+  assert.match(r.data.error, /is merged on GitHub already and cannot be stopped: factory release finishes it/);
+  const b = await s.run("release", "block", "a hole");
+  assert.deepEqual([b.code, b.data.stopped, s.release().state, s.hub.closed], [0, null, "open", null]);
+  assert.equal((await s.run("release")).data.state, "done");
+});
+
+test("after a stopped one another version is checked: nothing of the first is in the way", async () => {
+  const s = await project();
+  await s.run("release", "1.0.0");
+  // Killed in its check: the folder for temp files is still there.
+  const dead = s.ctx(), { sh } = dead;
+  dead.sh = async (...a) => { await sh(...a); throw new Error("killed"); };
+  await main(["release", "run"], dead).catch(() => {});
+  const temp = join(s.home, ".cache/factory/tmp");
+  mkdirSync(temp, { recursive: true });
+  patchBoard(s, (b) => { b.release.state = "stopped"; b.release.why = "x"; });
+  const name = join(temp, `${/^release-(\S+)$/.exec(started((await s.run("release", "1.1.0")).c)[0].split(":")[0])?.[1]}release`);
+  mkdirSync(name, { recursive: true });
+  writeFileSync(join(name, "owner.json"), JSON.stringify({ repo: s.repo, job: "release-1.0.0" }));
+  assert.equal((await s.run("release", "run")).data.release.state, "open", s.release().why);
 });

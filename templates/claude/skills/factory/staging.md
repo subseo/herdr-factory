@@ -28,7 +28,8 @@ Jobs go on working, but only a repair merges. Tell the human in one line, then a
    The message names one merge and the human wants it out: a repair whose text says "revert <job>" (without `--diagnose`).
 2. The step failed for a reason outside the code (network, disk full): `factory staging check` runs everything again. Never twice for the same red step.
 3. Its merge with a green check makes `{{mainBranch}}` green, and the queue goes on alone. `… stays red: <steps>`: the next repair, for these.
-A job's own check that says `{{mainBranch}} is red in …`: tell its lead to go on with the rest and wait for the repair.
+A job whose check is red only for that waits by itself, and its lead hears when `{{mainBranch}}` is green: a `stalled:` line of it needs nothing. The human took the bad
+merge out of `{{mainBranch}}` themselves: `factory staging check`.
 
 At night a repair belongs to the run: answer its checks as `night.md` says, and park it when its cause is not proven. The run ends after two
 repairs that did not help.
@@ -36,11 +37,12 @@ repairs that did not help.
 ## A release
 
 Only on the human's word, with their version ("release 1.4.0"), never at night. It covers the push of the branch `release/<version>`, the pull request and
-the tag, so first tell them: version, commit, GitHub repo. Not the merge: the human does that.
+the tag, so first tell them: version, commit, GitHub repo (`factory staging` names it). Not the merge: the human does that.
 1. `factory release <version>`. Exit 3 says what stops it. The check takes everything from nothing and can take hours; jobs go on.
 2. `release … is checked and waits for the human: <url>`: give them the link and the part "Look at by hand" of its text. They merge it there with
    "Create a merge commit".
 3. They say it is merged, or `factory status` shows an open release at `/factory`: `factory release`. It tags the merge and brings it back into `{{mainBranch}}`.
-4. `… is over, its check is red`: a job mends it (`--repair` only when `{{mainBranch}}` is red too), then the same version again, on their word.
-- `factory release stop "<why>"` ends one. Something the human wants mended before any release: `factory release block "<what>"`, later `unblock <n>`.
+4. `… is not what was checked`: the human merged something else with it or changed it there. Show them the files; they bring their branch into `{{mainBranch}}`, then a new version.
+5. `… is over, its check is red`: a job mends it (`--repair` only when `{{mainBranch}}` is red too), then the same version again, on their word.
+- `factory release stop "<why>"` ends one. Something the human wants mended before any release: `factory release block "<what>"`, later `unblock <n>`. Neither ends one the human has merged: `factory release` finishes it.
 - Never run `git push` or `gh` yourself, and never merge the pull request.

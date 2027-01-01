@@ -21,6 +21,10 @@ export async function remoteOf(ctx, repo, branch) {
   return { name, github: githubName((await ctx.run("git", ["remote", "get-url", name], { cwd: repo })).stdout) };
 }
 
+/** Where a push to the remote goes: every address it has for that. @param {Ctx} ctx @param {string} repo @param {string} name @returns {Promise<(string|null)[]>} by GitHub name */
+export const pushTargets = async (ctx, repo, name) =>
+  (await ctx.run("git", ["remote", "get-url", "--push", "--all", name], { cwd: repo })).stdout.split("\n").filter((l) => l.trim()).map(githubName);
+
 /** The remote's branch as it is there now; null: it has none of that name. The commits come along. @param {Ctx} ctx @param {string} repo @param {Remote} remote @param {string} branch @returns {Promise<string|null>} */
 export async function fetchBranch(ctx, repo, remote, branch) {
   const ref = `refs/heads/${branch}`, list = await ctx.run("git", ["ls-remote", "--exit-code", remote.name, ref], { cwd: repo });

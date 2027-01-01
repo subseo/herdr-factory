@@ -2,21 +2,24 @@
 // The board says how far it is, and each step looks first whether it is done: a release that was cut off goes on with the next look. The factory never merges it.
 // Its two pushes, of the release's branch and of its tag, are the only ones the factory makes: full names, one commit each, never forced.
 import { join } from "node:path";
-import { readBoard, updateBoard } from "./board.js";
+import { readBoard, standIn, updateBoard } from "./board.js";
 import { settleCaps } from "./cap-done.js";
 import { mainConfigAt } from "./check-changes.js";
-import { checkCommit } from "./commit-check.js";
+import { checkCommit, dropTree } from "./commit-check.js";
 import { loadConfig } from "./config.js";
+import { NOT_A_FOLDER } from "./design.js";
 import { FactoryError } from "./errors.js";
-import { oneLine, readJson, someOf, writeTextAtomic } from "./files.js";
-import { gh, ghJson } from "./gh.js";
-import { fetchBranch, remoteOf } from "./git-remote.js";
-import { hcList, hcRun, ownTerminal } from "./herdr.js";
+import { blockedAt, oneLine, someOf, writeTextAtomic } from "./files.js";
+import { gh, ghJson, isLoggedIn } from "./gh.js";
+import { fetchBranch, pushTargets, remoteOf } from "./git-remote.js";
+import { hcList, ownTerminal } from "./herdr.js";
 import { advanceMergeQueue } from "./merge-queue.js";
+import { cleanJob, sweepBeside } from "./old-data.js";
 import { activeNight } from "./night.js";
-import { isGone, ownId } from "./process-id.js";
-import { projectCode } from "./project-code.js";
-import { releaseText } from "./release-report.js";
+import { ownId } from "./process-id.js";
+import { programName, startProgram } from "./program.js";
+import { plain, releaseText } from "./release-report.js";
+import { branchOf, isAtWork, isOpen, named, releaseLine, tagOf } from "./release-state.js";
 import { git, mainSha, worktrees } from "./repo.js";
 import { isIn, isStaging, noteGreen, redSteps, stagingOf } from "./staging.js";
 import { tellManager } from "./tell-manager.js";
@@ -25,15 +28,6 @@ import { stepName } from "./time-spent.js";
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./board.js").Release} Release */
 
-const ENDS = ["done", "red", "stopped"];
-/** @param {Release|undefined} r @returns {r is Release} */
-export const isOpen = (r) => r !== undefined && !ENDS.includes(r.state);
-/** @param {Release} r */
-const isAtWork = (r) => r.running !== undefined && isGone(/** @type {any} */ (r.running)) !== true;
-/** @param {Pick<Release, "version"|"try">} r */
-export const branchOf = (r) => `release/${r.version}${r.try > 1 ? `-${r.try}` : ""}`;
-/** @param {Pick<Release, "version">} r */
-const tagOf = (r) => `v${r.version}`;
 /** @param {Pick<Release, "version">} r */
 const folderOf = (r) => `factory/release/${r.version}`;
 const no = (/** @type {string} */ why, /** @type {Record<string, unknown>} */ data = {}) => new FactoryError(why, 3, data);
@@ -52,10 +46,14 @@ async function note(repo, r, fn) {
   return now;
 }
 
-/** The remote a release goes to. @param {Ctx} ctx @param {string} repo @param {string} branch */
-async function target(ctx, repo, branch) {
+/** The remote a release goes to. Its address stands in a file that every worktree shares: a push must go where the human said, and nowhere beside.
+ *  @param {Ctx} ctx @param {string} repo @param {string} branch @param {string} [github] the one it was begun for */
+async function target(ctx, repo, branch, github) {
   const remote = await remoteOf(ctx, repo, branch);
   if (!remote?.github) throw no(`a release is a pull request on GitHub, and ${remote ? `the remote ${remote.name} is not there` : "this repo has no remote"}`);
+  if (github !== undefined && remote.github !== github) throw no(`the remote ${remote.name} is ${remote.github} now, and the release was begun for ${github}: the human looks at it (git remote -v)`);
+  const to = await pushTargets(ctx, repo, remote.name);
+  if (to.length !== 1 || to[0] !== remote.github) throw no(`a push to ${remote.name} would not go to ${remote.github} alone: the human looks at its push address (git remote -v)`);
   return { name: remote.name, github: remote.github };
 }
 
@@ -72,7 +70,7 @@ async function pushNew(ctx, repo, remote, sha, ref) {
   const there = await remoteRef(ctx, repo, remote, ref);
   if (there === sha) return;
   if (there) throw no(`${ref} is on ${remote} already, at ${there.slice(0, 7)}: nothing was pushed`);
-  const r = await ctx.run("git", ["push", "-q", remote, `${sha}:${ref}`], { cwd: repo });
+  const r = await ctx.run("git", ["push", "-q", "--no-follow-tags", "--recurse-submodules=no", remote, `${sha}:${ref}`], { cwd: repo });
   if (r.code !== 0) throw no(`git push of ${ref} failed: ${oneLine(r.stderr.trim()).slice(0, 500)}`);
 }
 
@@ -90,7 +88,7 @@ export async function beginRelease(ctx, repo, version) {
   if (blocks.length) throw no(`no release while something blocks it: ${blocks.map((b) => `${b.n}. ${b.what}`).join("; ")} (factory release unblock <n>)`, { blocks });
   if (red) throw no(`${staging} is red at ${red.sha.slice(0, 7)} (${red.check}): no release before its repair`);
   const remote = await target(ctx, repo, branch);
-  if ((await ctx.run("gh", ["auth", "status"], { cwd: repo })).code !== 0) throw no("the program gh is missing or not logged in: the human installs it and runs gh auth login");
+  if (!await isLoggedIn(ctx, repo)) throw no("the program gh is missing or not logged in: the human installs it and runs gh auth login");
   const tag = `refs/tags/${tagOf({ version })}`, sha = await mainSha(ctx, repo, staging);
   if ((await ctx.run("git", ["show-ref", "--verify", "--quiet", tag], { cwd: repo })).code === 0 || await remoteRef(ctx, repo, remote.name, tag)) throw no(`${tagOf({ version })} is there already: take another version`);
   const base = await fetchBranch(ctx, repo, remote, branch);
@@ -100,7 +98,7 @@ export async function beginRelease(ctx, repo, version) {
   let n = 1;
   for (let there; (there = await remoteRef(ctx, repo, remote.name, `refs/heads/${branchOf({ version, try: n })}`)) && there !== sha;) n++;
   /** @type {Release} */
-  const release = { version, try: n, sha, base, state: "check", at: ctx.now().toISOString() };
+  const release = { version, try: n, sha, base, github: remote.github, state: "check", at: ctx.now().toISOString() };
   await updateBoard(repo, (b) => {
     if (isOpen(b.release)) throw no(`release ${b.release.version} is open already`);
     b.release = release;
@@ -111,14 +109,13 @@ export async function beginRelease(ctx, repo, version) {
 /** @param {Ctx} ctx @param {string} repo @param {string} rev */
 const treeOf = async (ctx, repo, rev) => (await git(ctx, ["rev-parse", "--verify", `${rev}^{tree}`], repo)).trim();
 
-const terminalName = async (/** @type {Ctx} */ ctx, /** @type {string} */ repo) => `release-${await projectCode(ctx, repo)}`;
-
 /** Starts the program when the release has something it can do alone, and never in a night. @param {Ctx} ctx @param {string} repo @returns {Promise<string|null>} a warning */
 export async function startRelease(ctx, repo) {
   try {
     const board = await readBoard(repo), r = board.release;
     if (!isOpen(r) || !["check", "checked"].includes(r.state) || isAtWork(r) || activeNight(board, ctx.now())) return null;
-    await hcRun(ctx, { name: await terminalName(ctx, repo), cwd: repo, noParent: true, rm: true, argv: ["factory", "release", "run"] });
+    const runs = async () => { const now = (await readBoard(repo)).release; return isOpen(now) && isAtWork(now); };
+    await startProgram(ctx, repo, { name: "release", argv: ["factory", "release", "run"], runs });
     return null;
   } catch (e) { return `the release did not go on (${oneLine(/** @type {Error} */ (e).message)}): run factory release`; }
 }
@@ -137,18 +134,21 @@ export async function runRelease(ctx, repo) {
     if (r.state === "check") {
       const config = await mainConfigAt(ctx, repo, r.sha);
       if (!config) throw no(`${r.sha.slice(0, 7)} has no readable factory/project.json`);
+      // What a release left that was stopped or cut off: the folders are named alike.
+      await sweepBeside(ctx, repo);
       const env = { FACTORY_RELEASE_VERSION: r.version, FACTORY_RELEASE_BASE: r.base };
       const data = await checkCommit(ctx, { repo, name: `release-${r.version}`, folder: folderOf(r), sha: r.sha, command: `factory release ${r.version}`, fresh: true,
         steps: config.release.steps.map(({ name, command }) => ({ component: null, kind: "test", command, name, env })) });
-      const check = `check-${data.n}`;
+      const check = `check-${data.n}`, nameOf = (/** @type {{component: string|null, kind: string, command: string}} */ st) =>
+        config.release.steps.find((s) => st.component === null && s.command === st.command)?.name ?? stepName(st);
       if (data.ok && !data.clean) throw no(`its steps changed files of the worktree, so it says nothing about the commit: log ${data.log}`);
       if (!data.ok) {
-        const names = [...data.steps.filter((st) => st.code !== 0), ...data.notRun ?? []].map((st) => config.release.steps.find((s) => st.component === null && s.command === st.command)?.name ?? stepName(st));
+        const names = [...data.steps.filter((st) => st.code !== 0), ...data.notRun ?? []].map(nameOf);
         r = await note(repo, r, (x) => { Object.assign(x, { state: "red", check, why: `red: ${someOf(names, 5)}` }); delete x.running; });
         await tellManager(ctx, repo, `release ${r.version} is over, its check is red: ${someOf(names.map(oneLine), 5)}. Log: ${data.log}. Nothing was pushed. Mend it with a job into ${(await loadConfig(repo)).mainBranch}, then factory release ${r.version} again`);
         return r;
       }
-      r = await note(repo, r, (x) => { Object.assign(x, { state: "checked", check }); });
+      r = await note(repo, r, (x) => { Object.assign(x, { state: "checked", check, place: data.place ?? null, steps: data.steps.map((st) => ({ name: nameOf(st), code: st.code, seconds: st.seconds })) }); });
       await noteGreen(ctx, repo, { sha: r.sha, check: `release ${r.version}, ${check}` });
       await settleCaps(ctx, repo);
       await advanceMergeQueue(ctx, repo);
@@ -169,19 +169,35 @@ export async function runRelease(ctx, repo) {
 
 /** @param {Ctx} ctx @param {string} repo @param {Release} r */
 async function openPull(ctx, repo, r) {
-  const config = await loadConfig(repo), branch = /** @type {string} */ (config.releaseBranch), remote = await target(ctx, repo, branch), head = branchOf(r);
-  const check = await readJson(join(repo, folderOf(r), `${r.check}.json`), {}), file = join(repo, folderOf(r), "pull-request.md");
-  await writeTextAtomic(file, await releaseText(ctx, repo, await readBoard(repo), r, check));
+  const config = await loadConfig(repo), branch = /** @type {string} */ (config.releaseBranch), remote = await target(ctx, repo, branch, r.github), head = branchOf(r);
+  const text = await releaseText(ctx, repo, await readBoard(repo), r), blocked = await blockedAt(repo, join(repo, folderOf(r)));
+  if (blocked) throw no(`${blocked} ${NOT_A_FOLDER}: replace it with a real folder`);
+  // For the human and the manager; GitHub gets the text itself.
+  await writeTextAtomic(join(repo, folderOf(r), "pull-request.md"), text);
   // Somebody may have stopped it meanwhile: this is the last look before something leaves the machine.
   await note(repo, r, () => {});
   await pushNew(ctx, repo, remote.name, r.sha, `refs/heads/${head}`);
-  const found = /** @type {any} */ (await ghJson(ctx, repo, ["pr", "list", "--repo", remote.github, "--head", head, "--base", branch, "--state", "open", "--json", "number,url"]));
-  const url = Array.isArray(found) && found[0]?.url ? String(found[0].url)
-    : (await gh(ctx, repo, ["pr", "create", "--repo", remote.github, "--base", branch, "--head", head, "--title", `Release ${r.version}`, "--body-file", file])).trim().split("\n").at(-1) ?? "";
-  const number = Number(/\/pull\/(\d+)$/.exec(url)?.[1]);
-  if (!number) throw no(`gh pr create did not name the pull request: ${oneLine(url).slice(0, 200)}`);
-  return note(repo, r, (x) => { Object.assign(x, { state: "open", pr: { number, url } }); delete x.running; });
+  const pr = await ownPull(ctx, repo, r, branch) ?? pullOf((await gh(ctx, repo, ["pr", "create", "--repo", remote.github, "--base", branch, "--head", head, "--title", `Release ${r.version}`, "--body-file", "-"], text)).trim().split("\n").at(-1) ?? "");
+  if (!pr) throw no("gh pr create did not name the pull request");
+  try { return await note(repo, r, (x) => { Object.assign(x, { state: "open", pr }); delete x.running; }); }
+  catch (e) {
+    // Stopped while GitHub made it: nobody else knows of it.
+    await closePull(ctx, repo, { ...r, pr }, "stopped");
+    throw e;
+  }
 }
+
+/** @param {string} url @returns {Release["pr"]|null} */
+const pullOf = (url) => { const number = Number(/\/pull\/(\d+)$/.exec(url)?.[1]); return number ? { number, url } : null; };
+
+/** The release's own open pull request: a fork can have a branch of the same name. @param {Ctx} ctx @param {string} repo @param {Release} r @param {string} branch */
+async function ownPull(ctx, repo, r, branch) {
+  const list = /** @type {any} */ (await ghJson(ctx, repo, ["pr", "list", "--repo", r.github, "--head", branchOf(r), "--base", branch, "--state", "open", "--json", "url,headRefOid,isCrossRepository"]));
+  return pullOf(String((Array.isArray(list) ? list : []).find((p) => p?.isCrossRepository === false && p.headRefOid === r.sha)?.url ?? ""));
+}
+
+/** @param {Ctx} ctx @param {string} repo @param {Release} r @param {string} why */
+const closePull = (ctx, repo, r, why) => gh(ctx, repo, ["pr", "close", String(r.pr?.number), "--repo", r.github, "--comment", `Release ${r.version} is stopped: ${plain(why)}`]);
 
 /**
  * The next step that is possible. @param {Ctx} ctx @param {string} repo @returns {Promise<{release: Release, said: string[]}>}
@@ -194,14 +210,14 @@ export async function nextStep(ctx, repo) {
   if (r.state === "check" || r.state === "checked") {
     const warning = await startRelease(ctx, repo);
     if (warning) throw new FactoryError(warning, 1);
-    return { release: r, said: [releaseLine(r)] };
+    return { release: r, said: [isAtWork(r) ? releaseLine(r) : `${named(r)} goes on in the background${r.why ? `; last time it stopped at: ${oneLine(r.why)}` : ""}`] };
   }
   return finish(ctx, repo, r);
 }
 
 /** After the human's merge. @param {Ctx} ctx @param {string} repo @param {Release} begun @returns {Promise<{release: Release, said: string[]}>} */
 async function finish(ctx, repo, begun) {
-  const config = await loadConfig(repo), branch = /** @type {string} */ (config.releaseBranch), remote = await target(ctx, repo, branch);
+  const config = await loadConfig(repo), branch = /** @type {string} */ (config.releaseBranch), remote = await target(ctx, repo, branch, begun.github);
   let r = begun;
   if (r.state === "open") {
     const pr = await ghJson(ctx, repo, ["pr", "view", String(r.pr?.number), "--repo", remote.github, "--json", "state,mergeCommit"]);
@@ -215,7 +231,9 @@ async function finish(ctx, repo, begun) {
     if (!tip || !await isIn(ctx, repo, commit, tip)) throw no(`${commit.slice(0, 7)}, the merge of ${r.pr?.url}, is not in ${branch} on ${remote.name}`);
     if (await treeOf(ctx, repo, commit) !== await treeOf(ctx, repo, r.sha)) {
       const files = (await git(ctx, ["-c", "core.quotePath=false", "diff", "--name-only", "-z", r.sha, commit], repo)).split("\0").filter(Boolean);
-      throw no(`${branch} is not what was checked, so release ${r.version} is not tagged. Different: ${someOf(files.map(oneLine), 10)}. The human decides: bring ${branch} into ${config.mainBranch}, then factory release stop "<why>" and a new version`, { files });
+      const other = someOf(files.map(oneLine), 10);
+      await note(repo, r, (x) => { Object.assign(x, { state: "stopped", why: `${branch} is not what was checked: ${other}` }); });
+      throw no(`${branch} is not what was checked, so release ${r.version} has no tag and is over. Different: ${other}. The human looks at it, brings ${remote.name}/${branch} into ${config.mainBranch} (git merge in REPO) and then wants a new version`, { files });
     }
     r = await note(repo, r, (x) => { Object.assign(x, { state: "merged", commit }); });
   }
@@ -249,34 +267,32 @@ async function backIntoStaging(ctx, repo, staging, commit, version) {
   }
 }
 
-/** Ends an open one; what GitHub has of its branch stays there. @param {Ctx} ctx @param {string} repo @param {string} why @returns {Promise<{release: Release, warnings: string[]}|null>} null: none is open */
+/** What the human has done with it on GitHub; null: nobody can tell now. @param {Ctx} ctx @param {string} repo @param {Release} r */
+const isMergedThere = async (ctx, repo, r) => r.state === "merged" || (r.state === "open"
+  && await ghJson(ctx, repo, ["pr", "view", String(r.pr?.number), "--repo", r.github, "--json", "state,mergeCommit"]).then((pr) => pr.state === "MERGED", () => null));
+
+/**
+ * Ends an open one; what GitHub has of its branch stays there. One the human has merged is not ended any more: it would stay without its tag, and staging without the merge.
+ * @param {Ctx} ctx @param {string} repo @param {string} why @returns {Promise<{release: Release, stopped: boolean, warnings: string[]}|null>} null: none is open
+ */
 export async function stopRelease(ctx, repo, why) {
   const { release } = await readBoard(repo);
   if (!isOpen(release)) return null;
+  const merged = await isMergedThere(ctx, repo, release);
+  if (merged) return { release, stopped: false, warnings: [`release ${release.version} is merged on GitHub already and cannot be stopped: factory release finishes it`] };
   const r = await note(repo, release, (x) => { Object.assign(x, { state: "stopped", why }); delete x.running; });
   /** @type {string[]} */
   const warnings = [];
   try {
-    const name = await terminalName(ctx, repo), t = (await hcList(ctx)).find((x) => ownTerminal(x, name, [repo]));
+    const name = await programName(ctx, repo, "release"), t = (await hcList(ctx)).find((x) => ownTerminal(x, name, [repo]));
     if (t?.cwd) await ctx.run("hc", ["kill", t.address]);
+    await cleanJob(ctx, repo, standIn(`release-${r.version}`, ""), { wait: t !== undefined });
+    await dropTree(ctx, repo, `release-${r.version}`);
   } catch (e) { warnings.push(`its check may still run: ${oneLine(/** @type {Error} */ (e).message)}`); }
-  if (release.state === "open" && release.pr) try {
-    const { github } = await target(ctx, repo, /** @type {string} */ ((await loadConfig(repo)).releaseBranch));
-    await gh(ctx, repo, ["pr", "close", String(release.pr.number), "--repo", github, "--comment", `Release ${r.version} is stopped: ${oneLine(why)}`]);
-  } catch (e) { warnings.push(`${release.pr.url} is still open, the human closes it: ${/** @type {Error} */ (e).message}`); }
-  return { release: r, warnings };
-}
-
-/** @param {Release} r */
-export function releaseLine(r) {
-  const at = `release ${r.version} (${r.sha.slice(0, 7)})`, stuck = r.why ? ` – it could not go on: ${oneLine(r.why)}` : "";
-  switch (r.state) {
-    case "check": return `${at}: ${isAtWork(r) ? "its check runs" : "its check has not ended"}${stuck}`;
-    case "checked": return `${at}: checked, its pull request comes next${stuck}`;
-    case "open": return `${at} waits for the human's merge: ${r.pr?.url}`;
-    case "merged": return `${at}: merged, tag and staging come next${stuck}`;
-    case "done": return `${at} is out as ${tagOf(r)}`;
-    case "red": return `${at} ended, ${oneLine(r.why ?? "red")} (${r.check})`;
-    default: return `${at} was stopped: ${oneLine(r.why ?? "")}`;
-  }
+  // A program that was cut off may have made the pull request without noting it.
+  if (release.state !== "check") try {
+    const pr = release.pr ?? await ownPull(ctx, repo, release, /** @type {string} */ ((await loadConfig(repo)).releaseBranch));
+    if (pr) await closePull(ctx, repo, { ...release, pr }, why);
+  } catch (e) { warnings.push(`${release.pr?.url ?? "its pull request"} may still be open, the human closes it: ${/** @type {Error} */ (e).message}`); }
+  return { release: r, stopped: true, warnings };
 }

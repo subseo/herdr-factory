@@ -67,7 +67,7 @@ Read this part. The factory starts agents that work for hours without you.
 - **`pi` agents have no permission system at all.** Only the hooks guard them.
 - **Prompt injection is a real risk.** Agents read your code, its dependencies and command output. Don't point the factory
   at a repo you don't trust.
-- **It merges into your local `main` by itself** when a job passes its gate and the full check. It never pushes: that is your step.
+- **It merges into your local `main` by itself** (or into a staging branch) when a job passes its gate and its check. It pushes nothing but the branch and the tag of a release you asked for, and it never merges that.
 - **With the autopilot on it finds its own work too**: bugs that reviewers proved and security findings become jobs without a question to you.
 - **It uses many tokens.** Over 122 jobs a job cost about 20 $ on average at API list prices, with a wide spread. I
   run it on subscriptions. Start with one job at a time: `factory config --max-parallel 1`, in a plain shell, after the

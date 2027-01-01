@@ -13,6 +13,8 @@ import { foldersIn, remove, removeOwned, sizeOf } from "./remove.js";
 import { irregularJobDir, jobDirs, jobPaths, worktreeBase } from "./repo.js";
 import { machineChecks } from "./running-checks.js";
 import { readStatus } from "./status-file.js";
+import { isAtWork, isOpen } from "./release-state.js";
+import { isChecking, stagingOf } from "./staging.js";
 import { sweepRam } from "./ram-temp.js";
 import { allLayers, dropLayers, sweepLayers } from "./vm-layers.js";
 import { fitsJob, readOwner, taskPart, tempName, tempRoot } from "./temp-folder.js";
@@ -229,14 +231,17 @@ export async function sweep(ctx, repo, { dryRun = false } = {}) {
     else if (owner.repo === own && !fitsJob(basename(path), owner.job)) result.kept.push({ path, why: `its owner.json names ${owner.job}, which has another number` });
     else if (owner.repo === own) found.push({ path, id: owner.job });
   }
-  const { jobs } = await readBoard(repo);
-  if (!dryRun) await quietly(sweepVmData(ctx, repo, jobs));
+  const board = await readBoard(repo), { jobs, release } = board;
+  // Between two steps nothing of them runs, and their folder is in use all the same.
+  const atWork = [...isChecking(stagingOf(board)) ? ["staging"] : [], ...isOpen(release) && isAtWork(release) ? [`release-${release.version}`] : []];
+  if (!dryRun) await quietly(sweepVmData(ctx, repo, jobs, atWork));
   /** @type {import("./herdr.js").HcTerminal[]|string|null} */
   let live = null;
   for (const { path, id } of found) {
     const job = jobs.find((j) => j.id === id);
     // The check of staging or of a release cleans up itself; what a killed one left goes here, unless one is at work.
     if (!job && isStandIn(id)) {
+      if (atWork.includes(id)) continue;
       const { cleaned, kept } = await cleanJob(ctx, repo, standIn(id, ""), { dryRun, name: basename(path) });
       result.cleaned.push(...cleaned);
       result.kept.push(...kept.filter((k) => k.failed));
@@ -258,10 +263,10 @@ export async function sweep(ctx, repo, { dryRun = false } = {}) {
   return result;
 }
 
-/** @param {Ctx} ctx @param {string} repo @param {Job[]} jobs */
-async function sweepVmData(ctx, repo, jobs) {
+/** @param {Ctx} ctx @param {string} repo @param {Job[]} jobs @param {string[]} atWork checks without a job */
+async function sweepVmData(ctx, repo, jobs, atWork) {
   await sweepLayers(ctx, repo);
-  const open = new Set(jobs.filter((j) => j.stage !== "merged" && j.stage !== "split").map((j) => j.id));
+  const open = new Set([...jobs.filter((j) => j.stage !== "merged" && j.stage !== "split").map((j) => j.id), ...atWork]);
   for (const { job, task } of await allLayers(ctx, repo)) {
     if (!job) continue;
     if (!open.has(job)) await dropLayers(ctx, repo, { job });

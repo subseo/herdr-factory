@@ -17,9 +17,11 @@ const over = (/** @type {any} */ b) => nightDone(b, [], () => false, 3);
 test("a run goes on while a repair may still come, and ends after two that did not help or one that waits for the human", () => {
   const waits = job("001-export", { stage: "merge-queue" }), fix = (/** @type {string} */ id, /** @type {object} */ more) => job(id, { repair: true, ...more });
   assert.equal(over(board([waits])), null);
-  assert.equal(over(board([waits, fix("002-a", { stage: "merged" })])), null);
-  assert.equal(over(board([waits, fix("002-a", { stage: "merged" }), fix("003-b", { stage: "merged" })])), "staging is still red after 2 repairs");
-  assert.equal(over(board([waits, fix("002-a", { stage: "merged" }), fix("003-b", { stage: "merged" })], {})), null, "green again");
+  assert.equal(over(board([waits, fix("002-a", { stage: "merged", mergedAt: "2026-12-10T13:00:00Z" })])), null);
+  assert.equal(over(board([waits, fix("002-a", { stage: "merged", mergedAt: "2026-12-10T13:00:00Z" }), fix("003-b", { stage: "merged", mergedAt: "2026-12-10T13:00:00Z" })])), "staging is still red after 2 repairs");
+  const before = { stage: "merged", mergedAt: "2026-12-10T11:00:00Z" };
+  assert.equal(over(board([waits, fix("002-a", before), fix("003-b", before)])), null, "those mended an earlier red");
+  assert.equal(over(board([waits, fix("002-a", { stage: "merged", mergedAt: "2026-12-10T13:00:00Z" }), fix("003-b", { stage: "merged", mergedAt: "2026-12-10T13:00:00Z" })], {})), null, "green again");
   assert.equal(over(board([waits, fix("002-a", { stage: "needs-human", parked: { why: "?", at: "", stage: "build", waitingFor: null } })])), "staging is red and its repair 002-a waits for the human");
   assert.equal(over(board([waits], { failed: { why: "x", at: "" } })), "the check of staging could not run");
 });

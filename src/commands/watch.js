@@ -18,8 +18,9 @@ import { isJobTerminal, jobNames } from "../names.js";
 import { repoRoot } from "../repo.js";
 import { activeNight, inScope } from "../night.js";
 import { machineChecks } from "../running-checks.js";
-import { isOpen, startRelease } from "../release.js";
-import { startStagingCheck } from "../staging-check.js";
+import { isOpen } from "../release-state.js";
+import { startRelease } from "../release.js";
+import { goOn } from "../staging-check.js";
 import { autopilotStall, EVERY_MS, stallStep, withOwnTurn } from "../stall.js";
 import { findWatch } from "../watch-start.js";
 import { checkDue, queueClosed } from "../staging.js";
@@ -90,8 +91,7 @@ register("watch", {
         const config = await loadConfig(repo);
         if (!board.auto.on && !report && !checkDue(board, config) && !isOpen(board.release) && !board.jobs.some((j) => isActive(j.stage))) return { data: { ended: true }, text: "no active job: factory watch ends" };
         // One that a reboot cut off comes back.
-        const notStarted = await startStagingCheck(ctx, repo);
-        if (notStarted) ctx.err(`factory watch: ${notStarted}`);
+        for (const w of await goOn(ctx, repo)) ctx.err(`factory watch: ${w}`);
         const notReleased = board.release?.why ? null : await startRelease(ctx, repo);
         if (notReleased) ctx.err(`factory watch: ${notReleased}`);
         const live = await hcList(ctx);

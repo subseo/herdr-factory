@@ -2344,7 +2344,7 @@ Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Verglei
 
 - **Alles wird einmal auf Staging geprüft, nicht in jedem Job.** Vorher lief vor jedem Merge das ganze Projekt. Zwei Jobs, die einzeln grün sind, können zusammen trotzdem rot sein. Deshalb prüft die Factory den Commit, der auf Staging wirklich liegt.
 - **Vor dem Merge laufen die berührten Komponenten ganz, nicht nur ausgewählte Tests.** So wird Staging selten rot, und ein roter Schritt hat wenige mögliche Ursachen.
-- **Zwei Schwellen.** Nach 10 Merges wird geprüft, nach 20 ohne grünen Check merged niemand mehr. So blockiert ein langer Check die Jobs nicht, und der Abstand bis zum letzten grünen Stand bleibt trotzdem begrenzt.
+- **Nach 10 Merges ohne grünen Check wartet der nächste.** Läuft der Check aus einem anderen Grund (Ende einer Capability, Nacht), mergen die Jobs solange weiter. So ist ein Fehler nie mehr als 10 Merges alt, wenn er auffällt.
 - **Ist Staging rot, merged nur eine Reparatur, und die braucht `--full`.** Sonst baut jeder weitere Merge auf einem kaputten Stand auf. Die Factory nimmt keinen Merge selbst zurück: Andere Jobs können schon darauf bauen.
 - **Der Check läuft als Programm, nicht als Job.** Er braucht kein Modell. Sein Zustand steht im Board, das nur die CLI schreibt. Die Ergebnisse in `factory/staging/` sind Belege, aus ihnen wird nichts entschieden.
 - **Ein Release prüft ganz von vorn.** Kein altes Ergebnis, kein warmer Build, in VMs eine eigene Grundlage: Sonst würde es nur bestätigen, was die Jobs schon gesagt haben. Ist es rot, gilt Staging deshalb nicht als rot. Die Ursache kann auch in den eigenen
@@ -2353,4 +2353,7 @@ Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Verglei
 - **Der Merge kommt nach Staging zurück, ohne eine Datei zu ändern.** Der neue Commit hat genau die Dateien von Staging und beide Vorgänger. Das geht ohne Checkout, stört also keine offenen Änderungen, und es funktioniert auch nach einem Squash-Merge.
 - **Jeder Schritt schaut zuerst, ob er schon getan ist.** Ein Release dauert Stunden, dazwischen liegen Neustarts. Nach einem Abbruch geht derselbe Befehl weiter.
 - **Der Hook gegen Pushes schützt vor Versehen.** Wirklich sperren kann nur GitHub, und das geht in privaten Repos nicht mit jedem Tarif. `factory doctor` sagt, was fehlt.
-- **Die Nacht gilt erst als fertig, wenn Staging grün ist.** Nach zwei Reparaturen, die nicht geholfen haben, endet sie trotzdem und der Bericht sagt es.
+- **Ist Staging nachts rot, läuft die Nacht weiter, solange eine Reparatur helfen kann.** Sie endet, wenn zwei Reparaturen nicht geholfen haben, eine auf den Menschen wartet oder der Check gar nicht laufen kann. Der Bericht sagt es. Danach wird Staging noch einmal geprüft.
+- **Was der Mensch aus Staging herausnimmt, vergisst die Factory.** Ein roter Commit, den es im Branch nicht mehr gibt, würde sonst für immer blockieren: Kein späterer Commit enthält ihn je.
+- **Ein Release gehört zu dem Repo, für das es begonnen wurde.** Die Adresse steht in einer Datei, die alle Worktrees teilen. Ein falsches `git remote set-url` eines Agents darf kein Ziel für einen Push werden.
+- **Einen Pull Request aus einem Fork hält die Factory nie für ihren eigenen.** Jeder kann dort einen Branch mit demselben Namen haben. Es zählt nur der aus dem Repo selbst mit genau dem geprüften Commit.

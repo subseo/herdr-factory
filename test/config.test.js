@@ -264,11 +264,12 @@ test("staging: off without releaseBranch; the settings and what is wrong in them
   for (const [raw, message] of wrong) assert.throws(() => of(raw), message);
 });
 
-test("weakenedChecks: another branch, another number of merges, a release step that is gone or other; a new one is none", () => {
+test("weakenedChecks: another branch, another number of merges, a release step that is gone, other or new", () => {
   const step = { name: "update", command: "a" }, of = (/** @type {object} */ raw) => validateConfig({ version: 1, mainBranch: "staging", releaseBranch: "main", ...raw });
   const main = of({ release: { steps: [step] } });
-  assert.deepEqual(weakenedChecks(main, of({ release: { steps: [step, { name: "b", command: "b" }] } })), []);
+  assert.deepEqual(weakenedChecks(main, of({ release: { steps: [step] } })), []);
   assert.deepEqual(weakenedChecks(main, of({ release: { steps: [{ ...step, command: "true" }] } })), ["release.steps"]);
+  assert.deepEqual(weakenedChecks(main, of({ release: { steps: [step, { name: "new", command: "true" }] } })), ["release.steps"], "a new one runs on the human's machine");
   assert.deepEqual(weakenedChecks(main, of({ staging: { every: 50 }, release: { steps: [step] } })), ["staging.every"]);
   assert.deepEqual(weakenedChecks(main, of({ mainBranch: "main", releaseBranch: null })), ["mainBranch", "releaseBranch", "release.steps"]);
 });

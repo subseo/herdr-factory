@@ -2,12 +2,13 @@
 import { readBoard } from "../board.js";
 import { register } from "../cli.js";
 import { loadConfig } from "../config.js";
+import { remoteOf } from "../git-remote.js";
 import { FactoryError } from "../errors.js";
 import { assertManager } from "../manager.js";
 import { mainSha, repoRoot } from "../repo.js";
-import { isStaging, sameCode, stagingLines, stagingOf, stagingState, wantCheck } from "../staging.js";
+import { isChecking, isStaging, sameCode, stagingLines, stagingOf, stagingState, wantCheck } from "../staging.js";
 import { BEFORE, STAGING, turnStagingOn } from "../staging-on.js";
-import { isChecking, runStaging, startStagingCheck } from "../staging-check.js";
+import { runStaging, startStagingCheck } from "../staging-check.js";
 
 const USAGE = "factory staging [check | on]";
 
@@ -24,7 +25,8 @@ register("staging", {
   async run(ctx, { positionals }) {
     if (positionals.length) throw new FactoryError(`usage: ${USAGE}`, 2);
     const { repo, config } = await stagingRepo(ctx), board = await readBoard(repo), checking = isChecking(stagingOf(board));
-    return { data: stagingState(board, config, checking), text: stagingLines(board, config, checking).join("\n") };
+    const github = (await remoteOf(ctx, repo, /** @type {string} */ (config.releaseBranch)).catch(() => null))?.github ?? null;
+    return { data: { ...stagingState(board, config, checking), github }, text: [...stagingLines(board, config, checking), ...github ? [`a release goes to ${github}, branch ${config.releaseBranch}`] : []].join("\n") };
   },
 });
 

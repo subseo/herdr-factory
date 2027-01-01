@@ -86,7 +86,7 @@ function behindParked(board, job, seen = new Set()) {
   return !!other && (!!other.parked || behindParked(board, other, seen.add(job.id)));
 }
 
-/** So many repairs of staging may be merged in a run; then the fault is one for the human. */
+/** So many repairs of one red staging may be merged in a run; then the fault is one for the human. */
 const REPAIRS = 2;
 
 /**
@@ -97,7 +97,7 @@ function stagingStuck(board) {
   const { red, failed, running } = stagingOf(board), night = board.night;
   if (failed && !running) return "the check of staging could not run";
   if (!red || !night) return null;
-  const repairs = board.jobs.filter((j) => j.repair && inScope(night, j)), parked = repairs.find((j) => j.parked), merged = repairs.filter((j) => j.stage === "merged").length;
+  const repairs = board.jobs.filter((j) => j.repair && inScope(night, j)), parked = repairs.find((j) => j.parked), merged = repairs.filter((j) => j.stage === "merged" && (j.mergedAt ?? "") > red.at).length;
   if (parked) return `staging is red and its repair ${parked.id} waits for the human`;
   return merged >= REPAIRS ? `staging is still red after ${merged} repairs` : null;
 }

@@ -5,7 +5,8 @@ import { loadConfig } from "../config.js";
 import { FactoryError } from "../errors.js";
 import { oneLine } from "../files.js";
 import { assertManager } from "../manager.js";
-import { beginRelease, isOpen, nextStep, releaseLine, runRelease, stopRelease } from "../release.js";
+import { isOpen, releaseLine } from "../release-state.js";
+import { beginRelease, nextStep, runRelease, stopRelease } from "../release.js";
 import { repoRoot } from "../repo.js";
 import { isStaging } from "../staging.js";
 
@@ -30,7 +31,7 @@ register("release", {
       return { data: release, text: said.join("\n") };
     }
     const { release, warning } = await beginRelease(ctx, repo, version);
-    return { data: { ...release, ...(warning ? { warnings: [warning] } : {}) }, text: [`release ${version} of ${release.sha.slice(0, 7)} has begun: everything is checked from nothing now, in the background. Jobs go on merging; a message comes when it is red or its pull request is there`,
+    return { data: { ...release, ...(warning ? { warnings: [warning] } : {}) }, text: [`release ${version} of ${release.sha.slice(0, 7)} for ${release.github} has begun: everything is checked from nothing now, in the background. Jobs go on merging; a message comes when it is red or its pull request is there`,
       ...warning ? [`warning: ${warning}`] : []].join("\n") };
   },
 });
@@ -53,6 +54,7 @@ register("release stop", {
     if (!why) throw new FactoryError('usage: factory release stop "<why>"', 2);
     const done = await stopRelease(ctx, await managedRepo(ctx), why);
     if (!done) throw new FactoryError("no release is open", 3);
+    if (!done.stopped) throw new FactoryError(done.warnings.join("; "), 3);
     return { data: done, text: [releaseLine(done.release), ...done.warnings.map((w) => `warning: ${w}`)].join("\n") };
   },
 });
@@ -70,7 +72,7 @@ register("release block", {
       b.releaseBlocks = [...b.releaseBlocks ?? [], { n, what, at: ctx.now().toISOString() }];
     });
     const done = await stopRelease(ctx, repo, what);
-    return { data: { n, what, stopped: done?.release.version ?? null }, text: [`${n}. ${what}: no release before factory release unblock ${n}`, ...done ? [releaseLine(done.release), ...done.warnings.map((w) => `warning: ${w}`)] : []].join("\n") };
+    return { data: { n, what, stopped: done?.stopped ? done.release.version : null }, text: [`${n}. ${what}: no release before factory release unblock ${n}`, ...done ? [releaseLine(done.release), ...done.warnings.map((w) => `warning: ${w}`)] : []].join("\n") };
   },
 });
 

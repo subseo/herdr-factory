@@ -300,9 +300,9 @@ export async function runCheck(ctx, about) {
   const isNew = full && !backLine ? [] : came.filter((f) => !untrackedBefore.has(f));
   const cameLine = isNew.length ? `  ${someOf(isNew, 5)} came while the steps ran: commit ${isNew.length === 1 ? "it" : "them"}, or ${ignoreIt}` : null;
   const text = [firstLine(`${prefix}${n}`, { ok, results, later: leftOver, screenshots }),
-    ...stepLines({ results, choices, later: leftOver, config: repoConfig, tasksOf }), ...fixed ? [] : redThereToo(board, repoConfig, data),
+    ...stepLines({ results, choices, later: leftOver, config: repoConfig, tasksOf }), ...fixed ? [] : redThereToo(board, repoConfig, job, data),
     ...cameLine ? [cameLine] : [],
-    ...backLine ? [backLine] : full && !clean ? [`  uncommitted changes in the worktree${named(dirty)}: factory merge does not take this check${foreign.size ? ", no later check reuses its steps" : ""} – commit them${came.length || passed.length ? `, or ${ignoreIt}` : ""}, then run factory check ${id} --full again`]
+    ...backLine ? [backLine] : full && !clean ? [`  uncommitted changes in the worktree${named(dirty)}: factory merge does not take this check${foreign.size ? ", no later check reuses its steps" : ""} – commit them${came.length || passed.length ? `, or ${ignoreIt}` : ""}, then run ${command} again`]
       : foreign.size ? [`  untracked files changed between the steps${named(foreign)}: no later check reuses its steps`] : [],
     `log: ${log}`];
   return { code: ok ? 0 : 1, data, text: text.join("\n") };

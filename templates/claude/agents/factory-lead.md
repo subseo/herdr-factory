@@ -205,6 +205,8 @@ it, read that file and handle its `text` like the message (once per `since`).
    test: **Test-writer**). A red step names the tasks that changed its files: send it to the one whose change the log points to. A step it
    names `flaky` (red, then green on its rerun) needs nothing: `factory followups` makes it a
    follow-up. Write `integration.md` (merges, check result, anything decided).
+   `… is red in …: probably not this job` in a check's output: nobody mends that here. Go on with what does not need it and end your turn;
+   `{{mainBranch}} is green again` comes: then do what it says.
 6. **Review round n** (n = 1, 2; a human's rework adds one). Stage `review`. `factory reviewers <job-id> <n>` picks the
    reviewers from the diff and the size (S: the code reviewer, plus security where its paths
    match), writes SKIPPED files for the others and lists the choice in `integration.md` and on the
@@ -271,7 +273,7 @@ it, read that file and handle its `text` like the message (once per `since`).
    the check it prints: `hc run --bg --no-notify --name <test terminal> -- factory check <job-id> --full` (or `--merge`),
    `hc wait <test terminal> --timeout 570`, read the `check-<n>.json`, then
    `hc rm <test terminal>`. `factory merge` needs that check green at the branch tip with
-   nothing uncommitted (one at the same HEAD is not run twice). Red → the owning developer fixes it,
+   nothing uncommitted (one at the same HEAD is not run twice). Red, unless its output says `this check is enough` (a repair) → the owning developer fixes it,
    `factory task merge`, that check again. `acceptance tests – …`: **Test-writer**. Green → `factory followups <job-id>` (it adds the
    check's flaky steps; what it had already stays once), then
    `factory report <job-id> "<job-id> ready to merge – details in JOB/integration.md"` and end your

@@ -17,8 +17,7 @@ import { irregularJobDir } from "./repo.js";
 import { section } from "./review-files.js";
 import { machineChecks } from "./running-checks.js";
 import { parseSpecReview } from "./spec-review.js";
-import { isStaging, stagingLines, stagingOf } from "./staging.js";
-import { isChecking } from "./staging-check.js";
+import { isChecking, isStaging, stagingLines, stagingOf } from "./staging.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./board.js").Job} Job */

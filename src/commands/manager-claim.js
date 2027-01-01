@@ -12,7 +12,7 @@ import { hcList, herdrSpaces, whereIs } from "../herdr.js";
 import { cleanedLine, sweepBeside } from "../old-data.js";
 import { repoRoot } from "../repo.js";
 import { startRelease } from "../release.js";
-import { startStagingCheck } from "../staging-check.js";
+import { goOn } from "../staging-check.js";
 import { startWatch } from "../watch-start.js";
 
 const USAGE = "factory manager claim [--takeover] [--harness claude|codex]";
@@ -89,8 +89,7 @@ register("manager claim", {
       const noWatch = await startWatch(ctx, repo);
       if (noWatch) warnings.push(noWatch);
     }
-    const notChecked = await startStagingCheck(ctx, repo);
-    if (notChecked) warnings.push(notChecked);
+    warnings.push(...await goOn(ctx, repo));
     const notReleased = await startRelease(ctx, repo);
     if (notReleased) warnings.push(notReleased);
     const swept = await sweepBeside(ctx, repo);

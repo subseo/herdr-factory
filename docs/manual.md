@@ -1768,18 +1768,18 @@ Nothing is ever pushed, but the branch and the tag of a [release](#releases) you
 Without one, jobs merge into the branch you use, and each job checks the whole project before its merge. With a staging branch the whole project is checked there, after several merges,
 and your branch changes only with a release that you merge yourself on GitHub.
 
-**Turning it on.** `factory staging on`, once per project, on your word. It needs a remote, and no open job, no open night run and no uncommitted change under `factory/`. It makes the branch `staging` from
+**Turning it on.** `factory staging on`, once per project, on your word. All jobs must be merged or split, no night run may be on, and no tracked file may have uncommitted changes. It also stops when there is a branch `staging` already or when you changed a file of the kit by hand. It works without a remote, but a release needs one. It makes the branch `staging` from
 where your main checkout stands, switches the checkout to it, and commits `"mainBranch": "staging"` and `"releaseBranch": "main"`. When your local `main` has commits that GitHub does not have, `staging` keeps them and `main` goes back to GitHub's commit
 (the old one stays in `refs/factory/before-staging`). It also puts a hook into `.git/hooks/pre-push` that refuses every push to `main`, yours too; a hook that is already there stays, and the command prints the lines to add.
 Nothing is pushed. Cut off in the middle, the same command goes on. Afterwards start the manager again. `factory doctor` says when the hook is missing, and how to protect the branch on GitHub too.
 
-**Before its merge** a job runs all steps of the components it touches, whole (`factory check <job> --merge`); the other components wait for the check of `staging`. A change to a lockfile, `project.json` or a file of no component still means `--full`.
+**Before its merge** a job runs all steps of the components it touches, whole (`factory check <job> --merge`); the other components wait for the check of `staging`. A file that belongs to no component counts for all of them. A job that changes `factory/project.json` or a `.gitattributes` still runs `--full`.
 
 **The check of staging** runs everything on one commit of `staging`, in a worktree of its own, in the background and without an agent: after `staging.every` merges (10), when all features of a capability are merged, and before and after a night run. Jobs go on
-merging meanwhile. After twice as many merges without a green check no job merges until it is green. A capability is `done` only when this check is green. `factory staging` shows where it stands, `factory staging check` starts it now. Its results are in `factory/staging/`.
+merging meanwhile, until as many merges as `staging.every` have no green check behind them: then the next one waits for it. A capability is `done` only when this check is green. `factory staging` shows where it stands, `factory staging check` starts it now. Its results are in `factory/staging/`.
 
 **When it is red,** only a repair merges: a job the manager starts with `factory job new --repair`, which needs no free slot and runs `--full` before its merge. The manager gets the red steps with the merges since the last green check.
-The check of another job that fails on the same step says that `staging` is red there. A step that failed by chance: `factory staging check` runs everything again.
+The check of another job that fails on the same step says that `staging` is red there. A step that failed by chance, or a merge you took out of `staging` yourself (`git reset`): `factory staging check` runs everything again. Jobs that are red only for this reason wait, and their leads hear when `staging` is green again.
 
 ### Releases
 
@@ -1787,9 +1787,9 @@ On your word, such as "release 1.4.0", the manager runs `factory release 1.4.0`.
 
 1. The commit `staging` has now is checked from nothing: no result of an earlier check, no warm build, in microVMs a base of its own, and then your `release.steps`. Jobs go on merging.
 2. Green: the commit is pushed as `release/1.4.0`, and a pull request to `main` opens. It lists what to look at by hand, what was not checked, the jobs, the capabilities, the steps and the changes of checks you approved. Red: nothing is pushed and the release is over; a job mends it, then you release the same version again.
-3. You look at it and merge it with "Create a merge commit". Tell the manager: `factory release` compares `main` with what was checked, tags the merge `v1.4.0`, pushes the tag and brings the merge back into `staging`. When `main` has other files than the ones that were checked, it tags nothing and names them.
+3. You look at it and merge it with "Create a merge commit". Tell the manager: `factory release` compares `main` with what was checked, tags the merge `v1.4.0`, pushes the tag and brings the merge back into `staging`. When `main` has other files than the ones that were checked, it tags nothing, names them and ends the release.
 
-`factory release` without a version shows where it stands and does the next step, also after a restart. `factory release stop "<why>"` ends it and closes the pull request. `factory release block "<what>"` notes something that must be mended before any release.
+`factory release` without a version shows where it stands and does the next step, also after a restart. `factory release stop "<why>"` ends it and closes the pull request; one you have merged already cannot be stopped, only finished. A release belongs to the GitHub repo it was begun for (`factory staging` names it): when the address of the remote is another one later, nothing is pushed. `factory release block "<what>"` notes something that must be mended before any release.
 A night run starts and continues no release.
 
 `release.steps` are checks that only a release runs: an installation, an update from the last version, more themes and sizes. Each is a name and a command, with the version in `$FACTORY_RELEASE_VERSION` and the commit of the last release in `$FACTORY_RELEASE_BASE`:
@@ -1893,7 +1893,7 @@ A **parked** job waits for you with one question and frees its slot; the other j
 takes the recommended way where no document answers. It still parks deleting or migrating data, rights and security, a
 public interface, cost, and what contradicts your request. No flag lets it weaken a check, approve an ESCALATE or push.
 
-**The morning.** The run ends when every line is merged or parked, at `--until`, or with `/factory night stop`; the
+**The morning.** The run ends when every line is merged or parked, at `--until`, or with `/factory night stop`. With [a staging branch](#a-staging-branch) also when its check cannot run, when a repair is parked, or when it is still red after two repairs. The
 autopilot then goes back to what it was. `/factory night report` shows one list (also in
 `factory/night/<date>/report.md`): merged jobs, fill jobs, what waits for you, processes that ended runs [left running](#what-runs-on-this-machine)
 (`## Still running`; `factory checks` shows which still do), each decision with its reason, assumptions you can still

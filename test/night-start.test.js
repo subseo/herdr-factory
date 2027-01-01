@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { LINES, QUESTIONS, RUN, nightRepo } from "./helpers/night.js";
+import { git } from "./helpers/git-repo.js";
 import { sends } from "./helpers/job-setup.js";
 
 const job = (/** @type {string} */ id, /** @type {object} */ o = {}) =>
@@ -208,4 +209,16 @@ test("a new run takes over a fill job that still works", async () => {
   s.setBoard((b) => { b.jobs = [job("001-old", { fill: true, night: "2026-12-09" })]; });
   await s.start("cap-a");
   assert.deepEqual([s.job("001-old").fill, s.job("001-old").night, s.board().night.only], [undefined, RUN, undefined]);
+});
+
+test("night start in a project with staging asks for a check of staging, so that the night starts from a green one", async () => {
+  const s = await nightRepo();
+  s.questions();
+  s.files({ "factory/project.json": JSON.stringify({ ...JSON.parse(s.read("factory/project.json")), mainBranch: "staging", releaseBranch: "main" }) });
+  git(s.repo, "switch", "-q", "-c", "staging");
+  git(s.repo, "commit", "-qam", "staging");
+  const r = await s.run("night", "start", "cap-a", "--until", "07:00", "--anyway", "the hook can wait");
+  assert.equal(r.code, 0, r.err);
+  assert.equal(typeof s.board().staging?.wanted?.why, "string");
+  assert.equal(r.c.calls.filter((/** @type {any} */ x) => x.cmd === "hc" && x.args[0] === "run" && x.args.some((/** @type {string} */ a) => a.startsWith("staging-"))).length, 1);
 });

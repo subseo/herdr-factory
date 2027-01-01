@@ -3,15 +3,18 @@
 import { posix } from "node:path";
 import { componentsFor, isCut, stepKey, stepsFor } from "./affected.js";
 import { updateBoard, readBoard } from "./board.js";
+import { numbers, readResult } from "./check-partial.js";
 import { mainConfigAt } from "./check-changes.js";
 import { ACCEPTANCE } from "./test-tasks.js";
 import { loadConfig } from "./config.js";
 import { oneLine, someOf } from "./files.js";
 import { LATER } from "./later.js";
-import { git, mainSha } from "./repo.js";
-import { isOpen, releaseLine } from "./release.js";
+import { isGone } from "./process-id.js";
+import { git, jobPaths, mainSha } from "./repo.js";
+import { isOpen, releaseLine } from "./release-state.js";
 import { tellLead } from "./restart.js";
 import { namedSteps } from "./step-times.js";
+import { stepName } from "./time-spent.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./board.js").Board} Board */
@@ -25,6 +28,9 @@ export const isStaging = (config) => config.releaseBranch !== null;
 
 /** @param {Pick<Board, "staging">} board @returns {Staging} */
 export const stagingOf = (board) => ({ merges: [], green: null, red: null, wanted: null, asked: 0, running: null, failed: null, ...board.staging });
+
+/** Is the program of this board at work? One nobody can judge (from a sandbox) is. @param {Staging} staging */
+export const isChecking = ({ running }) => running !== null && isGone(/** @type {any} */ (running.id)) !== true;
 
 /** Inside the board's lock: changes what the board says about staging. @param {Board} b @param {(s: Staging) => void} fn */
 export function change(b, fn) {
@@ -44,11 +50,11 @@ export function stagingLines(board, config, checking) {
   const s = stagingState(board, config, checking), name = config.mainBranch;
   return [
     `${name}: ${s.green ? `green at ${s.green.sha.slice(0, 7)} (${s.green.check}, ${s.green.at.slice(0, 16)})` : "no green check yet"}, ${s.merges} of ${s.every} merges since then`,
-    ...s.red ? [`${name} is red at ${s.red.sha.slice(0, 7)} (${s.red.check}): ${s.red.steps.map((st) => `${oneLine(st.component ?? "repo")} ${st.kind}`).join(", ")} – only a repair merges (factory job new --repair)`] : [],
+    ...s.red ? [`${name} is red at ${s.red.sha.slice(0, 7)} (${s.red.check}): ${s.red.steps.map(stepName).join(", ")} – only a repair merges (factory job new --repair)`] : [],
     ...s.closed === "limit" ? ["no job merges before the next green check"] : [],
     ...s.checking ? [`a check runs${s.checking.sha ? ` at ${s.checking.sha.slice(0, 7)}` : ""}`] : s.due ? [`a check is due: ${s.due}`] : [],
     ...s.failed && !s.checking ? [`the last check could not run: ${oneLine(s.failed.why)} – factory staging check starts it again`] : [],
-    ...isOpen(s.release ?? undefined) ? [releaseLine(/** @type {import("./board.js").Release} */ (s.release))] : [],
+    ...isOpen(s.release) ? [releaseLine(s.release)] : [],
     ...s.releaseBlocks.map((b) => `no release before: ${b.n}. ${oneLine(b.what)}`),
   ];
 }
@@ -57,9 +63,9 @@ export function stagingLines(board, config, checking) {
  *  @returns {{text: string, tone: "error"|"warning"|"info"}|null} */
 export function stagingNote(board, config, checking) {
   const s = stagingState(board, config, checking), name = config.mainBranch;
-  if (s.red) return { tone: "error", text: `${name} red: ${someOf(s.red.steps.map((st) => `${oneLine(st.component ?? "repo")} ${st.kind}`), 3)} – only a repair merges` };
+  if (s.red) return { tone: "error", text: `${name} red: ${someOf(s.red.steps.map(stepName), 3)} – only a repair merges` };
   if (s.failed && !s.checking) return { tone: "error", text: `the check of ${name} could not run: ${oneLine(s.failed.why)}` };
-  if (isOpen(s.release ?? undefined)) return { tone: s.release?.state === "open" ? "warning" : "info", text: releaseLine(/** @type {import("./board.js").Release} */ (s.release)) };
+  if (isOpen(s.release)) return { tone: s.release.state === "open" ? "warning" : "info", text: releaseLine(s.release) };
   return s.closed ? { tone: "warning", text: `${s.merges} merges wait for the check of ${name}` } : null;
 }
 
@@ -77,12 +83,15 @@ export function leftRed(board, job, last) {
   return still.every((st) => known.has(stepKey(st))) && red.steps.some((st) => green.has(stepKey(st)) && !keys.has(stepKey(st))) ? still : null;
 }
 
-/** What a job's check says about a step that is red on staging too. @param {Pick<Board, "staging">} board @param {ProjectConfig} config @param {Result} result @returns {string[]} */
-export function redThereToo(board, config, result) {
+/** What a job's check says about a step that is red on staging too. @param {Pick<Board, "staging">} board @param {ProjectConfig} config @param {Pick<Job, "repair">} job @param {Result} result @returns {string[]} */
+export function redThereToo(board, config, job, result) {
   const { red } = stagingOf(board);
   if (!isStaging(config) || !red) return [];
-  const known = new Set(red.steps.map(stepKey));
-  return redSteps(result).filter((st) => known.has(stepKey(st))).map((st) => `  ${config.mainBranch} is red in ${oneLine(st.component ?? "repo")} ${st.kind} since ${red.sha.slice(0, 7)}: probably not this job`);
+  const known = new Set(red.steps.map(stepKey)), there = redSteps(result).filter((st) => known.has(stepKey(st))).map(stepName), branch = config.mainBranch;
+  if (!there.length) return [];
+  if (!job.repair) return [`  ${branch} is red in ${there.join(", ")} since ${red.sha.slice(0, 7)}: probably not this job`];
+  return [leftRed(board, job, result) ? `  this repair mended a step of ${branch} and leaves ${there.join(", ")} red, as ${branch} is: this check is enough, the rest is another repair's`
+    : `  ${branch} is red in ${there.join(", ")}: this repair has to mend it`];
 }
 
 /** Why a check of everything is due, null: it is not. While it is red only a repair or the human's word starts one: the same commit would be red again.
@@ -128,15 +137,17 @@ export const filesOf = async (ctx, repo, main, tip) =>
 /**
  * Did this check run enough for the merge? What the result says of its components counts for nothing: any agent can write there. So its steps are held against
  * those the diff needs, whole and on this very code.
- * @param {Ctx} ctx @param {string} repo @param {{config: ProjectConfig, job: Job, tip: string, changed: string[], last: Record<string, unknown>}} merge @returns {Promise<string|null>} what is missing
+ * @param {Ctx} ctx @param {string} repo @param {{config: ProjectConfig, job: Job, tip: string, changed: string[], last: Record<string, unknown>, left: import("./board.js").Red["steps"]|null}} merge `left`: leftRed @returns {Promise<string|null>} what is missing
  */
-export async function missingSteps(ctx, repo, { config, job, tip, changed, last }) {
-  if (last.full === true) return null;
-  if (mergeCheck(config, job, changed).flag === "--full") return "the check of everything";
+export async function missingSteps(ctx, repo, { config, job, tip, changed, last, left: mayStay }) {
+  const full = last.full === true;
+  if (full && !isStaging(config)) return null;
+  if (!full && mergeCheck(config, job, changed).flag === "--full") return "the check of everything";
   const own = await mainConfigAt(ctx, repo, tip) ?? config;
+  const left = new Set((mayStay ?? []).map(stepKey));
   const green = new Set(namedSteps(last.steps).filter((st) => st.code === 0 && !st.byKey && !isCut(st)).map(stepKey));
-  const missing = stepsFor(own, componentsFor(own, changed), { full: false }).filter((st) => st.kind !== "setup" && !green.has(stepKey(st)));
-  return missing.length ? [...new Set(missing.map((st) => `${st.component ?? "repo"} ${st.kind}`))].join(", ") : null;
+  const missing = stepsFor(own, componentsFor(own, changed), { full }).filter((st) => st.kind !== "setup" && !green.has(stepKey(st)) && !left.has(stepKey(st)));
+  return missing.length ? [...new Set(missing.map(stepName))].join(", ") : null;
 }
 
 /** What a merge, a triage or a done capability writes: no check reads it. @param {string} file */
@@ -179,10 +190,12 @@ export const addMerge = (b, job, sha) => change(b, (s) => {
  * @param {Ctx} ctx @param {string} repo @param {{sha: string, check: string, n?: number}} about `n`: the wish (Staging.wanted) this check answers @returns {Promise<void>}
  */
 export async function noteGreen(ctx, repo, { sha, check, n }) {
-  const before = stagingOf(await readBoard(repo));
+  const before = stagingOf(await readBoard(repo)), tip = await mainSha(ctx, repo, (await loadConfig(repo)).mainBranch), isThere = await isIn(ctx, repo, sha, tip);
+  // What the human took out of the branch (git reset) is gone: no later commit will ever hold it, so it would stay for good.
+  const isOver = async (/** @type {string} */ old) => (isThere && await isIn(ctx, repo, old, sha)) || !await isIn(ctx, repo, old, tip);
   const held = new Set();
-  for (const m of before.merges) if (await isIn(ctx, repo, m.sha, sha)) held.add(m.sha);
-  const isNewer = !before.green || await isIn(ctx, repo, before.green.sha, sha), heals = before.red !== null && await isIn(ctx, repo, before.red.sha, sha);
+  for (const m of before.merges) if (await isOver(m.sha)) held.add(m.sha);
+  const isNewer = isThere && (!before.green || await isOver(before.green.sha)), heals = isThere && before.red !== null && await isOver(before.red.sha);
   const at = ctx.now().toISOString();
   await updateBoard(repo, (b) => change(b, (s) => {
     s.merges = s.merges.filter((m) => !held.has(m.sha));
@@ -190,6 +203,20 @@ export async function noteGreen(ctx, repo, { sha, check, n }) {
     if (heals && s.red?.sha === before.red?.sha) s.red = null;
     if (s.wanted && s.wanted.n === n) s.wanted = null;
   }));
+  if (heals && before.red) await tellWaiting(ctx, repo, before.red);
+}
+
+/** The jobs whose last check is red only where staging was: nobody mended that there, and their leads wait. Those in the merge queue hear it with their turn.
+ *  @param {Ctx} ctx @param {string} repo @param {import("./board.js").Red} red */
+async function tellWaiting(ctx, repo, red) {
+  const config = await loadConfig(repo), known = new Set(red.steps.map(stepKey)), text = `${config.mainBranch} is green again`;
+  for (const job of (await readBoard(repo)).jobs.filter((j) => !["queued", "merged", "split", "merge-queue", "merging"].includes(j.stage) && !j.repair)) {
+    const dir = jobPaths(repo, "", job.id).dir, n = (await numbers(dir, "check-")).at(-1), last = n === undefined ? null : await readResult(posix.join(dir, `check-${n}.json`)).catch(() => null);
+    const still = last && last.ok !== true ? redSteps(last) : [];
+    if (!still.length || !still.every((st) => known.has(stepKey(st)))) continue;
+    const warning = await tellLead(ctx, repo, job.id, `${text}: factory job rebase ${job.id}, then its check again`);
+    if (warning) ctx.err(warning);
+  }
 }
 
 /**
@@ -198,7 +225,9 @@ export async function noteGreen(ctx, repo, { sha, check, n }) {
  * @returns {Promise<{red: boolean, warnings: string[]}>} `red`: false: a later commit is green already
  */
 export async function noteRed(ctx, repo, { n, ...red }) {
-  const { green } = stagingOf(await readBoard(repo)), isOver = green !== null && await isIn(ctx, repo, red.sha, green.sha);
+  const { green } = stagingOf(await readBoard(repo)), tip = await mainSha(ctx, repo, (await loadConfig(repo)).mainBranch);
+  // The human may have taken the commit out of the branch meanwhile.
+  const isOver = !await isIn(ctx, repo, red.sha, tip) || (green !== null && await isIn(ctx, repo, green.sha, tip) && await isIn(ctx, repo, red.sha, green.sha));
   /** @type {string[]} */
   let back = [];
   await updateBoard(repo, (b) => {

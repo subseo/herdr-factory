@@ -165,7 +165,7 @@ export async function checkInVms(ctx, { vm, main: readable, board, prefix, since
     const { cpu, cores } = ctx.machine(), data = { n, place: "vm", system, machine: { cpu, cores }, ...gradeOf(about), waitedMs: ran.waitedMs, components, steps: results.map((r) => { const tasks = tasksOf(r); return tasks ? { ...r, tasks } : r; }), ...(leftOver.length ? { later: leftOver } : {}),
       ...(ran.notRun.length ? { notRun: ran.notRun } : {}), ...(ran.stray.length ? { stray: ran.stray } : {}), ok, flaky: results.filter((r) => r.flaky).map((r) => r.command), head, clean, left: [], tree, dir, ...ofCode, shots, log, screenshots };
     await writeResult(jobDir, prefix, data);
-    const text = [firstLine(`${prefix}${n}`, { ok, results, later: leftOver, screenshots }), ...stepLines({ results, choices, later: leftOver, config: repoConfig, tasksOf, notRun: ran.notRun }), ...fixed ? [] : redThereToo(board, repoConfig, data), ...strayLines(ran.stray), ...ok ? [] : ignoredLines(await onlyHere(ctx, dir)),
+    const text = [firstLine(`${prefix}${n}`, { ok, results, later: leftOver, screenshots }), ...stepLines({ results, choices, later: leftOver, config: repoConfig, tasksOf, notRun: ran.notRun }), ...fixed ? [] : redThereToo(board, repoConfig, job, data), ...strayLines(ran.stray), ...ok ? [] : ignoredLines(await onlyHere(ctx, dir)),
       ...full && !clean ? [`  uncommitted changes in the worktree${dirty.length ? ` (${someOf(dirty, 5)})` : ""}: factory merge does not take this check – commit them, then run ${command} again`] : [],
       `log: ${log}`];
     return { code: ok ? 0 : 1, data, text: text.join("\n") };

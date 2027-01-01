@@ -60,8 +60,15 @@ export async function settleCaps(ctx, repo) {
       const path = `factory/capabilities/${id}.md`, own = lines.filter((l) => l.cap === id && l.jobId).map((l) => `factory/history/${l.jobId}`);
       const seen = green !== null && (await Promise.all(own.map((p) => ctx.run("git", ["cat-file", "-e", `${green.sha}:${p}`], { cwd: repo })))).every((r) => r.code === 0);
       const inGit = await ctx.run("git", ["show", `HEAD:${path}`], { cwd: repo });
-      // A document nobody has committed is not ours to commit.
-      if (!seen || inGit.code !== 0 || parseCap(inGit.stdout).status === "done") { waits.push(id); continue; }
+      // A document nobody has committed is not ours to commit, and no check changes that.
+      if (inGit.code !== 0) continue;
+      if (parseCap(inGit.stdout).status === "done") {
+        // An edit of the human's, or the file did not follow its commit.
+        const local = await readPlainText(capPath(repo, id));
+        if (local !== null) await writeTextAtomic(capPath(repo, id), setStatus(local, "done"));
+        continue;
+      }
+      if (!seen) { waits.push(id); continue; }
       const text = setStatus(inGit.stdout, "done"), file = capPath(repo, id), local = await readPlainText(file);
       await commitText(ctx, repo, path, text, `factory: capability ${id} done`);
       // An edit nobody has committed stays in the working tree; only its Status line follows.

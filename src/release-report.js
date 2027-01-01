@@ -6,8 +6,6 @@ import { cut, oneLine } from "./files.js";
 import { newDecisions } from "./decisions.js";
 import { manualLines } from "./questions.js";
 import { git } from "./repo.js";
-import { namedSteps } from "./step-times.js";
-import { stepName } from "./time-spent.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 
@@ -16,7 +14,7 @@ export const MAX_TEXT = 60_000;
 const MAX_LINE = 400;
 
 /** One line of somebody's text as plain text on GitHub. @param {unknown} text */
-export const plain = (text) => cut(oneLine(text).trim(), MAX_LINE).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replace(/[`*_[\]\\|~]/g, "\\$&").replace(/@/g, "@\u200b").replace(/#(?=\d)/g, "#\u200b").replace(/\b(https?):\/\//gi, "$1:\u200b//");
+export const plain = (text) => cut(oneLine(text).replace(/\p{Cf}/gu, "").trim(), MAX_LINE).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replace(/[`*_[\]\\|~]/g, "\\$&").replace(/@/g, "@\u200b").replace(/#(?=\d)/g, "#\u200b").replace(/\b(GH)-(?=\d)/gi, "$1\u200b-").replace(/\b(www)\./gi, "$1\u200b.").replace(/:\/\//g, ":\u200b//");
 
 /** @param {Ctx} ctx @param {string} repo @param {string} rev @param {string} path @returns {Promise<string>} "" when it is not there */
 const fileAt = async (ctx, repo, rev, path) => { const r = await ctx.run("git", ["cat-file", "blob", `${rev}:${path}`], { cwd: repo }); return r.code === 0 ? r.stdout : ""; };
@@ -38,10 +36,10 @@ async function doneCaps(ctx, repo, rev) {
 }
 
 /**
- * @param {Ctx} ctx @param {string} repo @param {import("./board.js").Board} board @param {import("./board.js").Release} release @param {Record<string, any>} check its result
+ * @param {Ctx} ctx @param {string} repo @param {import("./board.js").Board} board @param {import("./board.js").Release} release
  * @returns {Promise<string>}
  */
-export async function releaseText(ctx, repo, board, release, check) {
+export async function releaseText(ctx, repo, board, release) {
   const { base, sha, version } = release, ids = await jobsIn(ctx, repo, base, sha), config = await mainConfigAt(ctx, repo, sha);
   /** @type {string[]} */ const jobs = [];
   /** @type {string[]} */ const approved = [];
@@ -54,10 +52,10 @@ export async function releaseText(ctx, repo, board, release, check) {
       ...manualLines(await fileAt(ctx, repo, sha, `${dir}/decision.md`)).map((l) => `${id}: ${plain(l)}`));
   }
   const before = new Set(await doneCaps(ctx, repo, base)), caps = (await doneCaps(ctx, repo, sha)).filter((c) => !before.has(c)).map(plain);
-  const ran = namedSteps(check.steps).map((st) => `${plain(typeof st.name === "string" ? st.name : stepName(st))}: ${st.code === 0 ? "green" : "red"}${typeof st.seconds === "number" ? `, ${Math.max(1, Math.round(st.seconds / 60))} min` : ""}`);
+  const ran = (release.steps ?? []).map((st) => `${plain(st.name)}: ${st.code === 0 ? "green" : "red"}${typeof st.seconds === "number" ? `, ${st.seconds < 60 ? "under 1" : Math.round(st.seconds / 60)} min` : ""}`);
   const decisions = (await newDecisions(ctx, repo, base, sha)).map((d) => plain(d.replace(/^#+\s*/, "")));
   const extra = config?.release.steps.length ?? 0;
-  const head = [`Release ${version} of commit ${sha}, which was checked as a whole (${release.check}${check.place === "vm" ? ", in fresh microVMs" : ""}).`, "",
+  const head = [`Release ${version} of commit ${sha}, which was checked as a whole (${release.check}${release.place === "vm" ? ", in fresh microVMs" : ""}).`, "",
     "**Merge it with \"Create a merge commit\".** Then say so to the manager: it tags the merge and brings it back into the staging branch.", ""];
   /** @type {[string, string[]][]} */
   const parts = [["Look at by hand", byHand], ["Not checked", extra ? [] : ["installation, update from the last release, other themes and sizes (this project has no release.steps)"]], ["Jobs", jobs], ["Capabilities done", caps],

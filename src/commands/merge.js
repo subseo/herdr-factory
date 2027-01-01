@@ -267,14 +267,15 @@ async function onlySettings(ctx, repo, a, b) {
  * settings in factory/project.json (onlySettings). git merges them, and the job's green
  * check still holds, so no rebase is needed.
  * @param {import("../ctx.js").Ctx} ctx @param {string} repo @param {string} tip @param {string} main
+ * @param {boolean} isNoted a capability is done in a commit of its own (src/cap-done.js)
  */
-async function onlyBacklogAhead(ctx, repo, tip, main) {
+async function onlyBacklogAhead(ctx, repo, tip, main, isNoted) {
   // With two of them (branches merged by hand) the diff from one says nothing about what git merge does.
   const [base, another] = (await ctx.run("git", ["merge-base", "--all", tip, main], { cwd: repo })).stdout.trim().split("\n");
   if (!base || another) return false;
   const files = (await git(ctx, ["-c", "core.quotePath=false", "diff", "--name-only", "-z", base, main], repo)).split("\0").filter(Boolean);
   // No file: main changed something and took it back (a queue clicked once around).
-  if (!files.every((f) => ["factory/backlog.md", LATER, "factory/project.json"].includes(f) || f.startsWith("factory/capabilities/"))) return false;
+  if (!files.every((f) => ["factory/backlog.md", LATER, "factory/project.json"].includes(f) || (isNoted && f.startsWith("factory/capabilities/")))) return false;
   return !files.includes("factory/project.json") || onlySettings(ctx, repo, base, main);
 }
 
@@ -401,7 +402,7 @@ register("merge", {
       if (open.length) throw new FactoryError(`${id} changes checks the human has not approved (${open.join(", ")}): `
         + `factory hold ${id} escalate, the human decides`, 3, { checkChanges: open });
       const behind = (await ctx.run("git", ["merge-base", "--is-ancestor", main, tip], { cwd: repo })).code !== 0
-        && !(await onlyBacklogAhead(ctx, repo, tip, main));
+        && !(await onlyBacklogAhead(ctx, repo, tip, main, isStaging(config)));
       if (behind) throw await refuse(`${id} is behind ${config.mainBranch}: the lead rebases`, { behind: true });
       // The gate ran before the rebase: a conflict solved in a test file, or main's own change to it, is no
       // version the test-writer has seen.
@@ -425,8 +426,8 @@ register("merge", {
       const fullOk = (!!last?.ok || left !== null) && last?.head === tip, dirty = fullOk && last?.clean !== true;
       if (dirty) throw await refuse(`no green ${what} at ${tip.slice(0, 7)} without uncommitted changes: the lead commits them `
         + `and runs ${command}`, { dirty: true });
-      if (!fullOk) throw await refuse(`no green ${what} at ${tip.slice(0, 7)}: the lead runs ${command}`, {});
-      const missing = last && await missingSteps(ctx, repo, { config, job, tip, changed, last });
+      if (!fullOk) throw await refuse(`no green ${what} at ${tip.slice(0, 7)}: the lead runs ${command}${job.repair ? " (a step is green only when everything wrong in it is mended)" : ""}`, {});
+      const missing = last && await missingSteps(ctx, repo, { config, job, tip, changed, last, left });
       if (missing) throw await refuse(`check-${last.n} does not cover ${missing}: the lead runs ${command}`, { missing });
     }
 

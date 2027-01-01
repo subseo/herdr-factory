@@ -1,7 +1,7 @@
 // The checks without a job and --merge in microVMs (the fake msb of test/helpers/fake-msb.mjs).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/cli.js";
 import { allLayers, layersOf } from "../src/vm-layers.js";
@@ -39,7 +39,7 @@ test("a release builds a base of its own at its commit; nobody else starts from 
   assert.equal(starts(from)[0], "image", "from nothing, though there is a base of the same settings");
   assert.match(readFileSync(r.log, "utf8"), /^v=1\.0\.0$/m);
   assert.deepEqual((await allLayers(s.ctx(), s.repo)).map((l) => l.name).sort(), before.sort(), "its own base is gone, the others are there");
-  assert.equal(existsSync(join(s.wt, "factory-release-1.0.0")), false);
+  assert.deepEqual(readdirSync(s.wt).filter((f) => f.startsWith("factory-release")), []);
   commit(s.jobWt, { "src/types.ts": "d\n" });
   const now = msb.calls().length;
   await s.check(["--merge"]);

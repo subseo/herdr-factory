@@ -142,7 +142,10 @@ import { withLock } from "./lock.js";
  * @property {string} base the release branch's commit on GitHub when it began
  * @property {"check"|"checked"|"open"|"merged"|"done"|"red"|"stopped"} state
  * @property {string} at when it began; tells two releases of one version apart
+ * @property {string} github owner/repo: the one the human named it for
  * @property {string} [check] its result in factory/release/<version>/
+ * @property {{name: string, code: number, seconds?: number}[]} [steps] what the green check ran: for the pull request, a file there can be changed
+ * @property {"vm"|null} [place] where it ran
  * @property {{number: number, url: string}} [pr]
  * @property {string} [commit] the merge on GitHub
  * @property {string} [why] of an end, or why it could not go on

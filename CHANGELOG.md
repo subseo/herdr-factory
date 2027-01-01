@@ -13,13 +13,13 @@ Jobs can merge into a staging branch that is checked as a whole now and then, in
 
 ### Before you update
 
-- Nothing changes in a project until you turn staging on. To do that, merge or drop all open jobs, then let the manager run `factory staging on`, and start the manager again.
+- Nothing changes in a project until you turn staging on. To do that, let all open jobs merge, then let the manager run `factory staging on`, and start the manager again.
 - A release needs the program `gh`, logged in, and a repo on GitHub.
 
 ### New
 
 - `factory staging on` moves the jobs of a project to a branch `staging`. Your main branch then changes only with a release. A hook in your checkout refuses pushes to the main branch, yours too. See [A staging branch](docs/manual.md#a-staging-branch).
-- With staging, a job runs all steps of the components it touches before its merge (`factory check <job> --merge`). Before, every job ran the whole project. The whole staging branch is checked in the background after 10 merges (`staging.every`), when a capability is complete and around a night run.
+- With staging, a job runs all steps of the components it touches before its merge (`factory check <job> --merge`). Before, every job ran the whole project. The whole staging branch is checked in the background after 10 merges (`staging.every`), when a capability is complete and around a night run. The next merge waits when 10 merges have no green check behind them.
 - When that check is red, the manager hears the steps and the merges that may have caused it, and only a repair (`factory job new --repair`) merges until it is green. A capability counts as done only after a green check.
 - `factory release <version>` checks the staging branch from nothing, pushes it as `release/<version>` and opens a pull request that says what to look at by hand and what was not checked. After you merged it, `factory release` tags it. See [Releases](docs/manual.md#releases).
 - `release.steps` in `factory/project.json`: checks that only a release runs, such as an update from the last version.

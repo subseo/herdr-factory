@@ -15,8 +15,7 @@ import { newJobPreset, readPresetsSafe } from "../presets.js";
 import { openQuestions } from "../questions.js";
 import { repoRoot } from "../repo.js";
 import { duration, measuredSteps, MIN_RUNS } from "../step-queue.js";
-import { isStaging, stagingNote, stagingOf } from "../staging.js";
-import { isChecking } from "../staging-check.js";
+import { isChecking, isStaging, stagingNote, stagingOf } from "../staging.js";
 import { readUserSettings } from "../user-settings.js";
 import { vmPage } from "../vm-page.js";
 
