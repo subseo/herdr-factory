@@ -93,7 +93,7 @@ export async function runInVms(ctx, plan) {
   const build = async () => {
     const keys = setupKeys(config, await code.files()), has = full ? {} : held.layer.setups, asked = steps.filter((st) => st.kind === "setup"), gates = steps.filter((st) => st.kind === "gate");
     // The repo's gate may need the tools of every component, also of one the check has no step of.
-    const setups = staleSetups(config, has, keys).filter((st) => gates.some((g) => g.component === null) || steps.some((own) => own.component === st.component));
+    const setups = staleSetups(config, has, keys).filter((st) => full || gates.some((g) => g.component === null) || steps.some((own) => own.component === st.component));
     for (const step of asked) if (!setups.some((st) => st.component === step.component)) await finish({ ...step, ...about, code: 0, seconds: 0, reused: "the layer" });
     const all = [...setups, ...gates, ...buildSteps(config, steps.filter(isTest).map((st) => st.component))];
     if (!all.length) return held;

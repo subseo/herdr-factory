@@ -171,6 +171,17 @@ test("AC15b --full takes no green of a check that did not run every setup", asyn
   assert.equal(step((await s.check()).r, "test").reused, `check-${whole.n}`, "a smaller check takes what the whole one found");
 });
 
+test("AC15b a second --full runs every setup again while anything still runs: another component may read what it makes", async () => {
+  const web = { paths: ["web/**"], test: "! grep -q broken built/client.txt" };
+  const config = core({ paths: ["src/**"], setup: "mkdir -p built; cp schema.txt built/client.txt" }), all = { ...config, components: { ...config.components, web } };
+  const s = await vmJob(all, { files: { "schema.txt": "fine\n", "web/a.js": "a\n" } });
+  commit(s.jobWt, { "schema.txt": "broken\n" });
+  const reds = (/** @type {any} */ r) => r.steps.filter((/** @type {any} */ st) => st.code !== 0).map((/** @type {any} */ st) => `${st.component} ${st.kind}`);
+  assert.deepEqual(reds((await s.check(["--full"], 1)).r), ["web test"]);
+  const { r } = await s.check(["--full"], 1);
+  assert.deepEqual([reds(r), r.steps.find((/** @type {any} */ st) => st.component === "core" && st.kind === "test").reused], [["web test"], "check-1"]);
+});
+
 test("AC4 a setup script without a dot in its name counts too", async () => {
   const s = await vmJob(core({ setup: "sh bin/setup" }), { files: { "bin/setup": "true\n" } });
   commit(s.jobWt, { "bin/setup": "exit 9\n" });

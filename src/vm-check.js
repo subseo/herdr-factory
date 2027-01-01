@@ -98,8 +98,9 @@ export async function checkInVms(ctx, { vm, main: readable, board, prefix, since
       reused.set(stepKey(step), { ...source.cut ? step : asWhole(step), place: "vm", layer: /** @type {StepResult["layer"]} */ (source.layer), ...(source.allSetups ? { allSetups: source.allSetups } : {}), system, code: 0, seconds: 0, reused: source.name, ...(source.byKey ? { byKey: true } : {}),
         ...(step.rerun === undefined ? {} : { whole: source.whole }), ...(source.flaky ? { flaky: source.flaky } : {}), ...source.code });
     }
-    // A setup is needed only for what still runs of its component.
-    for (const step of steps.filter((st) => st.kind === "setup")) {
+    // A setup is needed only for what still runs of its component; before a merge for all that runs, as another component may read what it makes.
+    const isOpen = (/** @type {(typeof steps)[number]} */ st) => st.kind !== "setup" && !reused.has(stepKey(st));
+    for (const step of full && steps.some(isOpen) ? [] : steps.filter((st) => st.kind === "setup")) {
       const others = steps.filter((st) => st.component === step.component && st.kind !== "setup").map((st) => reused.get(stepKey(st)));
       if (others.length && others.every(Boolean)) reused.set(stepKey(step), { ...step, place: "vm", code: 0, seconds: 0, reused: String(others[0]?.reused) });
     }
