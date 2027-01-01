@@ -17,6 +17,8 @@ import { loadJobConfig, validateConfig } from "./config.js";
 import { NOT_A_FOLDER } from "./design.js";
 import { FactoryError } from "./errors.js";
 import { someOf } from "./files.js";
+import { levelLine } from "./level.js";
+import { isEnough, levelOfResult } from "./needs.js";
 import { slotRank } from "./night.js";
 import { dirtyFiles, git, headSha, irregularJobDir } from "./repo.js";
 import { secondRuns } from "./rerun.js";
@@ -51,7 +53,7 @@ const onFiles = (step, keys) => ({ key: stepKey(step), files: step.component ===
  * @returns {Promise<{code: number, data: object, text: string}|null>} null: the runner has nothing to run here
  */
 export async function checkInVms(ctx, { vm, main: readable, board, prefix, since, all, runner, ...about }) {
-  const { repo, dir, jobDir, job, taskId, full, every, fixed, command } = about, id = job.id;
+  const { repo, dir, jobDir, job, taskId, full, every, fixed, judged = null, command } = about, id = job.id;
   // Agents write JOB: below a link the log and the result would land somewhere else.
   const folder = fixed ? null : await irregularJobDir(repo, id);
   if (folder) throw new FactoryError(`${folder} ${NOT_A_FOLDER}: replace it with a real folder, then run the command again`, 3);
@@ -59,7 +61,7 @@ export async function checkInVms(ctx, { vm, main: readable, board, prefix, since
   await sweepLayers(ctx, repo);
   const repoConfig = readable ?? validateConfig({ version: 1 }), system = systemKey(vm);
   const last = full && !fixed ? await (every ? lastFullCheck : lastMergeCheck)(jobDir, prefix) : null, now = await headSha(ctx, dir);
-  if (last?.ok && last.place === "vm" && last.clean === true && last.head === now && last.system === system && last.tree === await fingerprint(ctx, dir))
+  if (last?.ok && last.place === "vm" && last.clean === true && last.head === now && last.system === system && last.tree === await fingerprint(ctx, dir) && isEnough(judged, last))
     return { code: 0, data: { skipped: `already checked at ${now.slice(0, 7)} (${prefix}${last.n}.json)`, head: now, ok: true }, text: `already checked at ${now.slice(0, 7)}: ${prefix}${last.n}.json is green` };
   const { code, read } = await readCode(ctx, dir, { branch: job.branch, mainBranch: repoConfig.mainBranch }, async (code) => {
     const config = await loadJobConfig(repo, dir), check = { ...about, config }, chosen = await chooseSteps(ctx, check);
@@ -85,7 +87,7 @@ export async function checkInVms(ctx, { vm, main: readable, board, prefix, since
     }
     await mkdir(jobDir, { recursive: true });
     const { n, log, run } = await reserveLog(jobDir, prefix), ofCode = { treeId: code.tree, componentKeys: keys };
-    await appendFile(log, `# ${command} at ${head}\n`);
+    await appendFile(log, `# ${command} at ${head}\n${judged ? `# ${levelLine(judged)}\n` : ""}`);
     const ui = uiRuns({ repo, jobDir, check: `${prefix}${n}`, head, players, choices, ofJob: !taskId });
     const seconds = secondRuns(ctx, join(jobDir, `rerun-${prefix}${n}`)), pictures = reviewerShots(ctx, jobDir, runner ? "runner" : taskId, seconds);
     const keepOrTell = async (/** @type {Promise<void>|undefined} */ work) => {
@@ -162,7 +164,7 @@ export async function checkInVms(ctx, { vm, main: readable, board, prefix, since
     const { screenshots, shots } = pictures.now(), leftOver = stillLater(later, results);
     const behind = taskId || ok || fixed ? new Map() : await tasksBehind(ctx, dir, { job: id, from: await ownStart(ctx, dir, job, config.mainBranch), config });
     const tasksOf = (/** @type {StepResult} */ r) => r.code !== 0 && r.component !== null && behind.get(r.component) || null;
-    const { cpu, cores } = ctx.machine(), data = { n, place: "vm", system, machine: { cpu, cores }, ...gradeOf(about), waitedMs: ran.waitedMs, components, steps: results.map((r) => { const tasks = tasksOf(r); return tasks ? { ...r, tasks } : r; }), ...(leftOver.length ? { later: leftOver } : {}),
+    const { cpu, cores } = ctx.machine(), data = { n, place: "vm", system, machine: { cpu, cores }, ...gradeOf(about), ...levelOfResult(judged), waitedMs: ran.waitedMs, components, steps: results.map((r) => { const tasks = tasksOf(r); return tasks ? { ...r, tasks } : r; }), ...(leftOver.length ? { later: leftOver } : {}),
       ...(ran.notRun.length ? { notRun: ran.notRun } : {}), ...(ran.stray.length ? { stray: ran.stray } : {}), ok, flaky: results.filter((r) => r.flaky).map((r) => r.command), head, clean, left: [], tree, dir, ...ofCode, shots, log, screenshots };
     await writeResult(jobDir, prefix, data);
     const text = [firstLine(`${prefix}${n}`, { ok, results, later: leftOver, screenshots }), ...stepLines({ results, choices, later: leftOver, config: repoConfig, tasksOf, notRun: ran.notRun }), ...fixed ? [] : redThereToo(board, repoConfig, job, data), ...strayLines(ran.stray), ...ok ? [] : ignoredLines(await onlyHere(ctx, dir)),

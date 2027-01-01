@@ -25,7 +25,7 @@ import { conflictFiles, currentBranch, git, headSha, irregularJobDir, jobFolderI
 import { jobNames } from "../names.js";
 import { advanceMergeQueue } from "../merge-queue.js";
 import { assertNotPaused, pausedJobs, tellLead } from "../restart.js";
-import { addMerge, checkDue, filesOf, isStaging, keepRed, leftRed, mayMerge, mergeCheckCommand, missingSteps, noteGreen, queueClosed, sameCode, stagingOf, wantCheck } from "../staging.js";
+import { addMerge, checkDue, filesOf, isStaging, keepRed, leftRed, mayMerge, mergeCheckCommand, mergeNeeds, missingSteps, noteGreen, queueClosed, sameCode, stagingOf, wantCheck } from "../staging.js";
 import { startStagingCheck } from "../staging-check.js";
 import { stepName } from "../time-spent.js";
 import { cleanupJob, cleanupLines } from "./cleanup.js";
@@ -36,6 +36,8 @@ import { matchesAny } from "../glob.js";
 import { LATER, parseLater, sortFollowUps, trackedFiles, writeLater } from "../later.js";
 import { failureText, runSetups, settlePendingSetups } from "../prepare.js";
 import { ACCEPTANCE, nextAcceptance, testFileProblems } from "../test-tasks.js";
+import { levelLine } from "../level.js";
+import { leftOut } from "../needs.js";
 import { keepMaps } from "../test-map.js";
 import { keepCounts } from "../ui-count.js";
 import { mergeMainInto } from "./job.js";
@@ -383,6 +385,8 @@ register("merge", {
     let left = null;
     /** The check of a repair says what is green there. @type {string|null} */
     let healed = null;
+    /** How much its check ran, for staging. @type {Pick<import("../board.js").StagingMerge, "level"|"left">} */
+    let checked = {};
     if (!addsNothing) {
       // A rebase does not fix a link the branch commits: no message to the lead.
       const branchFolder = await irregularTreeOn(ctx, repo, tip);
@@ -406,7 +410,7 @@ register("merge", {
       if (behind) throw await refuse(`${id} is behind ${config.mainBranch}: the lead rebases`, { behind: true });
       // The gate ran before the rebase: a conflict solved in a test file, or main's own change to it, is no
       // version the test-writer has seen.
-      const changed = await filesOf(ctx, repo, main, tip), command = mergeCheckCommand(config, job, changed), what = isStaging(config) ? "check before the merge" : "full check";
+      const changed = await filesOf(ctx, repo, main, tip), command = mergeCheckCommand(config, job), what = isStaging(config) ? "check before the merge" : "full check";
       const tests = await testFileProblems(ctx, repo, tip, main, job);
       if (tests.length) {
         const text = `${tests.join("; ")} – then ${command} and report ready to merge`;
@@ -427,8 +431,9 @@ register("merge", {
       if (dirty) throw await refuse(`no green ${what} at ${tip.slice(0, 7)} without uncommitted changes: the lead commits them `
         + `and runs ${command}`, { dirty: true });
       if (!fullOk) throw await refuse(`no green ${what} at ${tip.slice(0, 7)}: the lead runs ${command}${job.repair ? " (a step is green only when everything wrong in it is mended)" : ""}`, {});
-      const missing = last && await missingSteps(ctx, repo, { config, job, tip, changed, last, left });
-      if (missing) throw await refuse(`check-${last.n} does not cover ${missing}: the lead runs ${command}`, { missing });
+      const judged = last && await mergeNeeds(ctx, repo, { config, board, job, jobDir: jp.dir, main, tip, changed }), missing = last && missingSteps(judged, last, { exact: true, left });
+      if (missing) throw await refuse(`check-${last.n} does not cover ${missing}${judged ? ` (${levelLine(judged)})` : ""}: the lead runs ${command}`, { missing });
+      if (judged) checked = { level: judged.level, left: leftOut(judged, last) };
     }
 
     /** The job folder and history file warnings, then the design ones. @type {string[]} */
@@ -611,7 +616,7 @@ register("merge", {
     const cameIn = !isStaging(config) ? null : inMain ? await mergeCommitOf(ctx, repo, tip) : addsNothing ? null : merged.sha;
     await updateBoard(repo, (b) => {
       const j = findJob(b, id);
-      if (cameIn && j.stage !== "merged") addMerge(b, id, cameIn);
+      if (cameIn && j.stage !== "merged") addMerge(b, id, cameIn, checked);
       j.stage = "merged";
       j.mergedAt ??= ctx.now().toISOString();
       b.mergeQueue = b.mergeQueue.filter((q) => q !== id);

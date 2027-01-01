@@ -158,9 +158,10 @@ import { withLock } from "./lock.js";
  * @typedef {{sha: string, at: string, check: string}} Green `check`: where its result is, for texts
  * @typedef {{sha: string, at: string, check: string, steps: {component: string|null, kind: string, command: string}[], was?: {component: string|null, kind: string, command: string}[]}} Red
  */
+/** `level`, `left`: how much its check ran, and the test steps of its components that it did not run whole. Missing: an older factory. @typedef {{job: string, sha: string, level?: import("./level.js").Level, left?: Red["steps"]}} StagingMerge */
 /**
  * @typedef {object} Staging
- * @property {{job: string, sha: string}[]} merges since the last green check
+ * @property {StagingMerge[]} merges since the last green check
  * @property {Green|null} green
  * @property {Red|null} red
  * @property {{why: string, n: number}|null} wanted a check somebody asked for, beside the one after so many merges

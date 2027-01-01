@@ -5,7 +5,7 @@ import { CONFIG, lastJson, startedJob } from "./job-setup.js";
 import { main } from "../../src/cli.js";
 import { commit, git, writeFiles } from "./git-repo.js";
 
-export const STAGING = { ...CONFIG, mainBranch: "staging", releaseBranch: "main" };
+export const STAGING = { ...CONFIG, mainBranch: "staging", releaseBranch: "main", critical: [] };
 export const IGNORED = { "factory/.gitignore": "jobs/\nboard.json\nlog/\n*.lock\nstaging/\nrelease/\n" };
 
 /** startedJob in such a project. @param {{config?: object, files?: Record<string, string>, live?: object[]}} [opts] */
@@ -27,12 +27,12 @@ export async function run(s, ...args) {
   return { code, data: lastJson(c), c };
 }
 
-/** Job 001 with a change of its own, at the merge's turn but for its check. @param {Record<string, string>} [files] @param {object} [config] @param {Record<string, string>} [repoFiles] */
+/** Job 001 with a change of its own, started in the standard mode, at the merge's turn but for its check. @param {Record<string, string>} [files] @param {object} [config] @param {Record<string, string>} [repoFiles] */
 export async function mergingJob(files = { "src/types.ts": "b\n" }, config = {}, repoFiles = {}) {
   const s = await stagingJob({ config: { gate: ["true # gate"], ...config }, files: repoFiles });
   commit(s.jobWt, files);
   writeFiles(s.jobDir, { "spec.md": "spec", "decision.md": "APPROVE", "follow-ups.md": "None.\n" });
-  patchBoard(s, (b) => { b.jobs[0].stage = "merging"; b.mergeQueue = ["001-export"]; });
+  patchBoard(s, (b) => { b.jobs[0].stage = "merging"; b.jobs[0].mode = "standard"; b.mergeQueue = ["001-export"]; });
   return s;
 }
 

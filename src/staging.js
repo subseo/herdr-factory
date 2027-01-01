@@ -1,7 +1,7 @@
 // Staging: with `releaseBranch` in project.json every job merges into `mainBranch` (staging), and only a release changes the branch the human uses. What needs the
 // check of everything there, what may merge and which check a merge needs is decided here, from the board alone: a file in factory/staging proves nothing.
-import { posix } from "node:path";
-import { componentsFor, isCut, stepKey, stepsFor } from "./affected.js";
+import { join } from "node:path";
+import { isCut, stepKey } from "./affected.js";
 import { updateBoard, readBoard } from "./board.js";
 import { numbers, readResult } from "./check-partial.js";
 import { mainConfigAt } from "./check-changes.js";
@@ -9,6 +9,7 @@ import { ACCEPTANCE } from "./test-tasks.js";
 import { loadConfig } from "./config.js";
 import { oneLine, someOf } from "./files.js";
 import { LATER } from "./later.js";
+import { judge, lacking } from "./needs.js";
 import { isGone } from "./process-id.js";
 import { readLeadTasks } from "./status-file.js";
 import { git, jobPaths, mainSha } from "./repo.js";
@@ -43,7 +44,7 @@ export function change(b, fn) {
 /** @param {Pick<Board, "staging"|"release"|"releaseBlocks">} board @param {ProjectConfig} config @param {boolean} checking does its program run */
 export function stagingState(board, config, checking) {
   const { green, red, merges, running, failed } = stagingOf(board);
-  return { green, red, merges: merges.length, every: config.staging.every, checking: checking ? { sha: running?.sha ?? null } : null, due: checkDue(board, config), closed: queueClosed(board, config)?.why ?? null, failed, release: board.release ?? null, releaseBlocks: board.releaseBlocks ?? [] };
+  return { green, red, merges: merges.length, left: leftSince(stagingOf(board)), every: config.staging.every, checking: checking ? { sha: running?.sha ?? null } : null, due: checkDue(board, config), closed: queueClosed(board, config)?.why ?? null, failed, release: board.release ?? null, releaseBlocks: board.releaseBlocks ?? [] };
 }
 
 /** The same for a person. @param {Pick<Board, "staging"|"release"|"releaseBlocks">} board @param {ProjectConfig} config @param {boolean} checking @returns {string[]} */
@@ -51,6 +52,7 @@ export function stagingLines(board, config, checking) {
   const s = stagingState(board, config, checking), name = config.mainBranch;
   return [
     `${name}: ${s.green ? `green at ${s.green.sha.slice(0, 7)} (${s.green.check}, ${s.green.at.slice(0, 16)})` : "no green check yet"}, ${s.merges} of ${s.every} merges since then`,
+    ...s.left.length ? [`not checked since the last green: ${someOf(s.left.map(({ step, merges }) => `${stepName(step)} (${merges} merge${merges === 1 ? "" : "s"})`), 8)}`] : [],
     ...s.red ? [`${name} is red at ${s.red.sha.slice(0, 7)} (${s.red.check}): ${s.red.steps.map(stepName).join(", ")} – only a repair merges (factory job new --repair)`] : [],
     ...s.closed === "limit" ? ["no job merges before the next green check"] : [],
     ...s.checking ? [`a check runs${s.checking.sha ? ` at ${s.checking.sha.slice(0, 7)}` : ""}`] : s.due ? [`a check is due: ${s.due}`] : [],
@@ -68,6 +70,18 @@ export function stagingNote(board, config, checking) {
   if (s.failed && !s.checking) return { tone: "error", text: `the check of ${name} could not run: ${oneLine(s.failed.why)}` };
   if (isOpen(s.release)) return { tone: s.release.state === "open" ? "warning" : "info", text: releaseLine(s.release) };
   return s.closed ? { tone: "warning", text: `${s.merges} merges wait for the check of ${name}` } : null;
+}
+
+/** What the merges since the last green check left out, by step, the most often left out first. @param {Staging} staging @returns {{step: import("./board.js").Red["steps"][number], merges: number}[]} */
+export function leftSince({ merges }) {
+  /** @type {Map<string, {step: import("./board.js").Red["steps"][number], merges: number}>} */
+  const out = new Map();
+  for (const step of merges.flatMap((m) => m.left ?? [])) {
+    const key = stepKey(step), seen = out.get(key) ?? { step, merges: 0 };
+    seen.merges += 1;
+    out.set(key, seen);
+  }
+  return [...out.values()].sort((a, b) => b.merges - a.merges);
 }
 
 /** What is red in a check's result, a step that did not run too. @param {Result} result @returns {import("./board.js").Red["steps"]} */
@@ -120,34 +134,26 @@ export function mayMerge(board, config, job) {
   return !closed || (closed.why === "red" && job.repair === true);
 }
 
-/** Which check a job needs before its merge. `why`: what makes it the one of everything. @param {Pick<ProjectConfig, "releaseBranch">} config @param {Pick<Job, "repair">} job
- *  @param {string[]} changed the files of its diff @returns {{flag: "--full"|"--merge", why: string|null}} */
-export function mergeCheck(config, job, changed) {
-  if (!isStaging(config)) return { flag: "--full", why: null };
-  const checks = changed.find((f) => f === "factory/project.json" || posix.basename(f) === ".gitattributes");
-  return job.repair ? { flag: "--full", why: "it repairs the staging branch" } : checks ? { flag: "--full", why: `it changes ${checks}` } : { flag: "--merge", why: null };
-}
+/** The check a job needs before its merge, for its lead. With staging the check itself finds out how much that is. @param {Pick<ProjectConfig, "releaseBranch">} config @param {Pick<Job, "id">} job */
+export const mergeCheckCommand = (config, job) => `factory check ${job.id} ${isStaging(config) ? "--merge" : "--full"}`;
 
-/** The command for the lead. @param {ProjectConfig} config @param {Job} job @param {string[]} changed */
-export const mergeCheckCommand = (config, job, changed) => `factory check ${job.id} ${mergeCheck(config, job, changed).flag}`;
-
+/** @param {Ctx} ctx @param {string} repo @param {string} main @param {string} tip @param {...string} more @returns {Promise<string[]>} */
+const diffFiles = async (ctx, repo, main, tip, ...more) =>
+  (await git(ctx, ["-c", "core.quotePath=false", "diff", "--no-renames", ...more, "--name-only", "-z", `${main}...${tip}`], repo)).split("\0").filter(Boolean);
 /** The files of a job's diff, as factory merge sees it. @param {Ctx} ctx @param {string} repo @param {string} main @param {string} tip */
-export const filesOf = async (ctx, repo, main, tip) =>
-  (await git(ctx, ["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "-z", `${main}...${tip}`], repo)).split("\0").filter(Boolean);
+export const filesOf = (ctx, repo, main, tip) => diffFiles(ctx, repo, main, tip);
 
 /**
- * Did this check run enough for the merge? What the result says of its components counts for nothing: any agent can write there. So its steps are held against
- * those the diff needs, whole and on this very code.
- * @param {Ctx} ctx @param {string} repo @param {{config: ProjectConfig, job: Job, tip: string, changed: string[], last: Record<string, unknown>, left: import("./board.js").Red["steps"]|null}} merge `left`: leftRed @returns {Promise<string|null>} what is missing
+ * What the job's commit needs before it comes to staging; null without staging: then a green check of everything is enough.
+ * @param {Ctx} ctx @param {string} repo @param {{config: ProjectConfig, board: Board, job: Job, jobDir: string, main: string, tip: string, changed: string[]}} merge @returns {Promise<import("./needs.js").Judged|null>}
  */
-export async function missingSteps(ctx, repo, { config, job, tip, changed, last, left: mayStay }) {
-  const full = last.full === true;
-  if (full && !isStaging(config)) return null;
-  if (!full && mergeCheck(config, job, changed).flag === "--full") return "the check of everything";
-  const own = await mainConfigAt(ctx, repo, tip) ?? config;
-  const left = new Set((mayStay ?? []).map(stepKey));
-  const green = new Set(namedSteps(last.steps).filter((st) => st.code === 0 && !st.byKey && !isCut(st)).map(stepKey));
-  const missing = stepsFor(own, componentsFor(own, changed), { full }).filter((st) => st.kind !== "setup" && !green.has(stepKey(st)) && !left.has(stepKey(st)));
+export const mergeNeeds = async (ctx, repo, { config, main, tip, changed, ...about }) => !isStaging(config) ? null
+  : judge(ctx, { repo, ...about, own: await mainConfigAt(ctx, repo, tip) ?? config, rules: config, files: changed, gone: new Set(await diffFiles(ctx, repo, main, tip, "--diff-filter=D")) });
+
+/** The names of the steps a check still lacks, null: none. What the result says of itself counts for nothing: any agent can write there.
+ *  @param {import("./needs.js").Judged|null} judged @param {Result} last @param {{exact: boolean, left?: import("./board.js").Red["steps"]|null}} opts `left`: what a repair may leave red (leftRed) */
+export function missingSteps(judged, last, { exact, left }) {
+  const may = new Set((left ?? []).map(stepKey)), missing = judged ? lacking(judged.needs, last, { exact }).filter((st) => !may.has(stepKey(st))) : [];
   return missing.length ? [...new Set(missing.map(stepName))].join(", ") : null;
 }
 
@@ -180,9 +186,9 @@ export async function wantCheck(ctx, repo, why, { force = false } = {}) {
   return true;
 }
 
-/** Inside the board's lock, with the job's `merged`. @param {Board} b @param {string} job @param {string} sha */
-export const addMerge = (b, job, sha) => change(b, (s) => {
-  if (!s.merges.some((m) => m.job === job)) s.merges.push({ job, sha });
+/** Inside the board's lock, with the job's `merged`. @param {Board} b @param {string} job @param {string} sha @param {Pick<import("./board.js").StagingMerge, "level"|"left">} [about] what its check was */
+export const addMerge = (b, job, sha, about = {}) => change(b, (s) => {
+  if (!s.merges.some((m) => m.job === job)) s.merges.push({ job, sha, ...about });
   s.failed = null;
 });
 
@@ -214,7 +220,7 @@ async function tellWaiting(ctx, repo, red) {
   for (const job of (await readBoard(repo)).jobs.filter((j) => !["queued", "merged", "split", "merge-queue", "merging"].includes(j.stage) && !j.repair)) {
     const { dir } = jobPaths(repo, "", job.id);
     const waits = async (/** @type {string} */ prefix) => {
-      const n = (await numbers(dir, prefix)).at(-1), last = n === undefined ? null : await readResult(posix.join(dir, `${prefix}${n}.json`)).catch(() => null);
+      const n = (await numbers(dir, prefix)).at(-1), last = n === undefined ? null : await readResult(join(dir, `${prefix}${n}.json`)).catch(() => null);
       const still = last && last.ok !== true ? redSteps(last) : [];
       return still.length > 0 && still.every((st) => known.has(stepKey(st)));
     };
@@ -265,15 +271,18 @@ export async function noteRed(ctx, repo, { n, ...red }) {
 /** What a repair has left of it. @param {string} repo @param {import("./board.js").Red} red @param {string} sha the merge @param {import("./board.js").Red["steps"]} steps */
 export const keepRed = (repo, red, sha, steps) => updateBoard(repo, (b) => change(b, (s) => { if (s.red?.sha === red.sha) s.red = { ...s.red, sha, steps, was: wasRed(s.red) }; }));
 
-/** The merges since the last green check whose files touch something, newest last. @param {Ctx} ctx @param {string} repo @param {Staging} staging @param {string} sha @param {(files: string[]) => boolean} touches
- *  @returns {Promise<string[]>} job ids */
-export async function suspects(ctx, repo, staging, sha, touches) {
-  /** @type {string[]} */
+/** The merges since the last green check whose files touch something: first those whose check had left out one of the red steps, each time the newest last.
+ *  @param {Ctx} ctx @param {string} repo @param {Staging} staging @param {string} sha @param {(files: string[]) => boolean} touches @param {import("./board.js").Red["steps"]} [red]
+ *  @returns {Promise<{job: string, left: string[]}[]>} `left`: the red steps its check left out */
+export async function suspects(ctx, repo, staging, sha, touches, red = []) {
+  /** @type {{job: string, left: string[]}[]} */
   const out = [];
   for (const m of staging.merges) {
     if (!await isIn(ctx, repo, m.sha, sha)) continue;
     const files = (await git(ctx, ["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "-z", `${m.sha}^1`, m.sha], repo).catch(() => "")).split("\0").filter(Boolean);
-    if (touches(files)) out.push(m.job);
+    if (!touches(files)) continue;
+    const left = new Set((m.left ?? []).map(stepKey));
+    out.push({ job: m.job, left: red.filter((st) => left.has(stepKey(st))).map(stepName) });
   }
-  return out;
+  return [...out.filter((s) => s.left.length), ...out.filter((s) => !s.left.length)];
 }

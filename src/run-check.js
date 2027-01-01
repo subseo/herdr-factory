@@ -1,7 +1,7 @@
 // One check, of a job, a task or a commit of staging: every step in a slot of its queue and with a time limit, with a log and a result file, and the UI tests'
 // screenshots copied for the reviewers. It stops before the first step when main has changed a command it would run, and later when the
 // code changes under it; the steps done before stay for the next check. In a project with `vm` it hands over to src/vm-check.js.
-import { redThereToo } from "./staging.js";
+import { isStaging, redThereToo } from "./staging.js";
 import { existsSync } from "node:fs";
 import { appendFile, mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
@@ -17,6 +17,8 @@ import { reusableSteps } from "./check-reuse.js";
 import { CLEAN_TREE, NO_CHANGES, codeStamp, differing, fingerprint, otherLooks, trackedChanges, treeId, untrackedStamps, written } from "./code-state.js";
 import { componentKeys, sameKeys } from "./component-keys.js";
 import { ownStart } from "./based-on.js";
+import { levelLine } from "./level.js";
+import { isEnough, jobFiles, judge, levelOfResult } from "./needs.js";
 import { slotRank } from "./night.js";
 import { vmOfJob } from "./check-changes.js";
 import { loadJobConfig, validateConfig } from "./config.js";
@@ -61,10 +63,16 @@ import { muchTemp } from "./step-times.js";
  * @typedef {Omit<import("./check-steps.js").Check, "config"> & {jobTree: string, board: import("./board.js").Board, prefix: string, since: number, all: boolean}} About
  *   `jobTree`: the worktree warm builds come from; `since`: when it began, for its place in the queues
  */
-/** @param {Ctx} ctx @param {About} about @returns {Promise<import("./cli.js").CommandResult>} */
-export async function runCheck(ctx, about) {
+/** @param {Ctx} ctx @param {Omit<About, "judged">} asked @returns {Promise<import("./cli.js").CommandResult>} */
+export async function runCheck(ctx, asked) {
+  const main = await readRepoConfig(ctx, asked.repo, "this check"), own = await loadJobConfig(asked.repo, asked.dir);
+  // With staging the job's own check goes by the risk of its diff and the mode. Without REPO's config nobody knows either: then it runs as without staging.
+  const judged = main && isStaging(main) && !asked.taskId && !asked.fixed && !asked.every
+    ? await judge(ctx, { ...asked, own, rules: main, ...await jobFiles(ctx, asked.jobDir, asked.dir, asked.job, main.mainBranch) }) : null;
+  if (judged) ctx.err(levelLine(judged));
+  const about = { ...asked, judged, every: judged ? judged.level === "full" : asked.every };
   const { repo, dir, jobDir, jobTree, job, taskId, small, full, every, fixed, board, prefix, since, all, command } = about, id = job.id;
-  const main = await readRepoConfig(ctx, repo, "this check"), vm = await vmOfJob(ctx, { dir, main, config: await loadJobConfig(repo, dir), job });
+  const vm = await vmOfJob(ctx, { dir, main, config: own, job });
   // Only the runner gets null.
   if (vm) return /** @type {import("./cli.js").CommandResult} */ (await checkInVms(ctx, { ...about, vm, main }));
   const temp = await useTemp(ctx, repo, job, taskId && !small ? taskPart(taskId) : JOB_PART);
@@ -80,11 +88,11 @@ export async function runCheck(ctx, about) {
   const config = await loadJobConfig(repo, dir);
   const last = full && !fixed ? await (every ? lastFullCheck : lastMergeCheck)(jobDir, prefix) : null;
   // Green in a VM says nothing of this machine. A check on uncommitted changes is never reused: factory merge does not take it.
-  if (last?.ok && last.place !== "vm" && last.clean === true && last.head === head && last.tree === await fingerprint(ctx, dir))
+  if (last?.ok && last.place !== "vm" && last.clean === true && last.head === head && last.tree === await fingerprint(ctx, dir) && isEnough(judged, last))
     return { data: { skipped: `already checked at ${head.slice(0, 7)} (${prefix}${last.n}.json)`, head, ok: true },
       text: `already checked at ${head.slice(0, 7)}: ${prefix}${last.n}.json is green` };
 
-  const check = { repo, dir, jobDir, job, taskId, small, full, every, fixed, config, command };
+  const check = { repo, dir, jobDir, job, taskId, small, full, every, fixed, judged, config, command };
   const { picked, components, chosen, choices, fewer, whyWhole, players } = await chooseSteps(ctx, check);
   const before = await treeId(ctx, dir);
   // An older CLI also called files in a component's paths output.
@@ -98,7 +106,7 @@ export async function runCheck(ctx, about) {
   const owner = { job: id, task: taskId, project: await realpath(repo).catch(() => repo), rank: slotRank(board, job, ctx.now()), since };
   await mkdir(jobDir, { recursive: true });
   const { n, log, run } = await reserveLog(jobDir, prefix);
-  await appendFile(log, `# ${command} at ${head}\n`);
+  await appendFile(log, `# ${command} at ${head}\n${judged ? `# ${levelLine(judged)}\n` : ""}`);
   /** Ends the check: no step may count as green for code it did not see. @returns {Promise<never>} */
   const codeChanged = async () => {
     await appendFile(log, "\n# the code changed: check stopped\n");
@@ -278,7 +286,7 @@ export async function runCheck(ctx, about) {
   /** @type {Map<string, string[]>} */
   const behind = taskId || ok || fixed ? new Map() : await tasksBehind(ctx, dir, { job: id, from: await ownStart(ctx, dir, job, config.mainBranch), config });
   const tasksOf = (/** @type {StepResult} */ r) => r.code !== 0 && r.component !== null && behind.get(r.component) || null;
-  const data = { n, ...gradeOf(about), waitedMs, components, steps: stepsWithCode.map((r) => { const tasks = tasksOf(r); return tasks ? { ...r, tasks } : r; }), ...(leftOver.length ? { later: leftOver } : {}), ok, flaky, head, clean, left: leftNow(), tree, dir, ...(foreign.size || back ? {} : code), shots, log, screenshots };
+  const data = { n, ...gradeOf(about), ...levelOfResult(judged), waitedMs, components, steps: stepsWithCode.map((r) => { const tasks = tasksOf(r); return tasks ? { ...r, tasks } : r; }), ...(leftOver.length ? { later: leftOver } : {}), ok, flaky, head, clean, left: leftNow(), tree, dir, ...(foreign.size || back ? {} : code), shots, log, screenshots };
   await writeResult(jobDir, prefix, data);
   /** Up to five of the files, by name. @param {Iterable<string>} files */
   const named = (files) => {

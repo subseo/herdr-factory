@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { validateConfig } from "../src/config.js";
 import { advanceMergeQueue } from "../src/merge-queue.js";
-import { addMerge, checkDue, mayMerge, mergeCheck, noteGreen, noteRed, queueClosed, sameCode, stagingOf, suspects, wantCheck } from "../src/staging.js";
+import { addMerge, checkDue, mayMerge, mergeCheckCommand, noteGreen, noteRed, queueClosed, sameCode, stagingOf, suspects, wantCheck } from "../src/staging.js";
 import { commit, git } from "./helpers/git-repo.js";
 import { STAGING, patchBoard, shaOf, stagingJob } from "./helpers/staging-setup.js";
 
@@ -33,12 +33,7 @@ test("the queue is closed at the limit for everybody, and while staging is red f
   assert.deepEqual([mayMerge(full, ON, job()), mayMerge(full, ON, job({ repair: true })), mayMerge(red, ON, job()), mayMerge(red, ON, job({ repair: true }))], [false, false, false, true]);
 });
 
-test("a merge needs the whole steps of what it touches; everything when it changes the checks or repairs, and always without staging", () => {
-  assert.deepEqual(mergeCheck(ON, job(), ["src/a.ts"]), { flag: "--merge", why: null });
-  for (const f of ["factory/project.json", ".gitattributes", "src/.gitattributes"]) assert.deepEqual(mergeCheck(ON, job(), ["src/a.ts", f]), { flag: "--full", why: `it changes ${f}` });
-  assert.equal(mergeCheck(ON, job({ repair: true }), ["src/a.ts"]).flag, "--full");
-  assert.deepEqual(mergeCheck(OFF, job(), ["src/a.ts"]), { flag: "--full", why: null });
-});
+test("the command for the check before the merge", () => assert.deepEqual([mergeCheckCommand(ON, job()), mergeCheckCommand(OFF, job())], ["factory check 001-export --merge", "factory check 001-export --full"]));
 
 test("sameCode: only what the factory writes at a merge may differ", async () => {
   const s = await stagingJob(), c = s.ctx(), start = shaOf(s);
@@ -111,8 +106,11 @@ test("no check is asked for while it is red, but by the human", async () => {
 test("the merges behind a red step: those the checked commit holds and whose files touch it", async () => {
   const { s, shas } = await threeMerges();
   const src = (/** @type {string[]} */ files) => files.some((f) => f.startsWith("src/"));
-  assert.deepEqual(await suspects(s.ctx(), s.repo, stagingOf(s.board()), shas[2], src), ["002-j", "004-j"]);
-  assert.deepEqual(await suspects(s.ctx(), s.repo, stagingOf(s.board()), shas[1], src), ["002-j"]);
+  const found = async (/** @type {number} */ at) => suspects(s.ctx(), s.repo, stagingOf(s.board()), shas[at], src, RED.steps);
+  assert.deepEqual((await found(2)).map((x) => x.job), ["002-j", "004-j"]);
+  assert.deepEqual((await found(1)).map((x) => x.job), ["002-j"]);
+  patchBoard(s, (b) => { b.staging.merges.at(-1).left = RED.steps; });
+  assert.deepEqual(await found(2), [{ job: "004-j", left: ["core test"] }, { job: "002-j", left: [] }], "first the one whose check had left the red step out");
 });
 
 test("red: the job that merges gives its turn back and hears why, and a repair gets it although it is not the first", async () => {

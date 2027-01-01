@@ -5,6 +5,7 @@ import { lstat, open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { lastMergeCheck } from "./check-partial.js";
 import { blockedAt, isObject, isPlainFile, oneLine, readPlainText, writeTextAtomic } from "./files.js";
+import { isCut } from "./affected.js";
 import { namedSteps } from "./step-times.js";
 
 /** How much of a run's output is read: Playwright says the number before the first test, but after the output of its web server. */
@@ -53,8 +54,9 @@ export async function keepCounts(repo, jobDir, tip, components) {
   /** @type {unknown} */
   let old = null;
   try { old = isOurs ? JSON.parse(await readPlainText(file) ?? "null") : null; } catch { /* broken: as if there were none */ }
-  // A --merge check says nothing about the components it left out: they keep what they had.
-  const ran = last?.merge === true && Array.isArray(last.components) ? last.components : components;
+  // A --merge check says nothing about a component whose UI step it left out, or ran only some tests of: they keep what they had.
+  const whole = new Set(namedSteps(last?.steps).filter((st) => st.kind === "e2e" && !isCut(st)).map((st) => st.component));
+  const ran = last?.merge === true ? components.filter((c) => whole.has(c)) : components;
   const kept = isObject(old) ? Object.entries(old).filter(([c, n]) => components.includes(c) && !ran.includes(c) && isCount(n)) : [];
   if (isOurs && (there || now.size)) await writeTextAtomic(file, `${JSON.stringify(Object.fromEntries([...kept, ...now]))}\n`);
   return [...now].map(([component, n]) => {

@@ -21,7 +21,7 @@ test("without staging --merge says what to run, and beside --full or --task it i
   for (const more of [["--full"], ["--task", "t1-contract"]]) assert.equal((await run(on, "check", ID, "--merge", ...more)).code, 2);
 });
 
-test("--merge runs the whole steps of the touched components and the repo's gate, and the merge takes it", async () => {
+test("--merge runs the steps of the touched components and the repo's gate, and the merge takes it", async () => {
   const s = await changed();
   assert.equal((await run(s, "check", ID, "--merge")).code, 0);
   const r = stepsIn(s, 1);
@@ -50,7 +50,7 @@ test("--merge takes over a step of exactly this code, and none that is only gree
 test("--merge checks everything when the job changes the checks", async () => {
   const s = await changed({ "src/types.ts": "b\n", "factory/project.json": JSON.stringify({ ...STAGING, gate: ["true # gate", "true # new"] }) });
   const r = await run(s, "check", ID, "--merge");
-  assert.match(r.c.errors.join("\n"), /the check of everything runs, because it changes factory\/project\.json/);
+  assert.match(r.c.errors.join("\n"), /^unknown risk \(the checks: factory\/project\.json\), mode standard: full$/m);
   assert.deepEqual([stepsIn(s, 1).full, names(stepsIn(s, 1))], [true, ["repo gate", "repo gate", "core test", "ui test"]]);
 });
 
@@ -60,7 +60,7 @@ test("the merge goes by what the diff needs, not by what the result says of itse
   const file = join(s.jobDir, "check-1.json"), good = JSON.parse(readFileSync(file, "utf8"));
   const ui = good.steps.findIndex((/** @type {any} */ st) => st.component === "ui");
   /** @type {[(r: any) => void, RegExp][]} */
-  const bad = [[(r) => { r.steps.splice(ui, 1); }, /^check-1 does not cover ui test: the lead runs factory check 001-export --merge \(rebase sent/],
+  const bad = [[(r) => { r.steps.splice(ui, 1); }, /^check-1 does not cover ui test \(medium risk \(core, ui\), mode standard: targeted\): the lead runs factory check 001-export --merge \(rebase sent/],
     [(r) => { r.steps[ui].byKey = true; }, /does not cover ui test/], [(r) => { r.steps[ui].cut = { task: "t1-a", key: "x" }; }, /does not cover ui test/],
     [(r) => { r.steps[ui].code = 1; }, /does not cover ui test/], [(r) => { delete r.merge; }, /^no green check before the merge at .*factory check 001-export --merge/],
     [(r) => { r.ok = false; }, /^no green check before the merge/], [(r) => { r.head = "f".repeat(40); }, /^no green check before the merge/],
@@ -82,15 +82,13 @@ test("a job that changes the checks, or repairs, needs the check of everything",
   await run(s, "check", ID, "--merge");
   patchJob(s, (j) => { j.repair = true; });
   const m = await run(s, "merge", ID, "--keep");
-  assert.match(m.data.error, /^check-1 does not cover the check of everything: the lead runs factory check 001-export --full/);
+  assert.match(m.data.error, /^check-1 does not cover ui test \(full check, because it repairs the staging branch\): the lead runs factory check 001-export --merge/);
 });
 
 test("factory job rebase names the check its merge needs", async () => {
   const s = await changed();
   const text = async () => { const c = s.ctx(); await main(["job", "rebase", ID], c); return c.output.join("\n"); };
   assert.match(await text(), /run factory check 001-export --merge/);
-  patchJob(s, (j) => { j.repair = true; });
-  assert.match(await text(), /run factory check 001-export --full/);
   patchJob(s, (j) => { j.stage = "check"; });
   assert.match(await text(), /run factory check 001-export( |$)(?!--)/);
 });

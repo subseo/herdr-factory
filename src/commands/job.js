@@ -288,6 +288,23 @@ export async function mergeMainInto(ctx, repo, id) {
   return { changed: head !== before, head, conflicts: [] };
 }
 
+register("job full", {
+  summary: "The human wants everything checked before this job merges into the staging branch, whatever its risk and the mode (only the manager runs it)",
+  usage: "factory job full <job>",
+  async run(ctx, { positionals: [id] }) {
+    if (!id) throw new FactoryError("usage: factory job full <job>", 2);
+    const repo = await repoRoot(ctx);
+    await assertManager(ctx, repo, "factory job full");
+    if (!isStaging(await loadConfig(repo))) throw new FactoryError("without a staging branch every job gets the check of everything before its merge: nothing to set", 2);
+    await updateBoard(repo, (b) => {
+      const job = findJob(b, id);
+      if (["merged", "split"].includes(job.stage)) throw new FactoryError(`${id} is ${job.stage}: factory staging check checks everything there is`, 3);
+      job.fullCheck = true;
+    });
+    return { data: { fullCheck: true }, text: `${id}: its next check and its merge need everything` };
+  },
+});
+
 register("job rebase", {
   summary: "Bring the main branch into a job branch (a merge, so task merges stay intact); says whether anything changed and which check comes next",
   usage: "factory job rebase <job>",
@@ -303,7 +320,7 @@ register("job rebase", {
       return { data: { changed, head }, text: `${id} no longer builds on ${based.job}, which is merged: run factory check ${id}, then the review` };
     // Checks during the job may take over earlier results: the merge needs one of its own at the tip, whether main moved or not. Before that an affected one is enough.
     const check = ["merge-queue", "merging"].includes(stage)
-      ? mergeCheckCommand(config, job, await ownChanges(ctx, jobPaths(repo, await worktreeBase(ctx, repo), id).worktree, job, config.mainBranch)) : `factory check ${id}`;
+      ? mergeCheckCommand(config, job) : `factory check ${id}`;
     return { data: { changed, head },
       text: !changed ? `${id} already has ${config.mainBranch}: run ${check} (green steps are reused)`
         : `${config.mainBranch} merged into ${id}: run ${check}` };

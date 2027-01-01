@@ -61,9 +61,9 @@ export async function goOn(ctx, repo) {
 async function redText(ctx, repo, steps, sha, log) {
   const config = await loadConfig(repo), names = new Set(steps.map((st) => st.component));
   const touches = (/** @type {string[]} */ files) => names.has(null) || componentsFor(config, files).some((c) => names.has(c));
-  const jobs = await suspects(ctx, repo, stagingOf(await readBoard(repo)), sha, touches);
+  const jobs = await suspects(ctx, repo, stagingOf(await readBoard(repo)), sha, touches, steps), named = jobs.map(({ job, left }) => left.length ? `${job} (its check left out ${left.join(", ")})` : job);
   return `${config.mainBranch} is red at ${sha.slice(0, 7)}: ${someOf(steps.map(stepName), 5)}. Log: ${log}. `
-    + `${jobs.length ? `Merges since the last green check that touch it: ${someOf(jobs, 10)}. ` : ""}Only a repair merges now: factory job new --repair --diagnose "<what is red>" (one repair for a step, whatever is wrong in it), `
+    + `${jobs.length ? `Merges since the last green check that touch it: ${someOf(named, 10)}. ` : ""}Only a repair merges now: factory job new --repair --diagnose "<what is red>" (one repair for a step, whatever is wrong in it), `
     + `or ${COMMAND} when it was chance`;
 }
 

@@ -226,7 +226,7 @@ test("a repair that mends nothing, or breaks something else, does not merge", as
   patchJob(s, (j) => { j.repair = true; j.stage = "merging"; });
   await run(s, "check", ID, "--full");
   const nothing = await run(s, "merge", ID, "--keep");
-  assert.match(nothing.data.error, /no green check before the merge at .*: the lead runs factory check 001-export --full/);
+  assert.match(nothing.data.error, /no green check before the merge at .*: the lead runs factory check 001-export --merge/);
   git(s.jobWt, "rm", "-q", "src/bad");
   commit(s.jobWt, { "src/new": "x" });
   patchBoard(s, (b) => { b.staging.red.steps = b.staging.red.steps.filter((/** @type {any} */ st) => st.component === "core"); });

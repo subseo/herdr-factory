@@ -9,7 +9,8 @@ import { join } from "node:path";
 import { assertBaseMerged } from "../based-on.js";
 import { register } from "../cli.js";
 import { findJob, readBoard, roundPicks, updateBoard } from "../board.js";
-import { leftRed } from "../staging.js";
+import { isStaging, leftRed, missingSteps } from "../staging.js";
+import { jobFiles, judge } from "../needs.js";
 import { checkChanges, formatChange, mainConfigAt, neverText, unapproved } from "../check-changes.js";
 import { checkOutputs } from "../check-partial.js";
 import { loadConfig, loadJobConfig, REVIEWER_KEYS } from "../config.js";
@@ -170,7 +171,7 @@ register("gate", {
     const review = !!job.review?.length;
     const findings = review ? await readFindings(jp.dir) : null;
     // REPO's main by its full name: the job's config could name another branch, a tag could shadow it.
-    const { mainBranch } = await loadConfig(repo);
+    const config = await loadConfig(repo), { mainBranch } = config;
     const main = await mainSha(ctx, repo, mainBranch);
     if (job.fixPick === NO_FIX) return noFixGate(ctx, repo, id, jp, main);
     // Whatever way it came here: nothing is approved that was built without a proven cause or the human's answer.
@@ -198,9 +199,11 @@ register("gate", {
     if (!last) problems.push(`no check at HEAD yet: factory check ${id}`);
     else if (!last.ok && !leftRed(board, job, last)) problems.push(`check-${last.n} is red: fix it, then factory check ${id}`);
     else {
-      const missing = last.full ? [] : componentsFor(jobConfig, await withoutOutputs(ctx, jp.dir, jp.worktree, await workingChanges(ctx, jp.worktree, main)))
-        .filter((c) => !(last?.components ?? []).includes(c));
-      if (missing.length) problems.push(`check-${last.n} does not cover ${missing.join(", ")}: factory check ${id}`);
+      const ran = last.components ?? [], without = async () => last?.full ? null : componentsFor(jobConfig, await withoutOutputs(ctx, jp.dir, jp.worktree, await workingChanges(ctx, jp.worktree, main)))
+        .filter((c) => !ran.includes(c)).join(", ");
+      const missing = !isStaging(config) ? await without()
+        : missingSteps(await judge(ctx, { repo, jobDir: jp.dir, board, job, own: jobConfig, rules: config, ...await jobFiles(ctx, jp.dir, jp.worktree, job, mainBranch) }), last, { exact: false, left: last.ok ? null : leftRed(board, job, last) });
+      if (missing) problems.push(`check-${last.n} does not cover ${missing}: factory check ${id}`);
       else checkLine = `check-${last.n} green at ${head.slice(0, 7)}`;
     }
     // Untracked files the job's checks wrote (a test report git does not ignore) never reach the

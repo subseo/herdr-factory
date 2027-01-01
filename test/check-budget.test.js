@@ -215,6 +215,18 @@ async function uiJob(line = "ui/src/a.ts, ui/e2e/a.spec.ts", other = "core") {
   return s;
 }
 
+test("budget AC19 with staging a small job's task and the only task of a job have one too", async () => {
+  const config = { ...CONFIG, critical: [], mainBranch: "staging", releaseBranch: "main" };
+  const one = await budgetJob({ config, plan: plan("t1-a | app | after: - | src/a.ts"), files: { "factory/.gitignore": "jobs/\nboard.json\nlog/\n*.lock\n" } });
+  assert.deepEqual((await one.check("t1-a")).later, ["app test"]);
+  const small = await budgetJob({ config, start: [] });
+  writeFiles(small.jobDir, { "status/lead.json": JSON.stringify({ size: "S", type: "bugfix" }) });
+  commit(small.jobWt, { "src/a.ts": "a\n" });
+  assert.deepEqual((await small.check("t1-a")).later, ["app test"]);
+  const job = await small.check(null);
+  assert.deepEqual([job.ran, job.later], [["app test"], undefined], "what the job owns runs in its own check");
+});
+
 test("budget a smaller choice of UI tests that is red stays small while the task repairs it", async () => {
   const s = await uiJob(), wt = s.taskWt("t1-a");
   setUi(wt, "red", "a1");
