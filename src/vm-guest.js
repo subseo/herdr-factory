@@ -99,7 +99,8 @@ export async function installTools(ctx, name, vm, log) {
  */
 export function setupKeys(config, files) {
   const all = [...files].sort(([a], [b]) => a < b ? -1 : 1), told = all.filter(([path]) => isManifest(path) || TOOL_FILES.test(path));
-  const words = (/** @type {string} */ command) => new Set(command.split(/[\s"'`=;|&()<>]+/).map((word) => posix.basename(word)).filter((name) => name.includes(".")));
+  // `install` in "pnpm install" is no file, `setup` in "sh bin/setup" is one.
+  const words = (/** @type {string} */ command) => new Set(command.split(/[\s"'`=;|&()<>]+/).filter((word) => /[./]/.test(word) || files.has(word)).map((word) => posix.basename(word)));
   // Wherever it lies: a script may belong to no component.
   const named = (/** @type {string} */ setup) => { const names = words(setup); return all.filter(([path]) => names.has(posix.basename(path))); };
   return Object.fromEntries(Object.entries(config.components).flatMap(([name, { setup }]) => setup === null ? []

@@ -216,21 +216,24 @@ test("AC6 pool: the room of a killed command is given only when its VM is gone t
 });
 
 test("AC6 pool: the room of a killed command stays taken while msb cannot remove its VM, and the waiter says so once", async () => {
-  const s = setup({ cores: 12, memoryGb: 32 }), dead = { pid: 1, boot: "another boot", ns: null, start: null }, name = "fx-abcd1234-0123456789", src = join(s.home, "src");
+  const s = setup({ cores: 18 }), dead = { pid: 1, boot: "another boot", ns: null, start: null }, name = "fx-abcd1234-0123456789", src = join(s.home, "src");
   mkdirSync(src);
   const room = await s.take("1", "large"), pool = join(vmHome(s.ctx), "pool.json");
-  await createVm(s.ctx, { name, from: { image: "x", diskGb: 10 }, cores: 1, memoryGb: 1, minutes: 5, network: "off", src, objects: src });
+  await createVm(s.ctx, { name, room: room.token, from: { image: "x", diskGb: 10 }, cores: 1, memoryGb: 1, minutes: 5, network: "off", src, objects: src });
+  // Of another command that ended at the same time: its VM is gone, so its room is free.
+  await s.take("3", "small");
   const edit = (/** @type {object} */ more) => {
     const state = JSON.parse(readFileSync(pool, "utf8"));
     for (const h of state.holders) Object.assign(h, { id: dead }, more);
     writeFileSync(pool, JSON.stringify(state));
   };
   edit({});
-  writeFileSync(join(vmHome(s.ctx), "vms", `${name}.json`), JSON.stringify(dead));
+  writeFileSync(join(vmHome(s.ctx), "vms", `${name}.json`), JSON.stringify({ ...dead, room: room.token }));
   msb.fail("^rm");
   const next = s.take("2", "large");
   assert.equal(await state(next), false);
-  assert.equal(s.ctx.errors.filter((e) => /could not be removed/.test(e)).length, 1);
+  assert.equal(s.ctx.errors.filter((e) => e.includes(`msb rm -f ${name}`)).length, 1);
+  assert.deepEqual(JSON.parse(readFileSync(pool, "utf8")).holders.map((/** @type {any} */ h) => h.job), ["1"]);
   // At the end of its longest life the VM is gone by itself.
   edit({ until: 1 });
   await (await next).release();

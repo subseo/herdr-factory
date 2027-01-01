@@ -147,6 +147,31 @@ test("layers: those a layer stands on go with it, and stay on the list until the
   assert.deepEqual([s.layers(), await listed()], [[held[0].layer.base], [held[0].layer.base]], "all at once, the newest first");
 });
 
+test("layers: what an older factory made is not used and goes, and a size nobody could measure is measured later", async () => {
+  const s = await setup(), { file } = layersOf(s.ctx, s.repo);
+  const change = (/** @type {(items: any[]) => void} */ fn) => { const state = JSON.parse(readFileSync(file, "utf8")); fn(state.items); writeFileSync(file, JSON.stringify(state)); };
+  msb.onDisk(1000);
+  const one = await s.check("1", "t1", "x");
+  await one.release();
+  change((items) => { for (const i of items) delete i.diskKb; });
+  msb.onDisk(1000);
+  assert.equal((await s.use({ task: "t1" })).layer.diskKb, 1000);
+  change((items) => { for (const i of items) Object.assign(i, { format: undefined, system: "of an older factory", users: [] }); });
+  const held = await s.use({ task: "t1" });
+  assert.equal(held.layer.kind, "base");
+  await held.release();
+  assert.deepEqual(s.layers(), [held.layer.name]);
+});
+
+test("layers: those in no list go all at once, whichever stands on which", async () => {
+  const s = await setup();
+  for (const text of ["one", "two", "three", "four"]) await s.check("1", "t1", text);
+  assert.equal(s.layers().length, 5);
+  writeFileSync(layersOf(s.ctx, s.repo).file, "{");
+  await sweepLayers(s.ctx, s.repo);
+  assert.deepEqual(s.layers(), []);
+});
+
 test("layers: a list msb cannot give removes nothing", async () => {
   const s = await setup(), one = await s.check("1", "t1", "x");
   await one.release();

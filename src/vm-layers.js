@@ -12,7 +12,7 @@ import { isObject, oneLine, readJson, writeJsonAtomic } from "./files.js";
 import { withLock } from "./lock.js";
 import { isGone, ownId } from "./process-id.js";
 import { mainSha } from "./repo.js";
-import { VM_PREFIX, createVm, layerKb, listLayers, newVmName, removeLayer, removeVm, runInVm, saveLayer, sweepVms, vmHome } from "./vm.js";
+import { VM_PREFIX, createVm, endVm, layerKb, listLayers, newVmName, removeLayer, runInVm, saveLayer, sweepVms, vmHome } from "./vm.js";
 import { changedInVm, bringIn, snapshotCode, sweepCode } from "./vm-code.js";
 import { diskOf, fullText, installTools, setupKeys, vmRun } from "./vm-guest.js";
 import { GaveWay, takeRoom } from "./vm-pool.js";
@@ -27,7 +27,7 @@ import { GaveWay, takeRoom } from "./vm-pool.js";
  * @typedef {{name: string, kind: "base"|"job"|"task", base: string, system: string, locks?: string, main?: string, job?: string, task?: string|null, tree?: string,
  *   setups: Record<string, string>, usedKb: number, diskKb?: number|null, made?: number}} Layer
  */
-/** `ready`: its snapshot is whole; `old`: there is a newer one. @typedef {Layer & {ready: boolean, old?: true, usedAt: number, users: {token: string, id: any, at: number}[]}} Item */
+/** `format`: FORMAT of the factory that made it; `ready`: its snapshot is whole; `old`: there is a newer one. @typedef {Layer & {format?: number, ready: boolean, old?: true, usedAt: number, users: {token: string, id: any, at: number}[]}} Item */
 /** @typedef {{repo: string, items: Item[], building: {key: string, id: any, at: number}|null}} State */
 /** A layer that stays until `release`. @typedef {{layer: Layer, release: () => Promise<void>}} Held */
 /** `job`, `task`, `rank`, `since`: whose check it is, for the line at the pool (src/vm-pool.js); `signal`: ends the build of a base (GaveWay).
@@ -51,9 +51,11 @@ export function layersOf(ctx, repo) {
   return { repo: path, id, file: join(vmHome(ctx), "repos", id, "layers.json") };
 }
 
+/** Another number: what an older factory has put into a layer, or says about it, is no longer enough. Its layers go, and its results count no more. */
+const FORMAT = 3;
 /** What decides which system is in a VM. `start` too: it runs as root before the base is saved, so what it writes is in there. The rest of `vm` counts at each start.
  *  @param {VmSettings} vm */
-export const systemKey = ({ image, setup, start, diskGb }) => hash([2, image, setup, start, diskGb]);
+export const systemKey = ({ image, setup, start, diskGb }) => hash([FORMAT, image, setup, start, diskGb]);
 
 /** @param {{id: any, at: number}} user */
 const isUsing = ({ id, at }) => !(isGone(id) ?? Date.now() - at > UNKNOWN_MS);
@@ -79,7 +81,7 @@ async function inState(ctx, repo, change) {
 /** Can it go? @param {Item} item @param {Item[]} all */
 function isOver(item, all) {
   if (item.users.length) return false;
-  if (!item.ready || item.old) return true;
+  if (!item.ready || item.old || item.format !== FORMAT) return true;
   if (item.kind !== "base") return false;
   return all.some((o) => o !== item && o.kind === "base" && o.ready && !o.old && o.system === item.system && o.usedAt > item.usedAt)
     ? !all.some((o) => o !== item && o.base === item.name) : Date.now() - item.usedAt > IDLE_MS;
@@ -112,7 +114,7 @@ function hold(ctx, repo, item) {
   const token = randomBytes(8).toString("hex");
   item.users.push({ token, id: ownId(), at: Date.now() });
   item.usedAt = Date.now();
-  const { ready: _, old: __, users: ___, usedAt: ____, ...layer } = item;
+  const { format: _____, ready: _, old: __, users: ___, usedAt: ____, ...layer } = item;
   return { layer, release: async () => {
     await inState(ctx, repo, (state) => { for (const i of state.items) i.users = i.users.filter((u) => u.token !== token); });
     await collect(ctx, repo);
@@ -130,7 +132,7 @@ async function save(ctx, repo, vmName, vm, about, passing = false) {
   if (isFull) throw new FactoryError(fullText(vm), 3);
   const held = await inState(ctx, repo, (state) => {
     /** @type {Item} */
-    const item = { ...about, name, base: about.base ?? name, usedKb, made: Date.now(), ready: false, usedAt: Date.now(), users: [] };
+    const item = { ...about, format: FORMAT, name, base: about.base ?? name, usedKb, made: Date.now(), ready: false, usedAt: Date.now(), users: [] };
     state.items.push(item);
     return hold(ctx, repo, item);
   });
@@ -167,6 +169,13 @@ async function assertDisk(ctx, repo) {
   if (left < MIN_DISK_GB) throw new FactoryError(`only ${Math.floor(left)} GB are free on the disk, and checks in VMs need ${MIN_DISK_GB}: make room (factory cleanup, or factory vm clean), then run the command again`, 3);
 }
 
+/** Once nobody could say what a layer takes of the disk: without that it could grow without end. @param {Ctx} ctx @param {string} repo @param {string} system */
+async function measure(ctx, repo, system) {
+  const sizes = new Map();
+  for (const i of await allLayers(ctx, repo)) if (i.ready && !i.old && i.system === system && i.diskKb == null) sizes.set(i.name, await layerKb(ctx, i.name));
+  if (sizes.size) await inState(ctx, repo, (state) => { for (const i of state.items) i.diskKb ??= sizes.get(i.name); });
+}
+
 /**
  * The layer a check starts from, held until its `release`: the task's own, else its job's, else the base; with `full` always the base. A layer with
  * another system in it (the image or the setup has changed) is not taken, and neither is one that takes over twice the base's space of this disk: each
@@ -176,6 +185,7 @@ async function assertDisk(ctx, repo) {
 export async function useLayer(ctx, wish) {
   const { repo, vm, job, task, full } = wish, system = systemKey(vm);
   await assertDisk(ctx, repo);
+  if (!full) await measure(ctx, repo, system);
   const own = full ? null : await inState(ctx, repo, ({ items }) => {
     const usable = items.filter((i) => i.ready && !i.old && i.system === system && i.job === job);
     const item = usable.find((i) => i.kind === "task" && i.task === task) ?? usable.find((i) => i.kind === "job");
@@ -248,7 +258,7 @@ async function buildBase(ctx, wish, { system, locks, main, room: given }) {
     throw e;
   });
   try {
-    await createVm(ctx, { name, from: { image: vm.image, diskGb: vm.diskGb }, cores: room.cores, memoryGb: room.memoryGb, minutes,
+    await createVm(ctx, { name, room: room.token, from: { image: vm.image, diskGb: vm.diskGb }, cores: room.cores, memoryGb: room.memoryGb, minutes,
       network: vm.network === "off" ? "public" : vm.network, src: code.src, objects: code.objects });
     await installTools(ctx, name, vm, log);
     await bringIn(ctx, name, code, { logFile: log });
@@ -279,7 +289,7 @@ async function buildBase(ctx, wish, { system, locks, main, room: given }) {
     }
     return await save(ctx, repo, name, vm, { kind: "base", system, locks, main, setups });
   } finally {
-    await removeVm(ctx, name);
+    await endVm(ctx, name);
     await room.release();
     await code.dispose();
   }

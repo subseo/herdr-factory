@@ -160,3 +160,41 @@ test("AC4 the lockfile of every package manager the base knows starts the setup 
     assert.equal(step((await s.check([], 1)).r, "test").code, 1, lock);
   }
 });
+
+test("AC15b --full takes no green of a check that did not run every setup", async () => {
+  const s = await vmJob(core({ paths: ["src/**", "schema.txt"], setup: "mkdir -p built; cat schema* > built/client.txt", test: "! grep -q broken built/client.txt" }), { files: { "schema.txt": "fine\n" } });
+  commit(s.jobWt, { "schema.txt": "broken\n" });
+  assert.equal(step((await s.check()).r, "test").layer, "base");
+  assert.equal(step((await s.check(["--full"], 1)).r, "test").code, 1);
+  commit(s.jobWt, { "schema.txt": "fine again\n" });
+  const whole = (await s.check(["--full"])).r;
+  assert.equal(step((await s.check()).r, "test").reused, `check-${whole.n}`, "a smaller check takes what the whole one found");
+});
+
+test("AC4 a setup script without a dot in its name counts too", async () => {
+  const s = await vmJob(core({ setup: "sh bin/setup" }), { files: { "bin/setup": "true\n" } });
+  commit(s.jobWt, { "bin/setup": "exit 9\n" });
+  assert.equal(step((await s.check([], 1)).r, "setup").code, 9);
+});
+
+test("a setup whose files git does not ignore is not done after --full either", async () => {
+  const s = await vmJob(core({ setup: "cp src/*.txt . 2>/dev/null || true" }));
+  commit(s.jobWt, { "src/new.txt": "x\n" });
+  assert.deepEqual((await s.check(["--full"])).r.stray.map((/** @type {any} */ x) => x.files), [["new.txt"]]);
+  commit(s.jobWt, { "src/more.txt": "x\n" });
+  assert.equal(step((await s.check()).r, "setup").reused, undefined);
+});
+
+test("AC1 a VM that msb does not remove at the end of a check keeps its room, and the next command that waits tries again", async () => {
+  const s = await vmJob(core({}));
+  msb.fail("^rm");
+  const { c } = await s.check();
+  assert.match(c.errors.join("\n"), /VM fx-\S+ could not be removed.*msb rm -f fx-/);
+  const pool = () => JSON.parse(readFileSync(join(s.home, ".cache/factory/vm/pool.json"), "utf8")).holders.length;
+  assert.equal(pool(), msb.vms().length);
+  assert.ok(pool() > 0);
+  msb.fail("");
+  commit(s.jobWt, { "src/b.ts": "b\n" });
+  await s.check();
+  assertClean(s);
+});
