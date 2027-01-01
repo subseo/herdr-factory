@@ -607,7 +607,7 @@ register("merge", {
     })().catch((e) => { warn(e); return []; });
     // Before the clean-up, which may take JOB's files, and before other jobs go on with it.
     if (!await irregularJobDir(repo, id)) warnings.push(...await keepMaps(repo, jp.dir, tip).catch((e) => { warn(e); return []; }));
-    const uiTests = await irregularJobDir(repo, id) ? [] : await keepCounts(repo, jp.dir, tip).catch((e) => { warn(e); return []; });
+    const uiTests = await irregularJobDir(repo, id) ? [] : await keepCounts(repo, jp.dir, tip, Object.keys(config.components)).catch((e) => { warn(e); return []; });
     // The jobs that waited for this one go on. Their branch gets main first, so the conflict does
     // not move to their own merge. A job without a worktree has nothing to merge into; a conflict
     // goes to the lead as a note, and a failed merge never keeps the job waiting.

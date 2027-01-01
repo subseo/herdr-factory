@@ -297,6 +297,22 @@ test("waits AC3 red in this task's own check it still waits; red in the job's ch
   assert.deepEqual([(await s.check("t1-list")).code, (await s.check("t1-list")).later], [1, undefined]);
 });
 
+test("waits AC3 what the runner found red runs, also while another task builds the part", async () => {
+  const s = await halfBuilt();
+  writeFiles(s.jobDir, { "check-runner-1.json": JSON.stringify({ ok: false, steps: [{ component: "ui", kind: "e2e", command: UI.e2e, code: 1, seconds: 1 }] }) });
+  const r = await s.check("t1-list");
+  assert.deepEqual([r.ran, r.later], [["ui test", "ui e2e"], undefined]);
+});
+
+test("waits AC6 the task in the job worktree of a grown job waits for nobody", async () => {
+  const s = await halfBuilt(), board = s.board();
+  board.jobs[0].inJobWorktree = ["t1-list"];
+  writeFiles(s.repo, { "factory/board.json": JSON.stringify(board) });
+  commit(s.jobWt, { "ui/list.ts": "1\n" });
+  const r = await s.check("t1-list");
+  assert.deepEqual([r.ran, r.later], [["ui test", "ui e2e"], undefined]);
+});
+
 test("waits AC4 an open task of the test-writer holds no developer's check up", async () => {
   const s = await halfBuilt({ lines: ["t4-accept | ui | after: - | ui/accept.ts | by: test-writer"] });
   setTasks(s, { "t1-list": "working", "t2-detail": "merged" });

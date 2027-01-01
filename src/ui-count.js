@@ -1,5 +1,6 @@
 // How many UI tests a project has: Playwright says it when a run begins, the result of a whole green step keeps it, and factory merge tells the
 // human how many a job added. Only numbers, never times: a longer run also comes from the load of the machine.
+import { constants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { lastFullCheck } from "./check-partial.js";
@@ -18,15 +19,16 @@ export const isCount = (n) => typeof n === "number" && Number.isInteger(n) && n 
 
 /** What Playwright says when it begins, null when it says nothing. @param {string} output */
 export function testsIn(output) {
-  const n = Number(/^\s*Running (\d+) tests? using \d+ workers?\s*$/m.exec(output.replace(/\x1b\[[\d;]*m/g, ""))?.[1]);
+  const n = Number(/^[ \t]*Running (\d+) tests? using \d+ workers?[ \t]*\r?$/m.exec(output.replace(/\x1b\[[\d;]*m/g, ""))?.[1]);
   return isCount(n) ? n : null;
 }
 
 /** The same from a log, from `start` on. Never throws: without the number a check is as good. @param {string} file @param {number} start @returns {Promise<number|null>} */
 export async function testsInLog(file, start) {
   try {
-    const log = await open(file);
+    const log = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
+      if (!(await log.stat()).isFile()) return null;
       const { buffer, bytesRead } = await log.read(Buffer.alloc(HEAD_BYTES), 0, HEAD_BYTES, start);
       return testsIn(buffer.toString("utf8", 0, bytesRead));
     } finally { await log.close(); }
@@ -39,14 +41,14 @@ const uiTests = (n) => `${n} UI test${n === 1 ? "" : "s"}`;
 /**
  * After the merge of a job: how many UI tests its green --full check ran, and how many more or fewer than that of the merge before. The numbers become
  * the repo's; a component without one loses its old one, so the next job is not taken for the tests of two.
- * @param {string} repo @param {string} jobDir @param {string} tip the commit that was merged @returns {Promise<string[]>} a line per component
+ * @param {string} repo @param {string} jobDir @param {string} tip the commit that was merged @param {string[]} components of the project: a result can name anything @returns {Promise<string[]>} a line per component
  */
-export async function keepCounts(repo, jobDir, tip) {
+export async function keepCounts(repo, jobDir, tip, components) {
   const last = await lastFullCheck(jobDir, "check-"), file = countsFile(repo), there = await lstat(file).catch(() => null);
   /** @type {Map<string, number>} */
   const now = new Map();
   for (const { component, kind, code, tests } of last?.ok && last.head === tip ? namedSteps(last.steps) : [])
-    if (kind === "e2e" && component !== null && code === 0 && isCount(tests)) now.set(component, tests);
+    if (kind === "e2e" && component !== null && components.includes(component) && code === 0 && isCount(tests)) now.set(component, tests);
   const isOurs = !await blockedAt(repo, dirname(file)) && (!there || isPlainFile(there));
   /** @type {unknown} */
   let old = null;

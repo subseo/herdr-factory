@@ -1370,6 +1370,7 @@ test("fewer UI tests AC1: what gets a UI test stands once, in factory/ui-tests.m
   for (const [name, old] of [["spec-writer", "Everything a user sees or does in a UI is `[e2e]`"], ["developer", "screenshots every visible state"], ["test-writer", "screenshot of every visible state"],
     ["ux-reviewer", "A visible state of the spec without a screenshot"], ["ui-reviewer", "light and dark themes if the app has them"]]) assert.ok(!agent(name).includes(old), `${name}: ${old}`);
   assert.ok(readFileSync(new URL("../templates/project/architecture.md", import.meta.url), "utf8").replace(/\s+/g, " ").includes("the one theme and size they run in"));
+  assert.ok(flat(".claude/skills/factory/SKILL.md").includes("and `<component>: <n> UI tests, …` line"), "the manager tells the human how many there are");
   // What stays: the artboard's viewport, and a whole flow per capability.
   assert.ok(agent("ui-reviewer").includes("no screenshot at the artboard's `Viewport:` is CHANGES"));
   assert.ok(agent("capability-planner").includes("at least one [e2e] or [live] over the whole flow"));

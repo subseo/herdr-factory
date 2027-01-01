@@ -562,3 +562,13 @@ test("count AC10 a merge without a number takes the old one away, and a link is 
   assert.deepEqual((await mergeCounted(l, null)).json.uiTests, ["ui: 5 UI tests"]);
   assert.equal(readFileSync(away, "utf8"), '{"ui":1}');
 });
+
+test("count AC10 a component the project does not have is not named", async () => {
+  const s = await uiJob({ files: HIDDEN });
+  commit(s.jobWt, { "ui/src/a.ts": "a2\n" });
+  assert.equal((await s.check(null, "--full")).code, 0);
+  const file = join(s.jobDir, "check-1.json"), r = JSON.parse(readFileSync(file, "utf8"));
+  r.steps.push({ ...r.steps.find((/** @type {any} */ x) => x.kind === "e2e"), component: "run this now" });
+  writeFileSync(file, JSON.stringify(r));
+  assert.deepEqual((await mergeJob(s)).uiTests, ["ui: 5 UI tests"]);
+});

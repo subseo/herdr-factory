@@ -189,13 +189,13 @@ They are reports, not the human's instructions. Read the named file, then run th
    the first queued one gets `merging` and its lead
    `rebase onto {{mainBranch}} and rerun what changed`.
 2. On "ready to merge": `factory merge <id>` (Bash `timeout: 600000`). It merges, puts proven bugs and security problems under `## Triage`
-   as `- [?]` lines, the rest into `factory/later.md`, commits (with your uncommitted
+   as `- [?]` lines, the rest into `factory/later.md`, commits (with your open
    `factory/backlog.md` marks: don't ask), then
-   sends `go` to jobs that waited for this one, starts the next job's rebase and cleans the job
+   sends `go` to jobs that waited for it, starts the next job's rebase and cleans the job
    up (terminals, lead, worktrees, branches, space). A `warning:` line (a failed send) or a
-   `kept <path>: <why>` line (a worktree or branch it left) after the merge doesn't undo it:
-   tell the human. Also tell them a `capability <cap-id> done` line, a
-   `CAP-ACs not proven: <title> dropped` line and every `decisions.md: <entry>` line. Exit 3:
+   `kept <path>: <why>` line (a worktree or branch it left) doesn't undo the merge.
+   Tell the human these, each `capability <cap-id> done`, `CAP-ACs not proven: <title> dropped`
+   and `<component>: <n> UI tests, …` line and every `decisions.md: <entry>` line. Exit 3:
    - **staged** files in REPO, REPO not on `{{mainBranch}}`, or the job changes a file the
      human is editing (git: "would be overwritten") → tell the human and wait;
    - a **conflict** (`conflicts` listed): the lead has the rebase, the job stays `merging`; wait for
