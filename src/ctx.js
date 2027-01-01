@@ -42,7 +42,7 @@ import { findHerdrRun } from "./herdr-run.js";
  * @property {() => Promise<number|null>} freeGb  the memory programs can still take on this machine, in GB; null when it is not known
  * @property {() => {cores: number, memoryGb: number, cpu: string, kvm: boolean}} machine  what this machine has; `cpu`: the name of
  *   its processor; `kvm`: can this user start VMs (only Linux can say no)
- * @property {(path: string) => Promise<number|null>} freeDiskGb  what is free on the disk that holds the path; null: not known
+ * @property {(path: string) => Promise<number|null>} freeDiskGb  what is free on the disk that holds the path, without what is written but not on it yet; null: not known
  * @property {() => Promise<{path: string, type: string, options: string[], sizeGb: number, freeGb: number}|null>} ramDir  /dev/shm: the file system
  *   there, how it is mounted, how big it is and what is free; null: this machine has none (src/ram-temp.js decides whether it can be used)
  * @property {(...paths: string[]) => () => void} removeAtExit  these go, in this order, when the process ends before the returned function was
@@ -335,8 +335,18 @@ function hasKvm() {
 /** @type {Ctx["machine"]} */
 const machine = () => ({ cores: cpus().length, memoryGb: totalmem() / 1024 ** 3, cpu: cpus()[0]?.model.trim() ?? "unknown", kvm: hasKvm() });
 
-/** @type {Ctx["freeDiskGb"]} */
-const freeDiskGb = (path) => statfs(path).then(({ bavail, bsize }) => bavail * bsize / 1024 ** 3, () => null);
+/** What programs have written and no disk has yet, by /proc/meminfo; 0 when it does not say. @param {string} meminfo */
+export const unwrittenGb = (meminfo) => [...meminfo.matchAll(/^(?:Dirty|Writeback):\s+(\d+) kB$/gm)].reduce((n, [, kb]) => n + Number(kb), 0) / 1024 ** 2;
+
+/**
+ * btrfs counts a file only once it is on the disk: of 6 GB it showed none for 5 s and half after 40 s (measured 2027-01-01). So what still waits in
+ * memory is taken off, whichever disk it is for.
+ * @type {Ctx["freeDiskGb"]}
+ */
+async function freeDiskGb(path) {
+  const waits = unwrittenGb(await readFile("/proc/meminfo", "utf8").catch(() => ""));
+  return statfs(path).then(({ bavail, bsize }) => Math.max(0, bavail * bsize / 1024 ** 3 - waits), () => null);
+}
 
 /**
  * How a folder is mounted, from the text of /proc/self/mounts; null: nothing is mounted there. A later line hides an earlier one.

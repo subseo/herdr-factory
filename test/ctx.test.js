@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, s
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import { createCtx, mountOf } from "../src/ctx.js";
+import { createCtx, mountOf, unwrittenGb } from "../src/ctx.js";
 
 const { sh } = createCtx();
 /** No test may hang: on time out its `after` still ends what it started. */
@@ -453,4 +453,10 @@ test("a signal: a folder that a process outside the group has as TMPDIR stays", 
   c.child.kill("SIGTERM");
   await c.ended;
   assert.deepEqual([existsSync(join(cwd, "used/t")), existsSync(join(cwd, "free"))], [true, false]);
+});
+
+test("free disk: what is written but still only in memory is taken already", () => {
+  const meminfo = "MemTotal:       65000000 kB\nDirty:           6291456 kB\nWriteback:       2097152 kB\nWritebackTmp:          9 kB\n";
+  assert.equal(unwrittenGb(meminfo), 8);
+  assert.equal(unwrittenGb(""), 0, "another system does not say it");
 });

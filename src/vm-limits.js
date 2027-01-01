@@ -3,7 +3,7 @@
 // ends a run nor makes it look slow: it counts what the run used, not how long it took.
 import { FactoryError } from "./errors.js";
 import { runInVm } from "./vm.js";
-import { GaveWay } from "./vm-pool.js";
+import { GaveWay, vmOfMachine } from "./vm-pool.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** What a VM has used since its start: `cpu`, `steal`: seconds of all cores, `steal`: waiting for a core of this machine; `kills`: for want of memory.
@@ -88,7 +88,8 @@ export async function withLimits(ctx, name, { cores, minutes, clockMs = longest(
   return { ...ended, ...(why ? { code: 124, timedOut: true, limit: why } : {}), ...useOf(samples) };
 }
 
-/** Less free disk than this on this machine, and what runs in a VM ends: else everything on the machine stands still. */
+/** With less free disk than half of what is to stay free (minFreeDiskGb), and never under this, what runs in a VM ends: else everything on the
+ *  machine stands still. Several builds write some GB between two looks. */
 const STOP_GB = 5;
 
 /**
@@ -101,16 +102,19 @@ export async function withSpace(ctx, endWhen, run) {
   /** @type {() => void} */
   let end = () => {};
   const isFull = /** @type {Promise<void>} */ (new Promise((resolve) => { end = resolve; }));
-  const stop = ctx.every(LOOK_MS, async () => {
-    const free = await ctx.freeDiskGb(ctx.home);
-    if (left !== null || free === null || free >= STOP_GB) return;
+  const look = async () => {
+    const free = await ctx.freeDiskGb(ctx.home), least = await vmOfMachine(ctx).then((vm) => vm.minFreeDiskGb / 2, () => STOP_GB);
+    if (left !== null || free === null || free >= Math.max(STOP_GB, least)) return;
     left = free;
     end();
-  });
+  };
+  const stop = ctx.every(LOOK_MS, look);
   /** @type {T} */
   let ended;
   try { ended = await run(endWhen ? Promise.race([endWhen, isFull]) : isFull); } finally { stop(); }
-  if (left !== null && ended.code === 125) throw new FactoryError(`only ${Math.floor(left)} GB are free on this machine's disk, so the run in the VM was ended: make room (factory cleanup, or factory vm clean), then run the command again`, 3);
+  // It may have failed for want of disk before anybody looked; its VM is still there, and so is what it wrote.
+  if (ended.code !== 0) await look();
+  if (left !== null && ended.code !== 0) throw new FactoryError(`only ${Math.floor(left)} GB are free on this machine's disk, so the run in the VM was ended (half of factory settings --vm-free-disk): make room (factory cleanup, or factory vm clean), then run the command again`, 3);
   return ended;
 }
 

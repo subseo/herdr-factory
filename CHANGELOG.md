@@ -7,6 +7,19 @@ not written down (0.9.0 is everything up to 2026-12-15).
 After 0.44.0 every section has the same form, and the notes of the GitHub release are made from it: a
 summary, then what applies of Before you update, New, Changed, Fixed and Security.
 
+## 0.49.1 – 2027-01-01
+
+For projects whose checks run in microVMs: a run ends in time before your disk is full, also on btrfs.
+
+### Changed
+
+- A run in a VM ends when less than half of `--vm-free-disk` is free (10 GB when you set nothing). Before, the limit was always 5 GB.
+
+### Fixed
+
+- What programs have written, and your disk has not yet, counts as taken. btrfs shows such files up to a minute late, so a large build could fill the disk while the factory still saw room, and failed with `Input/output error`.
+- A step that fails on a disk that is full by then ends the check with exit 3 and says so. Before, it was a red step, as if the code were wrong.
+
 ## 0.49.0 – 2027-01-01
 
 You decide how much of your machine the VMs may use, with a click in the band. Its new VMs tab shows what they use now, and how this project's checks run.
