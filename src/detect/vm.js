@@ -2,6 +2,7 @@
 // version: factory vm try says what is still missing.
 import { posix } from "node:path";
 import { join } from "node:path";
+import { coldTests } from "../config.js";
 import { readMaybe } from "./stack.js";
 import { git } from "../repo.js";
 
@@ -86,11 +87,14 @@ export async function vmFor(ctx, repo, config) {
   if (uses("(gradle|gradlew)")) tools.push("default-jdk-headless");
   const inFiles = await Promise.all([...named("Cargo.toml"), ...named("package.json"), ...named("pyproject.toml"), ...named("go.mod")].slice(0, 50).map(read));
   if (uses("(docker|podman)") || inFiles.some((text) => /testcontainers/.test(text))) {
-    tools.push("podman");
+    tools.push("podman", "nftables", "aardvark-dns"); // its networks, and names in them: apt only recommends both
     setup.push(`ln -sf podman /usr/bin/docker && echo 'export DOCKER_HOST=unix://${SOCKET} CONTAINER_HOST=unix://${SOCKET}' > /etc/profile.d/podman.sh`);
-    start.push(`(podman system service -t 0 unix://${SOCKET} >/var/log/podman.log 2>&1 &) && for i in $(seq 100); do [ -S ${SOCKET} ] && break; sleep 0.1; done && chmod 666 ${SOCKET}`);
-    notes.push("containers run with Podman inside the VM: every run loads its images again, unless vm.setup pulls them");
+    // With CONTAINER_HOST podman is only a client. /run is on the disk here: that of a layer still has the socket of a service that ended.
+    start.push(`rm -rf ${SOCKET} /run/containers /run/libpod; (env -u CONTAINER_HOST podman system service -t 0 unix://${SOCKET} >/var/log/podman.log 2>&1 &); for i in $(seq 100); do podman --url unix://${SOCKET} info >/dev/null 2>&1 && chmod 666 ${SOCKET} && exit 0; sleep 0.1; done; cat /var/log/podman.log; exit 1`);
+    notes.push("containers run with Podman inside the VM: every run loads its images again, unless vm.setup pulls them (env -u CONTAINER_HOST podman pull <image>)");
   }
+  const cold = coldTests(config);
+  if (cold) notes.push(cold);
   if (!setup.length) notes.push("no known stack: add the installation of the project's tools to vm.setup");
   const packagesLine = `apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends ${[...new Set([...BASE, ...tools])].join(" ")}`;
   return { vm: { on: false, image: IMAGE, setup: [packagesLine, ...setup], ...(start.length ? { start } : {}) }, notes };

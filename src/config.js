@@ -2,7 +2,7 @@
 import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FactoryError } from "./errors.js";
-import { isObject, isStrings } from "./files.js";
+import { isObject, isStrings, oneLine } from "./files.js";
 
 /** @typedef {"short"|"mid"|"long"} Queue */
 /** @typedef {{test?: string|null, e2e?: string|null}} Rerun per step the command that runs only what failed; null: off, the whole step runs again */
@@ -139,6 +139,15 @@ export function buildsOf({ build, test, e2e }) {
     return own && !/ --(?:no-run|doc)\b/.test(own) ? [`${own} --no-run`] : [];
   });
   return [...new Set(derived)];
+}
+
+/** `cargo test` or `cargo nextest` where a shell starts a command. */
+const STARTS_TESTS = /(?:^|[;&|({"'\n]|\b(?:then|do|else|exec|env|time)\s)\s*(?:\w+=\S*\s+)*cargo\s+(?:\+\S+\s+)?(?:-\S+\s+)*(?:test|nextest)\b(?![\w-])/;
+/** Components with such a step and no build, as nobody can make one of their command: each test VM compiles everything then. @param {ProjectConfig} config @returns {string|null} what the human is told */
+export function coldTests({ components }) {
+  const isCold = (/** @type {string|null} */ command) => !!command && STARTS_TESTS.test(command) && !CARGO_TEST.test(command.trim());
+  const names = Object.entries(components).flatMap(([name, c]) => !buildsOf(c).length && [c.test, c.e2e].some(isCold) ? [name] : []);
+  return names.length ? `${names.map(oneLine).join(", ")}: no warm build, so each test VM compiles everything: set components.<name>.build in factory/project.json to what compiles the tests, such as cargo test --workspace --no-run` : null;
 }
 
 /**

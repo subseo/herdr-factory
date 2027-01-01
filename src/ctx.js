@@ -1,8 +1,9 @@
 // Everything a command touches outside its own arguments, so tests can replace it.
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { accessSync, constants, readdirSync, readFileSync, statSync } from "node:fs";
-import { appendFile, readFile, statfs } from "node:fs/promises";
+import { appendFile, readdir, readFile, statfs } from "node:fs/promises";
 import { constants as osConstants, cpus, homedir, totalmem } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as wait } from "node:timers/promises";
 import { findHerdrRun } from "./herdr-run.js";
@@ -42,7 +43,7 @@ import { findHerdrRun } from "./herdr-run.js";
  * @property {() => Promise<number|null>} freeGb  the memory programs can still take on this machine, in GB; null when it is not known
  * @property {() => {cores: number, memoryGb: number, cpu: string, kvm: boolean}} machine  what this machine has; `cpu`: the name of
  *   its processor; `kvm`: can this user start VMs (only Linux can say no)
- * @property {(path: string) => Promise<number|null>} freeDiskGb  what is free on the disk that holds the path; null: not known
+ * @property {(path: string) => Promise<number|null>} freeDiskGb  what is free on the disk that holds the path, without what is promised to files that are written just now; null: not known
  * @property {() => Promise<{path: string, type: string, options: string[], sizeGb: number, freeGb: number}|null>} ramDir  /dev/shm: the file system
  *   there, how it is mounted, how big it is and what is free; null: this machine has none (src/ram-temp.js decides whether it can be used)
  * @property {(...paths: string[]) => () => void} removeAtExit  these go, in this order, when the process ends before the returned function was
@@ -335,8 +336,24 @@ function hasKvm() {
 /** @type {Ctx["machine"]} */
 const machine = () => ({ cores: cpus().length, memoryGb: totalmem() / 1024 ** 3, cpu: cpus()[0]?.model.trim() ?? "unknown", kvm: hasKvm() });
 
-/** @type {Ctx["freeDiskGb"]} */
-const freeDiskGb = (path) => statfs(path).then(({ bavail, bsize }) => bavail * bsize / 1024 ** 3, () => null);
+/** statfs's name for btrfs. */
+const BTRFS = 0x9123683e;
+/** What btrfs has promised to files and does not count as taken yet, in bytes, of every btrfs of this machine: which one a path is on is not worth finding out. @param {string} root */
+async function promisedByBtrfs(root) {
+  const names = await readdir(root).catch(() => /** @type {string[]} */ ([]));
+  const all = await Promise.all(names.flatMap((name) => ["bytes_may_use", "bytes_reserved"].map((key) => readFile(join(root, name, "allocation/data", key), "utf8").then(Number, () => 0))));
+  return all.reduce((n, bytes) => n + (Number.isFinite(bytes) ? bytes : 0), 0);
+}
+
+/**
+ * btrfs counts a file late: while 8 GB were written in 6 s, statfs showed 3 of them, and 4 after 30 s. With what it has promised it is right to 0.1 GB in
+ * every second (measured 2027-01-01). Other file systems take that off themselves.
+ * @param {string} path @param {{stat?: (path: string) => Promise<{type: number, bavail: number, bsize: number}>, root?: string}} [from] @returns {Promise<number|null>}
+ */
+export async function freeOnDisk(path, { stat = statfs, root = "/sys/fs/btrfs" } = {}) {
+  const disk = await stat(path).catch(() => null);
+  return disk && Math.max(0, disk.bavail * disk.bsize - (disk.type === BTRFS ? await promisedByBtrfs(root) : 0)) / 1024 ** 3;
+}
 
 /**
  * How a folder is mounted, from the text of /proc/self/mounts; null: nothing is mounted there. A later line hides an earlier one.
@@ -407,7 +424,7 @@ export function createCtx(overrides = {}) {
     },
     freeGb,
     machine,
-    freeDiskGb,
+    freeDiskGb: (path) => freeOnDisk(path),
     ramDir,
     removeAtExit,
     factoryProcesses: async () => runsNow(),

@@ -34,7 +34,7 @@ export async function renderInVm(ctx, { repo, config, vm, job, dir, command, log
           // The last render's is there too: a command that writes none must not pass with it.
           await runInVm(ctx, name, `rm -f ${shWord(join(there, relative(dir, png)))}`, { root: true });
           const r = await withSpace(ctx, undefined, (endWhen) => runInVm(ctx, name, command, { endWhen, logFile: log, root: vm.user === "root", timeoutMs: minutes * 60_000,
-            env: { ...guestEnv(ctx, vm), ...Object.fromEntries(Object.entries(env).map(([key, value]) => [key, value.startsWith(`${dir}/`) ? there + value.slice(dir.length) : value])) } }));
+            env: { ...guestEnv(ctx, vm), ...Object.fromEntries(Object.entries(env).map(([key, value]) => [key, value.startsWith(`${dir}/`) ? there + value.slice(dir.length) : value])) } }), log);
           const out = join(code.folder, `out-${relative(dir, png)}`), missing = await bringOut(ctx, name, out, { glob: null, paths: [inRepo(png)] });
           if (missing) ctx.err(`the picture did not come out of the VM: ${missing}`);
           else await bringBack(out, repo, [inRepo(png)]);

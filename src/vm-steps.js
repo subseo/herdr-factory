@@ -126,7 +126,7 @@ export async function runInVms(ctx, plan) {
     const thereOf = (/** @type {string} */ value) => folders.reduce((v, f) => v === f.here || v.startsWith(`${f.here}/`) ? f.there + v.slice(f.here.length) : v, value);
     /** One run, in a VM of its own. @param {string} command @param {Record<string, string>} env */
     const runOnce = (command, env) => inVm(ctx, { id, layer, room, minutes: longest(minutes), vm, code, log: part, files: folders.map((f) => ({ from: f.here, to: f.there })) }, async (name) => {
-      const { last: _, ...ended } = await vmRun(ctx, name, command, { log: part, label: null, vm, limit: { cores: room.cores, minutes, signal },
+      const { last: _, ...ended } = await vmRun(ctx, name, command, { log: part, told: log, label: null, vm, limit: { cores: room.cores, minutes, signal },
         env: Object.fromEntries(Object.entries(env).map(([key, value]) => [key, thereOf(value)])) });
       runs += 1;
       const left = await changedInVm(ctx, name).catch((e) => {

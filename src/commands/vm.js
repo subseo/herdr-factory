@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { stepsFor } from "../affected.js";
 import { stepLines } from "../check-text.js";
 import { register } from "../cli.js";
-import { loadConfig } from "../config.js";
+import { coldTests, loadConfig } from "../config.js";
 import { vmFor } from "../detect/vm.js";
 import { FactoryError } from "../errors.js";
 import { assertManager } from "../manager.js";
@@ -79,10 +79,10 @@ async function tryAll(ctx, repo) {
     const { results, notRun } = await runInVms(ctx, { repo, config, main: config, vm, code, full: true, steps, log, run, extras: () => ({ glob: null }),
       owner: { project: layersOf(ctx, repo).repo, job: TRY, task: null, rank: 2, since: Date.now() },
       done: async (r) => ctx.err(`${r.code === 0 ? "green" : "red  "} ${stepName(r)}${r.reused ? "" : `, ${duration(r.seconds)}`}`) });
-    const all = [...results.values()], red = all.filter((r) => r.code !== 0), ok = !red.length && !notRun.length;
+    const cold = coldTests(config), all = [...results.values()], red = all.filter((r) => r.code !== 0), ok = !red.length && !notRun.length;
     return { code: ok ? 0 : 1, data: { ok, steps: all, notRun, log },
       text: [`factory vm try: ${ok ? "every step is green in VMs" : `${red.length} red${notRun.length ? `, ${notRun.length} not run` : ""}, ${all.length - red.length} green`}`,
-        ...stepLines({ results: all, choices: new Map(), later: [], config, tasksOf: () => null, notRun }), `log: ${log}`,
+        ...stepLines({ results: all, choices: new Map(), later: [], config, tasksOf: () => null, notRun }), `log: ${log}`, ...cold ? [`note: ${cold}`] : [],
         ok ? config.vm ? "the checks of this project use them already" : "next: factory vm on" : "a tool that is missing or has another version than on this machine goes into vm.setup of factory/project.json; then run factory vm try again"].join("\n") };
   } finally {
     await code.dispose();

@@ -1,7 +1,7 @@
 // factory check in microVMs when something is red, over its limit or missing, and what goes with a task.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/cli.js";
 import { layersOf } from "../src/vm-layers.js";
@@ -216,6 +216,25 @@ test("AC7 a run ends when the disk of this machine gets full: that is no red ste
   c.freeDiskGb = async () => free;
   c.every = (_, fn) => { const t = setInterval(() => { if (msb.vms().some((name) => existsSync(msb.file("vms", name, "fx/home/began")))) free = 4; void fn(); }, 20); return () => clearInterval(t); };
   assert.equal(await main(["check", "001-export", "--json"], c), 3);
-  assert.match(lastJson(c).error, /only 4 GB are free/);
+  assert.match(lastJson(c).error, /only 4 GB are free .*the run in the VM was ended, its output is in/);
   assertClean(s);
+});
+
+test("a run ends at half of the disk that is to stay free; one that fails on a disk that is full by then is no red step either", async () => {
+  const s = await vmJob(core({ test: "[ ! -e src/fails.ts ] || { echo Input/output error; exit 1; }" }));
+  mkdirSync(join(s.home, ".config/factory"), { recursive: true });
+  writeFileSync(join(s.home, ".config/factory/settings.json"), JSON.stringify({ vm: { minFreeDiskGb: 40 } }));
+  const ask = async (/** @type {number} */ free, /** @type {number} */ code) => {
+    const c = s.ctx();
+    // Enough at the start; nobody looks before the run is over.
+    let asked = 0;
+    c.freeDiskGb = async () => asked++ ? free : 100;
+    c.every = () => () => {};
+    assert.equal(await main(["check", "001-export"], c), code, c.output.join("\n"));
+    return [...c.errors, ...c.output].join("\n");
+  };
+  commit(s.jobWt, { "src/fails.ts": "x\n" });
+  const said = await ask(19, 3), [, log] = /only 19 GB are free on this machine's disk .*failed \(exit 1\), and that may be why, its output is in (.+\.log)\. Make room/.exec(said) ?? [];
+  assert.match(readFileSync(String(log), "utf8"), /Input\/output error/, said);
+  assert.doesNotMatch(await ask(21, 1), /GB are free/);
 });

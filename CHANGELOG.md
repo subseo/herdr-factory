@@ -7,6 +7,28 @@ not written down (0.9.0 is everything up to 2026-12-15).
 After 0.44.0 every section has the same form, and the notes of the GitHub release are made from it: a
 summary, then what applies of Before you update, New, Changed, Fixed and Security.
 
+## 0.49.1 – 2027-01-01
+
+For projects whose checks run in microVMs: a run ends in time before your disk is full, also on btrfs, and tests that start containers work.
+
+### Before you update
+
+- Only when `vm.start` in your `factory/project.json` starts Podman: `factory update` does not change it. Take the new line from `docs/manual.md` ("Containers in a VM") and add `nftables aardvark-dns` to the packages in `vm.setup`.
+
+### New
+
+- `factory vm init`, `factory vm try` and `factory doctor` name a component whose `cargo test` stands inside a longer command. Nothing was compiled ahead for it, so each test VM compiled everything, and nobody said so. Set `components.<name>.build`.
+
+### Changed
+
+- A run in a VM ends when less than half of `--vm-free-disk` is free (10 GB when you set nothing). Before, the limit was always 5 GB.
+
+### Fixed
+
+- On btrfs, what programs write counts as taken at once. btrfs shows it up to a minute late, so a large build could fill the disk while the factory still saw room, and failed with `Input/output error`.
+- A step that fails on a disk that is full by then ends the check with exit 3, and the message names its log. Before, it was a red step, as if the code were wrong.
+- Containers in VMs: with what `factory vm init` wrote, the Podman service never started, containers had no network, and in a VM from a saved disk the start was green without a service. Now they run, also with names in a network, and a service that does not answer makes `vm.start` red with its log.
+
 ## 0.49.0 – 2027-01-01
 
 You decide how much of your machine the VMs may use, with a click in the band. Its new VMs tab shows what they use now, and how this project's checks run.

@@ -1,7 +1,7 @@
 // The settings of a project whose checks run in VMs: factory/project.json's `vm`, a component's `build` and `size`, `live.vm`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addedChecks, buildsOf, jobVm, validateConfig, weakenedChecks } from "../src/config.js";
+import { addedChecks, buildsOf, coldTests, jobVm, validateConfig, weakenedChecks } from "../src/config.js";
 import { checkChanges, formatChange } from "../src/check-changes.js";
 import { fakeCtx } from "./helpers/fake-ctx.js";
 import { commit, git, makeRepo } from "./helpers/git-repo.js";
@@ -42,6 +42,14 @@ test("vm: what compiles a component's tests: its build, or for a plain cargo com
   assert.deepEqual(builds({ build: "make tests" }), ["make tests"]);
   for (const test of [null, "pnpm test", "cargo test --doc", "cargo test && rm x", "cargo test | tee log", "cargo test $(ls)", "cargo test --no-run", "RUST_LOG=x cargo testing"])
     assert.deepEqual(builds({ test }), [], String(test));
+});
+
+test("vm: which component has no warm build though it runs cargo's tests", () => {
+  const isTold = (/** @type {string} */ test, /** @type {object} */ more = {}) => coldTests(validateConfig(withVm({ image: "x" }, { test, ...more }))) !== null;
+  for (const test of ["a.sh || cargo test", "a.sh || { export A=1; cargo test --no-run && ./run; }", "RUST_LOG=x cargo test", "cd a && cargo nextest run", "sh -c 'cargo +nightly --locked test'"]) assert.equal(isTold(test), true, test);
+  for (const test of ["cargo test -p core", "pnpm --filter cargo test", "vitest run src/cargo.test.ts", "cargo run --bin test", "cargo build -p my-test", "cargo test --doc", "cargo testing"]) assert.equal(isTold(test), false, test);
+  assert.equal(isTold("a.sh || cargo test", { build: "make tests" }), false);
+  assert.equal(isTold("cargo test --workspace", { e2e: "./up.sh && cargo test --test e2e" }), false, "the first one compiles for both");
 });
 
 test("vm: a job brings its image, setup, start and disk; network, user and variables are main's", () => {
