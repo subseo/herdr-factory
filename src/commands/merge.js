@@ -244,15 +244,15 @@ export function commitSubject(feature, id) {
 }
 
 /**
- * factory/project.json at two commits differs only in what `factory config` changes: maxParallel, the queues of steps and their `rerun`. How
- * many jobs run, where a step waits and what repeats a red one during a job says nothing about the result of a --full check, and the merge
- * needs one: it repeats a red step always as a whole.
+ * factory/project.json at two commits differs only in what `factory config` changes: maxParallel, the queues of steps and their `rerun`, `critical` and `shared`. How
+ * many jobs run, where a step waits and what repeats a red one during a job says nothing about the result of the check before a merge: it
+ * repeats a red step always as a whole. How much that check has to run is asked anew at the merge, with these lists as they are then.
  * any: the user's JSON, of any shape. @param {import("../ctx.js").Ctx} ctx @param {string} repo @param {string} a @param {string} b
  */
 async function onlySettings(ctx, repo, a, b) {
   /** @param {any} x */
-  const checks = (x) => JSON.stringify({ ...x, maxParallel: null, components: !isObject(x.components) ? x.components
-    : Object.entries(x.components).map(([name, c]) => [name, isObject(c) ? { ...c, queue: undefined, rerun: undefined } : c]) });
+  const checks = (x) => JSON.stringify({ ...x, maxParallel: undefined, critical: undefined, components: !isObject(x.components) ? x.components
+    : Object.entries(x.components).map(([name, c]) => [name, isObject(c) ? { ...c, queue: undefined, rerun: undefined, shared: undefined } : c]) });
   /** @param {string} rev @returns {Promise<any>} */
   const at = async (rev) => {
     const r = await ctx.run("git", ["show", `${rev}:factory/project.json`], { cwd: repo });

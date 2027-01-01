@@ -273,3 +273,25 @@ test("weakenedChecks: another branch, another number of merges, a release step t
   assert.deepEqual(weakenedChecks(main, of({ staging: { every: 50 }, release: { steps: [step] } })), ["staging.every"]);
   assert.deepEqual(weakenedChecks(main, of({ mainBranch: "main", releaseBranch: null })), ["mainBranch", "releaseBranch", "release.steps"]);
 });
+
+test("critical and shared: lists of globs, null when nobody has said", () => {
+  const of = (/** @type {object} */ over, /** @type {object} */ ui = {}) => validateConfig({ version: 1, components: { ui: { paths: ["ui/**", "core/**"], ...ui } }, ...over });
+  assert.deepEqual([of({}).critical, of({}).components.ui.shared], [null, null]);
+  assert.deepEqual([of({ critical: [] }).critical, of({}, { shared: ["core/**"] }).components.ui.shared], [[], ["core/**"]]);
+  assert.throws(() => of({ critical: "a" }), /critical: must be an array of globs/);
+  assert.throws(() => of({}, { shared: [1] }), /components\.ui\.shared: must be an array of globs/);
+});
+
+test("weakenedChecks: fewer critical places, a first list, and more that a component only uses", () => {
+  const of = (/** @type {object} */ over, /** @type {object} */ ui = {}) => validateConfig({ version: 1, components: { ui: { paths: ["ui/**"], ...ui } }, ...over });
+  const two = of({ critical: ["a", "b"] });
+  assert.deepEqual(weakenedChecks(two, of({ critical: ["b", "a", "c"] })), []);
+  for (const job of [of({ critical: ["a"] }), of({ critical: [] }), of({})]) assert.deepEqual(weakenedChecks(two, job), ["critical"]);
+  assert.deepEqual(weakenedChecks(of({}), two), ["critical"], "the security reviewer's paths are mostly more");
+  assert.deepEqual(weakenedChecks(of({}), of({})), []);
+  const shared = (/** @type {string[]|undefined} */ list) => of({}, list ? { shared: list } : {});
+  assert.deepEqual(weakenedChecks(shared(undefined), shared(["a"])), ["components.ui.shared"]);
+  assert.deepEqual(weakenedChecks(shared(["a"]), shared(["a", "b"])), ["components.ui.shared"]);
+  assert.deepEqual(weakenedChecks(shared(["a", "b"]), shared(["a"])), []);
+  assert.deepEqual(weakenedChecks(shared(["a"]), shared(undefined)), []);
+});

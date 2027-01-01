@@ -153,3 +153,17 @@ test("the GitHub name in a remote's address", () => {
   for (const url of ["git@github.com:me/my.repo.git", "https://github.com/me/my.repo", "https://x:y@github.com/me/my.repo.git", "ssh://git@github.com/me/my.repo.git\n"]) assert.equal(githubName(url), "me/my.repo", url);
   for (const url of ["/some/path", "https://gitlab.com/me/repo", "https://github.com.evil.org/me/repo", "git@github.com:me/a/b"]) assert.equal(githubName(url), null, url);
 });
+
+test("doctor names the two lists that say how much is tested before a merge into staging, until somebody has written them", async () => {
+  const s = await project(), hints = async () => { const c = s.ctx(); await main(["doctor", "--json"], c); return lastJson(c).hints.filter((/** @type {string} */ h) => /--critical|--shared/.test(h)).length; };
+  assert.equal(await hints(), 0, "without staging they say nothing");
+  await on(s);
+  const set = (/** @type {object} */ over) => commit(s.repo, { "factory/project.json": JSON.stringify({ ...JSON.parse(readFileSync(join(s.repo, "factory/project.json"), "utf8")), ...over }) }, "config");
+  const both = (/** @type {object} */ ui) => ({ components: { core: { paths: ["src/**"], test: "true" }, ui: { paths: ["ui/**", "src/**"], test: "true", ...ui } } });
+  set(both({}));
+  assert.equal(await hints(), 2);
+  set({ critical: [] });
+  assert.equal(await hints(), 1);
+  set(both({ shared: ["src/**"] }));
+  assert.equal(await hints(), 0);
+});

@@ -1492,7 +1492,7 @@ test("merge: main ahead only by factory config --max-parallel (and backlog.md) m
   const c0 = s.ctx();
   assert.equal(await main(["config", "--max-parallel", "3", "--json"], c0), 0, c0.errors.join("\n"));
   commit(s.repo, { "factory/backlog.md": "# Backlog\n\n- [ ] Triaged line\n" }, "triage");
-  assert.equal(await main(["config", "--max-parallel", "2", "--json"], s.ctx()), 0);
+  for (const change of [["--max-parallel", "2"], ["--critical", "src/types.ts"], ["--shared", "core=src/types.ts"]]) assert.equal(await main(["config", ...change, "--json"], s.ctx()), 0);
   const c = s.ctx();
   assert.equal(await main(["merge", "001-export", "--json"], c), 0, c.errors.join("\n"));
   assert.equal(s.board().jobs[0].stage, "merged");

@@ -328,3 +328,18 @@ test("AC4 config --size also sets a size while vm is off, as the band offers it"
   assert.equal(code, 0);
   assert.equal(JSON.parse(readFileSync(join(s.repo, "factory/project.json"), "utf8")).components[name].size.test, "large");
 });
+
+test("config --critical and --shared write the two lists, name a glob nothing fits, and only the manager runs them", async () => {
+  const s = await repoWith();
+  const r = await run(s, ["--critical", "src/types.ts, secrets/**"]);
+  assert.deepEqual([r.code, r.data.critical, r.data.unused], [0, ["src/types.ts", "secrets/**"], ["secrets/**"]]);
+  assert.equal((await run(s, ["--critical", "src/types.ts,secrets/**"])).data.commit, null, "the same list: nothing to commit");
+  assert.deepEqual((await run(s, ["--critical", "none"])).data.critical, []);
+  assert.deepEqual((await run(s, ["--shared", "ui=src/types.ts"])).data.shared, ["src/types.ts"]);
+  const raw = JSON.parse(readFileSync(join(s.repo, "factory/project.json"), "utf8"));
+  assert.deepEqual([raw.critical, raw.components.ui.shared, raw.components.core.shared], [[], ["src/types.ts"], undefined]);
+  assert.deepEqual((await run(s, ["--shared", "ui=none"])).data.shared, []);
+  assert.match((await run(s, ["--shared", "web=src/**"])).data.error, /no component "web" \(use core, ui\)/);
+  for (const args of [["--critical", " , "], ["--shared", "ui"], ["--shared", "ui= ,"], ["--critical", "a", "--max-parallel", "2"]]) assert.equal((await run(s, args)).code, 2, args.join(" "));
+  assert.equal((await run(s, ["--critical", "a"], { env: { HC_TERMINAL_ID: "t9" } })).code, 3);
+});

@@ -31,9 +31,9 @@ test("tauri + pnpm: rust workspace at the root, svelte ui in ui/", async () => {
   assert.deepEqual(config.components, {
     rust: { paths: ["Cargo.toml", "Cargo.lock", "crates/**", "src-tauri/**"], setup: null,
       gate: ["cargo fmt --check", "cargo clippy --workspace --all-targets -- -D warnings"],
-      test: "cargo test --workspace", e2e: null, queue, rerun: null, pick: { e2e: true }, inTask: {}, build: null, size: {} },
+      test: "cargo test --workspace", e2e: null, queue, rerun: null, pick: { e2e: true }, inTask: {}, build: null, size: {}, shared: null },
     ui: { paths: ["ui/**"], setup: "cd ui && pnpm install --frozen-lockfile --prefer-offline",
-      gate: ["cd ui && pnpm run check"], test: "cd ui && pnpm run test", e2e: "cd ui && pnpm run e2e", queue, rerun: null, pick: { e2e: true }, inTask: {}, build: null, size: {} },
+      gate: ["cd ui && pnpm run check"], test: "cd ui && pnpm run test", e2e: "cd ui && pnpm run e2e", queue, rerun: null, pick: { e2e: true }, inTask: {}, build: null, size: {}, shared: null },
   });
   assert.deepEqual(config.reviewers, {
     code: { always: true }, architecture: { always: true },
@@ -53,7 +53,7 @@ test("next + npm at the root: one component with **, playwright via exec", async
     "src/app/page.tsx": "x",
   });
   assert.deepEqual(config.components.node, { paths: ["**"], setup: "npm ci",
-    gate: ["npm run lint", "npm run typecheck"], test: "npm run test", e2e: "npm exec playwright test", queue, rerun: null, pick: { e2e: true }, inTask: {}, build: null, size: {} });
+    gate: ["npm run lint", "npm run typecheck"], test: "npm run test", e2e: "npm exec playwright test", queue, rerun: null, pick: { e2e: true }, inTask: {}, build: null, size: {}, shared: null });
   assert.deepEqual(config.reviewers.ux, { paths: ["**"] });
   assert.deepEqual(config.reviewers.security, { paths: ["**"] });
 });
@@ -64,14 +64,14 @@ test("python with uv and ruff", async () => {
     "uv.lock": "",
   });
   assert.deepEqual(config.components.python, { paths: ["**"], setup: "uv sync",
-    gate: ["uv run ruff check", "uv run ruff format --check"], test: "uv run pytest", e2e: null, queue, rerun: null, pick: { e2e: true }, inTask: {}, build: null, size: {} });
+    gate: ["uv run ruff check", "uv run ruff format --check"], test: "uv run pytest", e2e: null, queue, rerun: null, pick: { e2e: true }, inTask: {}, build: null, size: {}, shared: null });
   assert.equal(config.reviewers.ux, undefined);
 });
 
 test("go module on master", async () => {
   const { repo, config } = await run({ "go.mod": "module x\n", "main.go": "package main\n" });
   assert.deepEqual(config.components.go, { paths: ["**"], setup: null,
-    gate: ["go vet ./...", 'test -z "$(gofmt -l .)"'], test: "go test ./...", e2e: null, queue, rerun: null, pick: { e2e: true }, inTask: {}, build: null, size: {} });
+    gate: ["go vet ./...", 'test -z "$(gofmt -l .)"'], test: "go test ./...", e2e: null, queue, rerun: null, pick: { e2e: true }, inTask: {}, build: null, size: {}, shared: null });
   git(repo, "branch", "-m", "main", "master");
   assert.equal((await detect(fakeCtx({ cwd: repo }), repo)).config.mainBranch, "master");
 });
@@ -79,7 +79,7 @@ test("go module on master", async () => {
 test("gradle with wrapper", async () => {
   const { config } = await run({ "build.gradle.kts": "", "settings.gradle.kts": "", gradlew: "#!/bin/sh" });
   assert.deepEqual(config.components.gradle, { paths: ["**"], setup: null,
-    gate: ["./gradlew check -x test"], test: "./gradlew test", e2e: null, queue, rerun: null, pick: { e2e: true }, inTask: {}, build: null, size: {} });
+    gate: ["./gradlew check -x test"], test: "./gradlew test", e2e: null, queue, rerun: null, pick: { e2e: true }, inTask: {}, build: null, size: {}, shared: null });
 });
 
 test("an empty repo has no components and says so", async () => {

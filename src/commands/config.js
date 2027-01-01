@@ -1,11 +1,14 @@
 // factory config: the human changes a setting in factory/project.json with one click in the band: the parallel-job limit, the
-// queue or the VM size of a step, the network and the build size of the VMs, or whether a red e2e step runs only what failed again. Each call rewrites only that value and commits only that
+// queue or the VM size of a step, the network and the build size of the VMs, whether a red e2e step runs only what failed again, and the two lists that say how much is tested before a merge into staging
+// (critical, shared). Each call rewrites only that value and commits only that
 // file. Manager only: these are the human's decisions. The manager runs `--queue auto` by itself when factory doctor names it: it only fills in what is missing.
 import { register } from "../cli.js";
 import { NETWORKS, SIZE_KEYS } from "../config.js";
 import { FactoryError } from "../errors.js";
 import { oneLine } from "../files.js";
+import { matchesAny } from "../glob.js";
 import { lastFailed } from "../last-failed.js";
+import { trackedFiles } from "../later.js";
 import { assertManager } from "../manager.js";
 import { addKey, commitProjectChange } from "../project-file.js";
 import { repoRoot } from "../repo.js";
@@ -18,14 +21,16 @@ import { fillQueues, measuredSteps, MIN_RUNS, missingQueues, queuesLine, setQueu
 /** @typedef {import("../config.js").Size} Size */
 /** @typedef {Promise<import("../cli.js").CommandResult>} Result */
 
-const USAGE = "factory config --max-parallel <n> | --queue auto | --queue <component>.<test|e2e>=<short|mid|long> | --size auto | --size <component>.<test|e2e>=<small|medium|large> | --vm network=<public|all|off> | --vm build=<small|medium|large> | --rerun <component>.e2e=<on|off>";
+const USAGE = "factory config --max-parallel <n> | --queue auto | --queue <component>.<test|e2e>=<short|mid|long> | --size auto | --size <component>.<test|e2e>=<small|medium|large> | --vm network=<public|all|off> | --vm build=<small|medium|large> | --rerun <component>.e2e=<on|off> | --critical \"<glob>, <glob>\"|none | --shared \"<component>=<glob>, <glob>\"|<component>=none";
 const usage = () => new FactoryError(`usage: ${USAGE}`, 2);
 const short = (/** @type {string} */ commit) => commit.slice(0, 7);
 
+/** @param {ProjectConfig} config @param {string} component */
+const noComponent = (config, component) => new FactoryError(`factory/project.json has no component "${oneLine(component)}" (use ${oneLine(Object.keys(config.components).join(", "))})`, 2);
+
 /** Exit 2 unless the component has a command for this step. @param {ProjectConfig} config @param {string} component @param {"test"|"e2e"} kind */
 function assertStep(config, component, kind) {
-  if (!Object.hasOwn(config.components, component))
-    throw new FactoryError(`factory/project.json has no component "${oneLine(component)}" (use ${oneLine(Object.keys(config.components).join(", "))})`, 2);
+  if (!Object.hasOwn(config.components, component)) throw noComponent(config, component);
   if (!config.components[component][kind]) throw new FactoryError(`${oneLine(component)} has no ${kind} command in factory/project.json`, 2);
 }
 
@@ -148,12 +153,50 @@ async function rerun(ctx, repo, component, on) {
     : `${name} ${on ? "on" : "off"} (${short(commit)}): ${on ? "after a red run a check during a job repeats only the red tests" : "a red run repeats the whole step"}. Open jobs use it once they have merged main` };
 }
 
+/** "a/**, b/**" or none. @param {string} text @returns {string[]} */
+function globsOf(text) {
+  const globs = text.split(",").map((g) => g.trim()).filter(Boolean);
+  if (!globs.length) throw usage();
+  return globs.length === 1 && globs[0] === "none" ? [] : globs;
+}
+
+/** The globs no file of the repo fits: most likely a slip. @param {Ctx} ctx @param {string} repo @param {string[]} globs @returns {Promise<string[]>} */
+async function unused(ctx, repo, globs) {
+  const files = [...(await trackedFiles(ctx, repo)).files];
+  return globs.filter((g) => !files.some((f) => matchesAny(f, [g])));
+}
+
+/** @param {Ctx} ctx @param {string} repo @param {string[]} globs @returns {Result} */
+async function critical(ctx, repo, globs) {
+  const { commit } = await commitProjectChange(ctx, repo, (raw, config) => {
+    if (JSON.stringify(config.critical) === JSON.stringify(globs)) return null;
+    raw.critical = globs;
+    return "critical paths";
+  });
+  const notes = await unused(ctx, repo, globs), what = globs.length ? `a change in ${globs.map(oneLine).join(", ")} is a high risk` : "no place is critical";
+  return { data: { critical: globs, commit, unused: notes }, text: [commit ? `${what} now (${short(commit)}), also for open jobs` : `${what} already: nothing changed`, ...notes.map((g) => `note: no file fits ${oneLine(g)}`)].join("\n") };
+}
+
+/** @param {Ctx} ctx @param {string} repo @param {string} component @param {string[]} globs @returns {Result} */
+async function shared(ctx, repo, component, globs) {
+  const { commit } = await commitProjectChange(ctx, repo, (raw, config) => {
+    if (!Object.hasOwn(config.components, component)) throw noComponent(config, component);
+    if (JSON.stringify(config.components[component].shared) === JSON.stringify(globs)) return null;
+    const c = raw.components[component];
+    if (Object.hasOwn(c, "shared")) c.shared = globs;
+    else addKey(c, "shared", globs);
+    return `shared ${oneLine(component)}`;
+  });
+  const notes = await unused(ctx, repo, globs), what = globs.length ? `${oneLine(component)} only uses ${globs.map(oneLine).join(", ")}` : `${oneLine(component)} owns all its paths`;
+  return { data: { component, shared: globs, commit, unused: notes }, text: [commit ? `${what} now (${short(commit)}), also for open jobs` : `${what} already: nothing changed`, ...notes.map((g) => `note: no file fits ${oneLine(g)}`)].join("\n") };
+}
+
 register("config", {
-  summary: "Change maxParallel, the queue or the VM size of a check step, the network and build size of the VMs or the rerun of an e2e step in factory/project.json and commit that one file (manager only)",
+  summary: "Change maxParallel, the queue or the VM size of a check step, the network and build size of the VMs, the rerun of an e2e step, the critical places or what a component only uses in factory/project.json and commit that one file (manager only)",
   usage: USAGE,
-  options: { "max-parallel": { type: "string" }, queue: { type: "string" }, size: { type: "string" }, vm: { type: "string" }, rerun: { type: "string" } },
+  options: { "max-parallel": { type: "string" }, queue: { type: "string" }, size: { type: "string" }, vm: { type: "string" }, rerun: { type: "string" }, critical: { type: "string" }, shared: { type: "string" } },
   async run(ctx, { values }) {
-    const given = Object.entries(values).filter(([key, v]) => ["max-parallel", "queue", "size", "vm", "rerun"].includes(key) && v !== undefined);
+    const given = Object.entries(values).filter(([key, v]) => ["max-parallel", "queue", "size", "vm", "rerun", "critical", "shared"].includes(key) && v !== undefined);
     if (given.length !== 1) throw usage();
     const [option, value] = /** @type {[string, string]} */ (given[0]);
     /** @type {(repo: string) => Result} */
@@ -162,6 +205,14 @@ register("config", {
       if (!/^\d+$/.test(value) || Number(value) < 1 || !Number.isSafeInteger(Number(value)))
         throw new FactoryError(`--max-parallel must be a whole number of 1 or more, not "${value}"`, 2);
       change = (repo) => maxParallel(ctx, repo, Number(value));
+    } else if (option === "critical") {
+      const globs = globsOf(value);
+      change = (repo) => critical(ctx, repo, globs);
+    } else if (option === "shared") {
+      const [, component, list] = /^([^=]+)=(.+)$/.exec(value) ?? [];
+      if (!component) throw usage();
+      const globs = globsOf(list);
+      change = (repo) => shared(ctx, repo, component, globs);
     } else if (option === "rerun") {
       const m = /^(.+)\.e2e=(on|off)$/.exec(value);
       if (!m) throw usage();

@@ -7,8 +7,8 @@ import { isObject, isStrings, oneLine } from "./files.js";
 /** @typedef {"short"|"mid"|"long"} Queue */
 /** @typedef {{test?: string|null, e2e?: string|null}} Rerun per step the command that runs only what failed; null: off, the whole step runs again */
 /** @typedef {{paths: string[], setup: string|null, build: string|null, gate: string[], test: string|null, e2e: string|null,
- *   queue: {gate: Queue, test: Queue, e2e: Queue}, size: {test?: Size, e2e?: Size}, rerun: Rerun|null, pick: {e2e: boolean}, inTask: InTask}} Component
- *   `queue`: where each kind of step waits; `build`: compiles the tests without running them, `size`: how large the VM of a step is (both only with
+ *   queue: {gate: Queue, test: Queue, e2e: Queue}, size: {test?: Size, e2e?: Size}, rerun: Rerun|null, pick: {e2e: boolean}, inTask: InTask, shared: string[]|null}} Component
+ *   `shared`: the part of `paths` the component only uses and another one owns (src/needs.js), null: nobody has said; `queue`: where each kind of step waits; `build`: compiles the tests without running them, `size`: how large the VM of a step is (both only with
  *   `vm`); `pick`: does the check of a task run only the tests its changes can concern (src/ui-run.js) */
 /** How large a VM is (src/vm-pool.js has the cores and the memory). @typedef {"small"|"medium"|"large"} Size */
 /** The VMs the checks run in. `setup`: installs the tools, as root, once per base; `start`: runs in the background of each VM, a layer holds no processes;
@@ -43,6 +43,7 @@ import { isObject, isStrings, oneLine } from "./files.js";
  * @property {Record<string, string>} models
  * @property {Record<string, ClaudeEffort>} effort   the project's own efforts per role (keys of DEFAULT_MODELS)
  * @property {string[]} hotspots   files two parallel jobs must not both change (factory overlap)
+ * @property {string[]|null} critical   the places where a fault costs most: rights, secrets, deletion, backup (src/risk.js); null: nobody has said, [] : none, on purpose
  * @property {Record<string, {paths: string[]}>} lanes   review focus by diff: docs (all files match), migrations, perf (any file)
  * @property {{render: string|null}} design   the design check: `render` screenshots one artboard
  *   (`{html}`, `{png}`, `{width}`, `{height}`), run by factory design render
@@ -278,6 +279,8 @@ export function validateConfig(raw) {
       else if (value !== "always" && value !== "never") bad(`${at}.inTask.${step}`, "must be always or never");
       else inTask[step] = value;
     }
+    const shared = c.shared ?? null;
+    if (shared !== null && !isStrings(shared)) bad(`${at}.shared`, "must be an array of globs");
     /** @type {Component["size"]} */
     const size = {};
     if (c.size != null && !isObject(c.size)) bad(`${at}.size`, "must be an object");
@@ -288,7 +291,7 @@ export function validateConfig(raw) {
       else size[step] = to;
     }
     components[name] = { paths: c.paths, setup: c.setup ?? null, build: c.build ?? null, size, gate: c.gate ?? [], test: c.test ?? null, e2e: c.e2e ?? null, queue,
-      rerun: Object.keys(rerun).length ? rerun : null, pick, inTask };
+      rerun: Object.keys(rerun).length ? rerun : null, pick, inTask, shared };
   }
 
   const gate = r.gate ?? [];
@@ -326,6 +329,9 @@ export function validateConfig(raw) {
   const hotspots = r.hotspots ?? DEFAULT_HOTSPOTS;
   if (!isStrings(hotspots)) bad("hotspots", "must be an array of globs");
 
+  const critical = r.critical ?? null;
+  if (critical !== null && !isStrings(critical)) bad("critical", "must be an array of globs");
+
   /** @type {Record<string, {paths: string[]}>} */
   const lanes = { ...DEFAULT_LANES };
   if (r.lanes !== undefined && !isObject(r.lanes)) bad("lanes", "must be an object");
@@ -351,7 +357,7 @@ export function validateConfig(raw) {
   if (problems.length) throw new FactoryError(`factory/project.json has problems:\n  ${problems.join("\n  ")}`);
   // any: seed entries were checked above (dir, lock).
   return { version: 1, mainBranch, releaseBranch, staging, release: { steps: release.steps.map((/** @type {{name: string, command: string}} */ { name, command }) => ({ name, command })) }, maxParallel, ...(maxChecks !== undefined ? { maxChecks } : {}), queues, minFreeGb, tempInRam, taskBudget, vm, vmOff, live, maxLive, components, gate, ignore, reviewers,
-    seed: seed.map((/** @type {any} */ s) => ({ dir: s.dir, lock: s.lock ?? null })), screenshots, models, effort, hotspots, lanes, design, ...(app ? { app } : {}) };
+    seed: seed.map((/** @type {any} */ s) => ({ dir: s.dir, lock: s.lock ?? null })), screenshots, models, effort, hotspots, critical, lanes, design, ...(app ? { app } : {}) };
 }
 
 /** The config a job's code defines (a job may add components: the walking skeleton does), else REPO's. */
@@ -389,6 +395,8 @@ export function weakenedChecks(main, job) {
     if (isOnAgain || /** @type {const} */ (["test", "e2e"]).some((key) => j.rerun?.[key] && j.rerun[key] !== c.rerun?.[key])) out.push(`components.${name}.rerun`);
     if (missing(c.gate, j.gate)) out.push(`components.${name}.gate`);
     if (missing(c.paths, j.paths)) out.push(`components.${name}.paths`);
+    // What a component only uses is tested less before a merge into staging.
+    if (missing(j.shared ?? [], c.shared ?? [])) out.push(`components.${name}.shared`);
   }
   // What is in the VMs decides what a green step means. network, user, env and buildSize count only from main (jobVm), but the merge makes the job's main's;
   // and what is written while it is off counts as soon as somebody turns it on.
@@ -407,6 +415,8 @@ export function weakenedChecks(main, job) {
   if (missing(main.gate, job.gate)) out.push("gate");
   if (missing(job.ignore, main.ignore)) out.push("ignore"); // more ignored files = fewer checks
   if (missing(main.hotspots, job.hotspots)) out.push("hotspots");
+  // Without a list the security reviewer's paths count, which is usually more: the first list is the human's too.
+  if (main.critical ? !job.critical || missing(main.critical, job.critical) : job.critical) out.push("critical");
   // A docs glob main lacks turns more diffs into "docs only" (code reviewer only); a missing
   // migrations or perf glob drops what those lanes add.
   for (const key of LANE_KEYS) {

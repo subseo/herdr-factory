@@ -6,7 +6,7 @@ import { BIG_GUIDE, biggestSections } from "../guide-brief.js";
 import { register, VERSION } from "../cli.js";
 import { CODEX_TRUST_SHOWN, codexConfigPath, codexTrust } from "../codex-trust.js";
 import { coldTests, isManifest, loadConfig, validateConfig } from "../config.js";
-import { cut, exists, oneLine, readJson, readPlainText, readText } from "../files.js";
+import { cut, exists, oneLine, readJson, readPlainText, readText, someOf } from "../files.js";
 import { gitVersionProblem, MIN_GIT } from "../git-version.js";
 import { codexHookGaps, foreignCodexHooks } from "../kit/codex-hooks.js";
 import { CODEX_HEADER } from "../harness.js";
@@ -47,6 +47,16 @@ function bigGuideHint(text) {
     + "Ask the manager to move what concerns one component into factory/components/<c>.md"];
 }
 
+/** With staging, how much of a job is checked before its merge goes by these two lists (src/risk.js, src/needs.js). @param {import("../config.js").ProjectConfig} config @returns {string[]} */
+function listHints({ critical, components }) {
+  const all = Object.entries(components), twice = [...new Set(all.flatMap(([, c]) => c.paths))].filter((p) => {
+    const users = all.filter(([, c]) => c.paths.includes(p));
+    return users.length > 1 && users.every(([, c]) => c.shared === null);
+  });
+  return [...critical ? [] : ["hint: factory/project.json has no `critical`, so each change in the security reviewer's paths counts as a high risk: propose the few places where a fault costs most (rights, secrets, deletion, backup) "
+    + 'to the human, then factory config --critical "<glob>, <glob>"'],
+  ...twice.length ? [`hint: ${someOf(twice, 3)} ${twice.length === 1 ? "is" : "are"} in the paths of several components, so each change there tests all of them before a merge: name the ones that only use it with factory config --shared "<component>=<glob>"`] : []];
+}
 const manifestHint = (/** @type {string[]} */ globs) => `hint: hotspots in factory/project.json lists ${globs.join(", ")}: `
   + "jobs wait for each other because of them, and git merges them almost always. Remove them unless your jobs often collide there";
 
@@ -330,7 +340,10 @@ register("doctor", {
     const temp = tempHint(ctx.home);
     if (temp) hints.push(temp);
     hints.push(...bigGuideHint(await readPlainText(join(repo, "factory/architecture.md"))));
-    if (config && config.releaseBranch !== null) await releaseBranchChecks(ctx, repo, config.releaseBranch, check, hints);
+    if (config && config.releaseBranch !== null) {
+      await releaseBranchChecks(ctx, repo, config.releaseBranch, check, hints);
+      hints.push(...listHints(config));
+    }
     if (config) {
       await vmChecks(ctx, config, repo, check, hints);
       const steps = await measuredSteps(repo, config);
