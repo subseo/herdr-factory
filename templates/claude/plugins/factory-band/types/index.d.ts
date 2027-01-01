@@ -26,7 +26,7 @@ export type BandQuestion = {
 
 /** The recurring settings the band shows and changes. */
 export type BandSettings = {
-  auto: { on: boolean; left: number | null }
+  auto: { on: boolean; left: number | null; mode: 'supervised' | 'standard' | 'autonomous' }
   /** The night run that is on: its merged lines of all. */
   night: { merged: number; total: number } | null
   maxParallel: number
