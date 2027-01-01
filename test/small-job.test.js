@@ -227,3 +227,43 @@ test("what main changed in a file another task brought is not taken for a change
   git(s.jobWt, "merge", "-q", "--no-ff", "-m", "aside", "side");
   assert.deepEqual(await mergeT1(s), [3, ["src/more.ts"]]);
 });
+
+/** A grown job with two more tasks in src/more.ts, one after the other. @param {Record<string, string>} [files] what t1 commits before any of them starts */
+async function threeTasks(files) {
+  const s = await grownJob(`${PLAN}- t2-more | core | after: - | src/more.ts\n- t3-last | core | after: t2-more | src/more.ts, src/last.ts\n`);
+  if (files) commit(s.jobWt, files, "t1 in a file of t2");
+  const bring = async (/** @type {string} */ id, /** @type {Record<string, string>} */ more, between = () => {}) => {
+    assert.equal(await main(["task", "start", "001-export", id], s.ctx()), 0);
+    commit(s.taskWt(id), more, id);
+    between();
+    assert.equal(await main(["task", "merge", "001-export", id], s.ctx()), 0);
+  };
+  return { s, bring };
+}
+const more = (/** @type {string} */ top, /** @type {string} */ end) => `${top}\n${"same\n".repeat(20)}${end}\n`;
+
+test("a grown job's own task answers for its change in a file another task brings, whenever it was made", async () => {
+  // Before the other task starts, so its branch has the change too.
+  const before = await threeTasks({ "src/more.ts": more("t1", "z") });
+  await before.bring("t2-more", { "src/more.ts": more("t1", "t2") });
+  assert.deepEqual(await mergeT1(before.s), [3, ["src/more.ts"]]);
+
+  // While the other task is built: git combines both.
+  const during = await threeTasks({ "src/more.ts": more("a", "z") });
+  await during.bring("t2-more", { "src/more.ts": more("a", "t2") }, () => { commit(during.s.jobWt, { "src/more.ts": more("t1", "z") }, "t1 meanwhile"); });
+  assert.deepEqual(await mergeT1(during.s), [3, ["src/more.ts"]]);
+
+  // After it, and then a third task starts from that state and changes the file too.
+  const after = await threeTasks();
+  await after.bring("t2-more", { "src/more.ts": more("a", "z") });
+  commit(after.s.jobWt, { "src/more.ts": more("t1", "z") }, "t1 later");
+  await after.bring("t3-last", { "src/more.ts": more("t1", "t3"), "src/last.ts": "1\n" });
+  assert.deepEqual(await mergeT1(after.s), [3, ["src/more.ts"]]);
+});
+
+test("a file that only other tasks changed, one after the other, does not count against the task in the job worktree", async () => {
+  const { s, bring } = await threeTasks();
+  await bring("t2-more", { "src/more.ts": more("t2", "z") });
+  await bring("t3-last", { "src/more.ts": more("t2", "t3"), "src/last.ts": "1\n" });
+  assert.deepEqual(await mergeT1(s), [0, []]);
+});
