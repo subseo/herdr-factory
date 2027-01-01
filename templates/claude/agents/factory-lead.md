@@ -179,7 +179,7 @@ it, read that file and handle its `text` like the message (once per `since`).
    The same on `{{mainBranch}} changed the command of …` from a check or a developer; then tell the developer to go on as its check said.
 4. **Build.** Stage `build`. For every task whose `after:` tasks are merged:
    `factory task start <job-id> <task-id>`. It starts the developer in a new tab and prints
-   its terminal name (size S: in the job worktree, no task branch). Exit 3 says
+   its terminal name (started at size S: in the job worktree, no task branch, also when the job grows). Exit 3 says
    what must come first (a merge, `factory go`, the human's answer). Start all unblocked tasks (also the **Test-writer**'s), then `hc wait --children any --timeout 570`.
    On "<task> done": read `tasks/<task>.md`, then `factory task merge <job-id> <task-id>`. It keeps the list of
    UI tests that are red in the job branch, and the checks of other tasks leave them out: never write such a list yourself.
@@ -266,7 +266,7 @@ it, read that file and handle its `text` like the message (once per `since`).
    `factory report <job-id> "<job-id> split – details in JOB/split.md"` instead.
 9. **Merge queue.** On "rebase": `factory job rebase <job-id>` (it merges {{mainBranch}} into
    the job branch). Conflicts (exit 3) → the owning developer runs `git merge {{mainBranch}}`
-   in the task worktree (size S: in the job worktree), resolves and commits; then
+   in the task worktree (started at size S: in the job worktree), resolves and commits; then
    `factory task merge`, `factory job rebase` again. Then always
    `hc run --bg --no-notify --name <test terminal> -- factory check <job-id> --full`,
    `hc wait <test terminal> --timeout 570`, read the `check-<n>.json`, then

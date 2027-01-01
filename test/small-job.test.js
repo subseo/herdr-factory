@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { main } from "../src/cli.js";
 import { programOf } from "./helpers/fixtures.js";
 import { commit, git, writeFiles } from "./helpers/git-repo.js";
-import { startedJob, lastJson } from "./helpers/job-setup.js";
+import { lastJson, patchJob, startedJob } from "./helpers/job-setup.js";
 import { DEEPSEEK, writePresets, writeSettingsFile } from "./helpers/presets.js";
 
 const PLAN = "## Tasks\n- t1-fix | core | after: - | src/types.ts\n";
@@ -150,4 +150,48 @@ test("a job that grew before its task started gives the task a worktree of its o
   const c = s.ctx();
   assert.equal(await main(["task", "start", "001-export", "t1-fix", "--json"], c), 0);
   assert.equal(lastJson(c).worktree, s.taskWt("t1-fix"));
+});
+
+/** factory task merge of t1-fix: exit code and its foreign files. @param {any} s */
+async function mergeT1(s) {
+  const c = s.ctx();
+  const code = await main(["task", "merge", "001-export", "t1-fix", "--json"], c);
+  return [code, lastJson(c).foreign ?? []];
+}
+
+test("no merge hides a foreign file of a grown job's task: not that of a base job, not one of a branch made by hand, and a renamed one counts", async () => {
+  const based = await grownJob();
+  commit(based.jobWt, { "ui/other.ts": "x" }, "too much");
+  git(based.jobWt, "checkout", "-q", "-b", "other", "main");
+  commit(based.jobWt, { "src/base.ts": "1\n" });
+  const sha = git(based.jobWt, "rev-parse", "HEAD");
+  git(based.jobWt, "checkout", "-q", "factory/001-export");
+  git(based.jobWt, "merge", "-q", "--no-ff", "-m", "Merge 002-import (in review)", "other");
+  patchJob(based, (j) => { j.basedOn = { job: "002-import", sha }; });
+  assert.deepEqual(await mergeT1(based), [3, ["ui/other.ts"]]);
+
+  const side = await grownJob();
+  git(side.jobWt, "checkout", "-q", "-b", "side");
+  commit(side.jobWt, { "ui/other.ts": "x" }, "aside");
+  git(side.jobWt, "checkout", "-q", "factory/001-export");
+  git(side.jobWt, "merge", "-q", "--no-ff", "-m", "aside", "side");
+  assert.deepEqual(await mergeT1(side), [3, ["ui/other.ts"]]);
+
+  const renamed = await startedJob({ config: CONFIG, plan: PLAN, files: { "ui/old.ts": "a file with a name\n" } });
+  writeFiles(renamed.jobDir, { "status/lead.json": JSON.stringify({ size: "S", type: "bugfix" }) });
+  await main(["task", "start", "001-export", "t1-fix"], renamed.ctx());
+  await main(["status", "set", "001-export", "lead", "size=M"], renamed.ctx());
+  git(renamed.jobWt, "mv", "ui/old.ts", "src/new.ts");
+  assert.deepEqual(await mergeT1(renamed), [3, ["ui/old.ts"]]);
+});
+
+test("a file the task in the job worktree took back does not count against it once its own task brings it", async () => {
+  const s = await grownJob(`${PLAN}- t2-more | core | after: - | src/more.ts\n`);
+  commit(s.jobWt, { "src/more.ts": "t1\n" }, "too much");
+  git(s.jobWt, "rm", "-q", "src/more.ts");
+  git(s.jobWt, "commit", "-q", "-m", "taken back");
+  await main(["task", "start", "001-export", "t2-more"], s.ctx());
+  commit(s.taskWt("t2-more"), { "src/more.ts": "more\n" }, "more");
+  assert.equal(await main(["task", "merge", "001-export", "t2-more"], s.ctx()), 0);
+  assert.deepEqual(await mergeT1(s), [0, []]);
 });

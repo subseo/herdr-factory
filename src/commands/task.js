@@ -268,23 +268,33 @@ async function checkTestMerge(ctx, t, changed) {
   return blobs;
 }
 
-/** The files of the commits made in `dir` itself since `start`, not of what was merged into it. @param {Ctx} ctx @param {string} dir @param {string} start */
-const committedHere = async (ctx, dir, start) => (await git(ctx, ["-c", "core.quotePath=false", "log", "--first-parent", "--no-merges", "--no-renames", "--format=",
-  "--name-only", "-z", `${start}..HEAD`], dir)).split("\0").map((f) => f.trim()).filter(Boolean);
+/**
+ * The files the merges of other tasks brought into the job branch and nobody changed since: those tasks answered for them.
+ * @param {Ctx} ctx @param {string} dir the job worktree @param {string[]} merges the board's taskMerges
+ */
+async function broughtByTasks(ctx, dir, merges) {
+  const files = new Set();
+  for (const merge of merges) {
+    const names = async (/** @type {string[]} */ ...range) => (await git(ctx, ["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "-z", ...range], dir)).split("\0").filter(Boolean);
+    const since = new Set(await names(merge));
+    for (const f of await names(`${merge}^1`, merge)) if (!since.has(f)) files.add(f);
+  }
+  return files;
+}
 
 register("task merge", {
   summary: "Merge a finished task into its job branch, if it only touched its own files",
   usage: "factory task merge <job> <task>",
   async run(ctx, { positionals: [id, taskId] }) {
     const t = await loadTask(ctx, id, taskId, "factory task merge <job> <task>");
-    const { repo, config, job, jp, tp, task, tasks, small, sizeS, testTask } = t;
+    const { repo, config, job, jp, tp, task, tasks, small, testTask } = t;
     if (testTask && !job.testTasks?.[task.id]?.base) throw new FactoryError(`${task.id} has not started: factory task start ${job.id} ${task.id}`, 3);
     if (small) {
       // Nothing to merge: the work is on the job branch already. Its files still have to be the task's.
       const own = await withoutOutputs(ctx, jp.dir, jp.worktree, await ownChanges(ctx, jp.worktree, job, config.mainBranch));
-      // A job that grew may have merged other tasks since: theirs came in by a merge, this one's were committed here.
-      const here = sizeS ? null : new Set([...await committedHere(ctx, jp.worktree, await ownStart(ctx, jp.worktree, job, config.mainBranch)), ...await dirtyFiles(ctx, jp.worktree)]);
-      const all = here ? own.filter((f) => here.has(f)) : own;
+      // A job that grew may have merged other tasks since.
+      const theirs = await broughtByTasks(ctx, jp.worktree, job.taskMerges ?? []);
+      const all = own.filter((f) => !theirs.has(f));
       // The test-writer's files are in the job's diff too, once merged: the developer's only when it changed them
       // since. One it deleted again is in no diff against main.
       const changedTests = [...await changedTestFiles(ctx, jp.worktree, "HEAD", { testFiles: job.testFiles }), ...await dirtyFiles(ctx, jp.worktree)]
@@ -324,8 +334,10 @@ register("task merge", {
     // The merge answers the developer's `done`: a report it could not deliver is handled now.
     const undelivered = await clearPendingReport(ctx, jp.dir, `developer-${task.id}`);
     const sha = await headSha(ctx, jp.worktree);
-    if (blobs) await updateBoard(repo, (b) => {
+    if (blobs || job.inJobWorktree?.length) await updateBoard(repo, (b) => {
       const j = findJob(b, job.id);
+      if (j.inJobWorktree?.length) j.taskMerges = [...new Set([...(j.taskMerges ?? []), sha])];
+      if (!blobs) return;
       j.testFiles = { ...j.testFiles, ...Object.fromEntries(blobs) };
       j.testTasks = { ...j.testTasks, [task.id]: { ...j.testTasks?.[task.id], merged: sha } };
     });
