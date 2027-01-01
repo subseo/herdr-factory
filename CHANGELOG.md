@@ -9,7 +9,11 @@ summary, then what applies of Before you update, New, Changed, Fixed and Securit
 
 ## 0.52.1 – 2027-01-02
 
-The manager no longer warns about the folder its herdr space was started in.
+The manager no longer warns about the folder its herdr space was started in, and turning on a staging branch shows which of your own scripts do not fit it.
+
+### New
+
+- `factory staging on` names the scripts that compare something with your main branch, and `factory doctor` those that a step in `factory/project.json` runs. With a staging branch, main is the last release: such a script then runs everything, or takes the wrong changes, and nobody said so. The manual says what to change, and why a script that leaves out steps by itself must go: [A staging branch](docs/manual.md#a-staging-branch).
 
 ### Fixed
 

@@ -10,6 +10,7 @@ Read this when the human wants a staging branch or a release, and on a message a
 
 Only on the human's word: tell them that all jobs must be merged first and that nothing is pushed. `factory staging on`; exit 3 says
 what to do first. Cut off: the same command again. Then you and the running agents start again: their texts name the new branch.
+It names scripts that go by the old branch: tell the human, and propose one backlog line that changes them as the note says.
 
 ## The check of {{mainBranch}}
 

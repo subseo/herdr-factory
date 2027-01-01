@@ -19,6 +19,7 @@ import { guardBlocker, pushGuardGaps } from "../push-guard.js";
 import { isProtected } from "../gh.js";
 import { remoteOf } from "../git-remote.js";
 import { hookHint, hookState } from "../main-hook.js";
+import { inSteps, mainUsers, mainUsersNote } from "../main-users.js";
 import { git, hasCommits, isTracked, repoRoot, untrack, worktreeBase, worktrees } from "../repo.js";
 import { shWord } from "../send.js";
 import { duration, measuredSteps, MIN_RUNS, missingQueues } from "../step-queue.js";
@@ -342,7 +343,8 @@ register("doctor", {
     hints.push(...bigGuideHint(await readPlainText(join(repo, "factory/architecture.md"))));
     if (config && config.releaseBranch !== null) {
       await releaseBranchChecks(ctx, repo, config.releaseBranch, check, hints);
-      hints.push(...listHints(config));
+      const users = mainUsersNote(inSteps(await mainUsers(ctx, repo, config.releaseBranch), await readPlainText(join(repo, "factory/project.json")) ?? ""), config.releaseBranch, config.mainBranch);
+      hints.push(...listHints(config), ...users ? [`hint: ${users}`] : []);
     }
     if (config) {
       await vmChecks(ctx, config, repo, check, hints);

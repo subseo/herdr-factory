@@ -1774,6 +1774,11 @@ where your main checkout stands, switches the checkout to it, and commits `"main
 (the old one stays in `refs/factory/before-staging`). It also puts a hook into `.git/hooks/pre-push` that refuses every push to `main`, yours too; a hook that is already there stays, and the command prints the lines to add.
 Nothing is pushed. Cut off in the middle, the same command goes on. Afterwards start the manager again. `factory doctor` says when the hook is missing, and how to protect the branch on GitHub too.
 
+**Your own scripts.** `factory staging on` names the scripts of your repo that compare something with `main` (`git merge-base main HEAD`, `main..HEAD`, `origin/main`), and `factory doctor` goes on naming those a step in `factory/project.json` runs. `main` is the last release now, and in a VM there is no such branch. Two kinds need a change:
+
+- A script that looks for what a job changed asks about `staging` instead.
+- A script that leaves out a step when nothing has changed for it (`bash scripts/unaffected.sh 'src/**' || pnpm test`) goes out of the step. The factory sees exit 0 and takes the step for green, also in a repair and after `factory job full`, which promise that everything ran: a repair would make `staging` green with the red test never run. `factory check` chooses the steps itself, by the `paths` of each component, and says what it left out. Long tests of scripts or packages become a component of their own.
+
 **Before its merge** a job runs `factory check <job> --merge`. How much that is depends on what it changes and on the mode: see [How much a job is checked](#how-much-a-job-is-checked). The rest waits for the check of `staging`.
 
 **The check of staging** runs everything on one commit of `staging`, in a worktree of its own, in the background and without an agent: after `staging.every` merges (10), when all features of a capability are merged, before and after a night run, and when nobody has worked for 30 minutes and the merges since the last green check left a step out. Jobs go on

@@ -57,7 +57,7 @@ src/*.js             config (project.json schema), board (with its lock), backlo
                      commit (project-file.js), what repeats a red step in a check (last-failed.js),
                      the user settings file (~/.config/factory/settings.json), presets
                      (presets.json), pi and pi's trust.json, Codex's trust and its TOML (codex-trust.js, toml.js), the agent launcher (harness.js),
-                     the git-level push guard (push-guard.js), the git version check,
+                     the git-level push guard (push-guard.js), the scripts that compare with the release branch (main-users.js), the git version check,
                      the design check (design.js, design-pick.js, design-chosen.js), review
                      job targets (review-target.js) and audit findings (findings.js), the
                      manager check (manager.js), the lock, file checks (files.js), a job's
