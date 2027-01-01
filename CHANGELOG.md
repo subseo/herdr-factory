@@ -7,6 +7,14 @@ not written down (0.9.0 is everything up to 2026-12-15).
 After 0.44.0 every section has the same form, and the notes of the GitHub release are made from it: a
 summary, then what applies of Before you update, New, Changed, Fixed and Security.
 
+## 0.52.1 – 2027-01-02
+
+The manager no longer warns about the folder its herdr space was started in.
+
+### Fixed
+
+- After `/factory` in a new herdr space, the manager warned that the terminal and the space start in another folder, and told you to open a new space. That was wrong: herdr opens new tabs and panes where the current terminal is, also after a `cd`. The warning is gone.
+
 ## 0.52.0 – 2027-01-01
 
 You say how closely you follow the work, and the factory tests each job accordingly: little when you look at it yourself, more when nobody does, and all tests of what it touches where a fault would cost most.

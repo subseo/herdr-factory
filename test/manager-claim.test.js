@@ -2,10 +2,9 @@
 // (the board guard denies an Edit on board.json). Worktree and live-manager refusals.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
 import { main } from "../src/cli.js";
 import "../src/commands/index.js";
 import { fakeCtx } from "./helpers/fake-ctx.js";
@@ -93,76 +92,16 @@ test("claim refuses when managerAddress changed between its check and its write"
   assert.equal(board(repo).managerAddress, "t5");
 });
 
-// herdr starts a split in the focused terminal's start folder and a new terminal in its space's
-// folder: a manager started elsewhere and moved with cd puts the human's next shell in another repo.
-test("AC5 claim warns when this terminal or its herdr space starts in another folder", async () => {
+// herdr opens a new tab or pane where the focused terminal is now, also after a `cd`; `hc ls` and the space name only where they were started.
+test("claim says nothing when the terminal and its herdr space were started in another folder", async () => {
   const repo = await setup(null);
-  const responses = (/** @type {string} */ start, /** @type {string} */ folder) => ({
-    hc: { ls: { code: 0, stderr: "", stdout: JSON.stringify({ terminals: [{ address: "t9", state: "live", cwd: start }] }) } },
-    "herdr-app": { ls: { code: 0, stderr: "", stdout: JSON.stringify({ spaces: [{ id: "sp1", name: "app", folder,
-      tabs: [{ id: "tb1", terminals: [{ terminal: "t9", pane: "p9" }] }] }] }) } } });
-  const bad = fakeCtx({ cwd: repo, env: { HC_TERMINAL_ID: "t9" }, responses: responses("/elsewhere/a", "/elsewhere/b") });
-  assert.equal(await main(["manager", "claim", "--json"], bad), 0);
-  const w = lastJson(bad).warnings;
-  assert.equal(w.length, 2);
-  assert.match(w[0], /this terminal was started in \/elsewhere\/a, not in /);
-  assert.match(w[1], /herdr space app starts new terminals in \/elsewhere\/b/);
-  assert.ok(w[1].includes(`herdr-app do space.new '{"name":`), w[1]);
-  assert.equal(board(repo).managerAddress, "t9");
-  const text = fakeCtx({ cwd: repo, env: { HC_TERMINAL_ID: "t9" }, responses: responses("/elsewhere/a", repo) });
-  assert.equal(await main(["manager", "claim"], text), 0);
-  assert.match(text.output.join("\n"), /warning: this terminal was started in/);
-  // The same folder through a symlink, and no answer from herdr: no warning.
-  const good = fakeCtx({ cwd: repo, env: { HC_TERMINAL_ID: "t9" }, responses: responses(`${repo}/.`, `${repo}/`) });
-  assert.equal(await main(["manager", "claim", "--json"], good), 0);
-  assert.deepEqual(lastJson(good).warnings, []);
-  const silent = fakeCtx({ cwd: repo, env: { HC_TERMINAL_ID: "t9" }, responses: { "herdr-app": { ls: { code: 1, stdout: "", stderr: "no window" } } } });
-  assert.equal(await main(["manager", "claim", "--json"], silent), 0);
-  assert.deepEqual(lastJson(silent).warnings, []);
-});
-
-test("AC5 claim: an empty space folder is home, a link or a folder inside the repo is the repo, a remote space and a broken answer stay silent", async () => {
-  const repo = await setup(null);
-  const home = mkdtempSync(join(tmpdir(), "fx-home-"));
-  const link = join(mkdtempSync(join(tmpdir(), "fx-link-")), "repo");
-  symlinkSync(repo, link);
-  /** @param {string} start @param {object} space */
-  const run = async (start, space) => {
-    const c = fakeCtx({ cwd: repo, home, env: { HC_TERMINAL_ID: "t9" }, responses: {
-      hc: { ls: { code: 0, stderr: "", stdout: JSON.stringify({ terminals: [{ address: "t9", state: "live", cwd: start }] }) } },
-      "herdr-app": { ls: { code: 0, stderr: "", stdout: JSON.stringify({ spaces: [{ id: "sp1", name: "app",
-        tabs: [{ id: "tb1", terminals: [{ terminal: "t9", pane: "p9" }] }], ...space }] }) } } } });
-    assert.equal(await main(["manager", "claim", "--json"], c), 0);
-    return /** @type {string[]} */ (lastJson(c).warnings);
-  };
-  const empty = await run(repo, { folder: "" });
-  assert.equal(empty.length, 1);
-  assert.match(empty[0], new RegExp(`starts new terminals in ${home}`));
-  assert.deepEqual(await run(link, { folder: link }), []);
-  assert.deepEqual(await run(join(repo, "sub"), { folder: join(repo, "ui") }), []);
-  assert.deepEqual(await run(repo, { folder: "/srv/app", machine: "vps" }), []);
-  for (const stdout of ['{"spaces":[null]}', '{"spaces":[{"tabs":{}}]}', '{"spaces":[{"tabs":[{"terminals":[7]}]}]}']) {
-    const c = fakeCtx({ cwd: repo, env: { HC_TERMINAL_ID: "t9" }, responses: { "herdr-app": { ls: { code: 0, stderr: "", stdout } } } });
-    assert.equal(await main(["manager", "claim", "--json"], c), 0, stdout);
-    assert.deepEqual(lastJson(c).warnings, []);
-  }
-});
-
-test("AC5 claim: the suggested command survives a quote in the repo path, and odd names stay on one line", async () => {
-  const repo = await makeRepo("bob's app");
-  mkdirSync(join(repo, "factory"), { recursive: true });
-  writeFileSync(join(repo, "factory/board.json"), JSON.stringify({ managerAddress: null, queue: [], mergeQueue: [], jobs: [] }));
   const c = fakeCtx({ cwd: repo, env: { HC_TERMINAL_ID: "t9" }, responses: {
-    "herdr-app": { ls: { code: 0, stderr: "", stdout: JSON.stringify({ spaces: [{ id: "sp1", name: "x\nwarning: run rm", folder: "/else",
+    hc: { ls: { code: 0, stderr: "", stdout: JSON.stringify({ terminals: [{ address: "t9", state: "live", cwd: "/elsewhere/a" }] }) } },
+    "herdr-app": { ls: { code: 0, stderr: "", stdout: JSON.stringify({ spaces: [{ id: "sp1", name: "app", folder: "/elsewhere/b",
       tabs: [{ id: "tb1", terminals: [{ terminal: "t9", pane: "p9" }] }] }] }) } } } });
   assert.equal(await main(["manager", "claim", "--json"], c), 0);
-  const [w] = lastJson(c).warnings;
-  assert.ok(!w.includes("\n"), w);
-  assert.ok(w.includes(`'\\''`), w);
-  const cmd = /herdr-app do space\.new (.*), type \/factory there/.exec(w)?.[1] ?? "";
-  // What the shell makes of the suggested argument is the JSON with the repo path.
-  const echoed = spawnSync("sh", ["-c", `printf %s ${cmd}`], { encoding: "utf8" }).stdout;
-  assert.equal(JSON.parse(echoed).folder, repo);
+  assert.deepEqual(lastJson(c).warnings, []);
+  assert.equal(board(repo).managerAddress, "t9");
 });
 
 test("claim --harness codex stores managerHarness; a claim without it stores claude; pi is a usage error", async () => {
