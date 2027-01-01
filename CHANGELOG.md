@@ -17,8 +17,8 @@ For projects whose checks run in microVMs: a run ends in time before your disk i
 
 ### Fixed
 
-- What programs have written, and your disk has not yet, counts as taken. btrfs shows such files up to a minute late, so a large build could fill the disk while the factory still saw room, and failed with `Input/output error`.
-- A step that fails on a disk that is full by then ends the check with exit 3 and says so. Before, it was a red step, as if the code were wrong.
+- On btrfs, what programs write counts as taken at once. btrfs shows it up to a minute late, so a large build could fill the disk while the factory still saw room, and failed with `Input/output error`.
+- A step that fails on a disk that is full by then ends the check with exit 3, and the message names its log. Before, it was a red step, as if the code were wrong.
 
 ## 0.49.0 – 2027-01-01
 

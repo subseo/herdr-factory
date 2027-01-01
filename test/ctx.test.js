@@ -1,11 +1,11 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import { createCtx, mountOf, unwrittenGb } from "../src/ctx.js";
+import { createCtx, freeOnDisk, mountOf } from "../src/ctx.js";
 
 const { sh } = createCtx();
 /** No test may hang: on time out its `after` still ends what it started. */
@@ -455,8 +455,15 @@ test("a signal: a folder that a process outside the group has as TMPDIR stays", 
   assert.deepEqual([existsSync(join(cwd, "used/t")), existsSync(join(cwd, "free"))], [true, false]);
 });
 
-test("free disk: what is written but still only in memory is taken already", () => {
-  const meminfo = "MemTotal:       65000000 kB\nDirty:           6291456 kB\nWriteback:       2097152 kB\nWritebackTmp:          9 kB\n";
-  assert.equal(unwrittenGb(meminfo), 8);
-  assert.equal(unwrittenGb(""), 0, "another system does not say it");
+test("free disk: what btrfs has promised to files is taken already; other file systems count it themselves", async () => {
+  const root = mkdtempSync(join(tmpdir(), "fx-btrfs-")), GB = 1024 ** 3;
+  for (const [id, may, reserved] of /** @type {const} */ ([["a-1", 3, 1], ["b-2", 2, 0]])) {
+    mkdirSync(join(root, id, "allocation/data"), { recursive: true });
+    writeFileSync(join(root, id, "allocation/data/bytes_may_use"), `${may * GB}\n`);
+    writeFileSync(join(root, id, "allocation/data/bytes_reserved"), `${reserved * GB}\n`);
+  }
+  mkdirSync(join(root, "features"));
+  const free = (/** @type {number} */ type, /** @type {number} */ gb, at = root) => freeOnDisk("/x", { root: at, stat: async () => ({ type, bavail: gb * GB / 4096, bsize: 4096 }) });
+  assert.deepEqual([await free(0x9123683e, 20), await free(0x9123683e, 2), await free(0xef53, 20), await free(0x9123683e, 20, join(root, "none"))], [14, 0, 20, 20]);
+  assert.equal(await freeOnDisk(join(root, "not/there")), null);
 });

@@ -234,6 +234,7 @@ test("a run ends at half of the disk that is to stay free; one that fails on a d
     return [...c.errors, ...c.output].join("\n");
   };
   commit(s.jobWt, { "src/fails.ts": "x\n" });
-  assert.match(await ask(19, 3), /only 19 GB are free on this machine's disk/);
+  const said = await ask(19, 3), [, log] = /only 19 GB are free on this machine's disk .*failed \(exit 1\), and that may be why, its output is in (.+\.log)\. Make room/.exec(said) ?? [];
+  assert.match(readFileSync(String(log), "utf8"), /Input\/output error/, said);
   assert.doesNotMatch(await ask(21, 1), /GB are free/);
 });

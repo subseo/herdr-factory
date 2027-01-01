@@ -1372,8 +1372,8 @@ so it compiles only what changed. A `--full` check always starts from the base a
 These states are called layers; they lie in `~/.microsandbox`, share most of their space, and go with their task, their job, or when a
 newer base replaces them. Each stands on the one before and keeps what was written there, so a layer that takes more than twice the space of the base is not built on: the next check starts from the base. `factory vm` lists them, `factory vm build` makes a new base, `factory vm clean` removes all of this project but those in use.
 Each check also removes layers of repos that are gone, and of other projects what nobody used for 3 days. It wants 20 GB of free disk before it starts (`minFreeDiskGb`), and takes unused layers of other projects before it stops for want of it.
-When less than half of that is free while a VM runs (10 GB; never under 5), its run ends with exit 3, and so does one that fails on a disk that is full by then: that is no red step. What programs have written and your disk
-has not yet counts as taken: btrfs shows it up to a minute late.
+When less than half of that is free while a VM runs (10 GB; never under 5), its run ends with exit 3, and so does one that fails on a disk that is full by then: that is no red step. On btrfs, what programs write
+counts at once: `df` shows it up to a minute late, so it may show more room than the factory.
 
 A Rust project with many test programs fills its layers mostly with debug info. `echo 'export CARGO_PROFILE_DEV_DEBUG=line-tables-only' > /etc/profile.d/cargo-debug.sh` in `vm.setup` leaves files and lines in a backtrace, and made the base of one project 22 GB instead of 50.
 
