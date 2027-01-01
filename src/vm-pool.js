@@ -6,7 +6,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { SIZE_KEYS } from "./config.js";
 import { FactoryError } from "./errors.js";
-import { isObject, readJson, writeJsonAtomic } from "./files.js";
+import { isObject, oneLine, readJson, writeJsonAtomic } from "./files.js";
 import { FILL_WAITS_MS } from "./slots.js";
 import { withLock } from "./lock.js";
 import { isGone, ownId } from "./process-id.js";
@@ -19,14 +19,15 @@ import { sweepVms, vmHome } from "./vm.js";
 /** @typedef {{cores: number, memoryGb: number}} Room */
 /** `rank`: 1 merging, 2 normal, 3 a fill job, 4 the runner; `since`: the start of its check, epoch ms.
  *  @typedef {{project: string|null, job: string, task: string|null, rank: number, since: number, work?: Work|null}} Owner */
-/** `until`: when its VM is gone at the latest. @typedef {Owner & Room & {token: string, id: any, size: Size, began: number, until: number}} Holder */
-/** `queued`: when this wait began; `seen`: its last look. @typedef {Owner & Room & {token: string, id: any, size: Size, quick: boolean, queued: number, seen: number}} Waiter */
+/** `until`: when its VM is gone at the latest. @typedef {Owner & Room & {token: string, id: any, size: Size, quick?: boolean, began: number, until: number}} Holder */
+/** `queued`: when this wait began; `seen`: its last look; `least`: the smallest room it takes, when that is less.
+ *  @typedef {Owner & Room & {token: string, id: any, size: Size, quick: boolean, least?: Room, queued: number, seen: number}} Waiter */
 /** @typedef {{holders: Holder[], waiters: Waiter[]}} Pool */
 /** Room that was given. `size`: the real one; `nextRun`: another run begins in it now. @typedef {Room & {size: Size, waitedMs: number, nextRun: () => Promise<void>, release: () => Promise<void>}} Given */
 
 /** @type {Record<Size, Room>} */
 export const SIZES = { small: { cores: 2, memoryGb: 4 }, medium: { cores: 4, memoryGb: 8 }, large: { cores: 8, memoryGb: 12 } };
-/** What stays for `factory test`: an agent that tries one test does not wait behind whole checks. */
+/** What stays for `factory test`: an agent that tries one test does not wait behind whole checks. Beyond it such a test waits as everybody does. */
 const QUICK = SIZES.small;
 /** A smaller share is too small to keep something back: there `factory test` is only first in line. */
 const KEEPS_FROM = { cores: 8, memoryGb: 16 };
@@ -38,14 +39,33 @@ const UNSEEN_MS = 2 * 60_000;
 /** Does it wait for room nobody else wants: the runner, and a fill job until it has waited too long? @param {Pick<Waiter, "rank"|"queued">} waiter */
 export const isPatient = ({ rank, queued }) => rank === RUNNER_RANK || (rank === 3 && Date.now() - queued <= FILL_WAITS_MS);
 
-/** What the VMs may use of this machine: the settings, else two thirds of its cores and half of its memory. @param {Ctx} ctx @returns {Promise<Room>} */
-export async function machineShare(ctx) {
-  const there = ctx.machine(), own = (await readUserSettings(ctx)).vm ?? {}, all = Math.max(1, Math.floor(there.memoryGb));
-  const wrong = !isObject(own) || [own.cores, own.memoryGb].some((v) => v !== undefined && !(Number.isInteger(v) && Number(v) >= 1));
-  if (wrong) throw new FactoryError(`${SETTINGS_SHOWN}: vm must be {"cores": n, "memoryGb": n} with whole numbers from 1 on`, 1);
-  return { cores: Math.min(Number(own.cores ?? Math.max(1, Math.floor(there.cores * 2 / 3))), there.cores),
-    memoryGb: Math.min(Number(own.memoryGb ?? Math.max(1, Math.floor(there.memoryGb / 2))), all) };
+/** Free disk below which no check starts, when the settings say nothing. */
+const MIN_FREE_DISK_GB = 20;
+/** The least `factory settings` takes: a small VM. */
+export const LEAST = SIZES.small;
+/** A VM takes its memory only as it uses it: so long what it was given counts as not taken yet. */
+const SETTLES_MS = 2 * 60_000;
+
+/** What the VMs get of this machine when nobody has said anything: two thirds of its cores and half of its memory. @param {Pick<Ctx, "machine">} ctx */
+export function defaultsOf(ctx) {
+  const { cores, memoryGb } = ctx.machine();
+  return { cores: Math.max(1, Math.floor(cores * 2 / 3)), memoryGb: Math.max(1, Math.floor(memoryGb / 2)), minFreeDiskGb: MIN_FREE_DISK_GB };
 }
+
+/** The settings of this machine for its VMs, `vm` of settings.json, with the defaults; never more than there is. @param {Ctx} ctx @returns {Promise<Room & {minFreeDiskGb: number}>} */
+export async function vmOfMachine(ctx) {
+  const there = ctx.machine(), plain = defaultsOf(ctx), own = (await readUserSettings(ctx)).vm ?? {};
+  if (!isObject(own)) throw new FactoryError(`${SETTINGS_SHOWN}: vm must be an object`, 1);
+  for (const [key, v] of Object.entries(own)) {
+    if (!Object.hasOwn(plain, key)) throw new FactoryError(`${SETTINGS_SHOWN}: vm has no "${oneLine(key)}" (use ${Object.keys(plain).join(", ")})`, 1);
+    if (!(Number.isInteger(v) && Number(v) >= 1)) throw new FactoryError(`${SETTINGS_SHOWN}: vm.${key} must be a whole number from 1 on`, 1);
+  }
+  const all = { ...plain, .../** @type {Partial<typeof plain>} */ (own) };
+  return { ...all, cores: Math.min(all.cores, there.cores), memoryGb: Math.min(all.memoryGb, Math.max(1, Math.floor(there.memoryGb))) };
+}
+
+/** What all VMs together may use of this machine. @param {Ctx} ctx @returns {Promise<Room>} */
+export const machineShare = async (ctx) => { const { cores, memoryGb } = await vmOfMachine(ctx); return { cores, memoryGb }; };
 
 /** Without what is kept for `factory test`. @param {Room} share @returns {Room} */
 const forChecks = (share) => share.cores >= KEEPS_FROM.cores && share.memoryGb >= KEEPS_FROM.memoryGb
@@ -103,10 +123,14 @@ const sum = (rooms) => ({ cores: rooms.reduce((n, r) => n + r.cores, 0), memoryG
 /** @param {Room} room @param {Room} used @param {Room} limit */
 const fits = (room, used, limit) => used.cores + room.cores <= limit.cores && used.memoryGb + room.memoryGb <= limit.memoryGb;
 
+/** Does a single test fit in the place kept for it, beside those that run? Only then it is first in line: else one after the other they would hold up a merging job.
+ *  @param {Holder[]} holders @param {Room} room */
+const inKept = (holders, room) => fits(room, sum(holders.filter((h) => h.quick)), QUICK);
+
 /** Who comes before whom. All waiters must agree. @param {Pool} pool */
 function inOrder({ holders, waiters }) {
   const held = (/** @type {Waiter} */ w) => sum(holders.filter((h) => h.project === w.project)).cores;
-  const rank = (/** @type {Waiter} */ w) => w.quick ? 0 : w.rank === 3 && !isPatient(w) ? 2 : w.rank;
+  const rank = (/** @type {Waiter} */ w) => w.quick && inKept(holders, w.least ?? w) ? 0 : w.rank === 3 && !isPatient(w) ? 2 : w.rank;
   // A lead waits for the check of its job, and with it all its tasks.
   const place = (/** @type {Waiter} */ w) => [rank(w), w.task === null ? 0 : 1, held(w), w.since, w.queued];
   return [...waiters].sort((a, b) => {
@@ -124,7 +148,8 @@ function inOrder({ holders, waiters }) {
  * @returns {Promise<Given>}
  */
 export async function takeRoom(ctx, { size, owner, minutes = 24 * 60, quick = false, orSmall = false, signal, onWait }) {
-  const share = await machineShare(ctx), token = randomBytes(8).toString("hex"), queued = Date.now();
+  let share = await machineShare(ctx);
+  const token = randomBytes(8).toString("hex"), queued = Date.now();
   const sizes = orSmall && size !== "small" ? [size, /** @type {const} */ ("small")] : [size];
   const { project, job, task, rank, since, work = null } = owner;
   const me = { token, id: ownId(), project, job, task, rank, since, work };
@@ -133,6 +158,8 @@ export async function takeRoom(ctx, { size, owner, minutes = 24 * 60, quick = fa
   try {
     for (;;) {
       if (signal?.aborted) throw new GaveWay();
+      // The human may change it while somebody waits; a file that is broken for a moment changes nothing.
+      share = await machineShare(ctx).catch(() => share);
       const { dead } = await readPool(ctx), free = await ctx.freeGb();
       const isSwept = !dead.length || await sweepVms(ctx).then((s) => s.isDone, () => false);
       // At the end of its longest life a VM is gone by itself.
@@ -143,14 +170,17 @@ export async function takeRoom(ctx, { size, owner, minutes = 24 * 60, quick = fa
       }
       const got = await inPool(ctx, (pool) => {
         const at = pool.waiters.find((w) => w.token === token);
-        if (at) at.seen = Date.now();
-        else pool.waiters.push({ ...me, ...roomFor(size, share), quick, queued, seen: Date.now() });
+        const rooms = sizes.map((s) => roomFor(s, share)), now = { ...rooms[0], least: rooms[rooms.length - 1], seen: Date.now() };
+        if (at) Object.assign(at, now);
+        else pool.waiters.push({ ...me, ...now, quick, queued });
         if (inOrder(pool)[0].token !== token) return null;
-        const used = sum(pool.holders), limit = quick ? share : forChecks(share);
-        const room = sizes.map((s) => roomFor(s, share)).find((r) => fits(r, used, limit) && (free === null || !pool.holders.length || free >= r.memoryGb));
+        const used = sum(pool.holders), limit = quick ? share : forChecks(share), untouched = sum(pool.holders.filter((h) => Date.now() - h.began < SETTLES_MS)).memoryGb;
+        // Before others that wait, a single test gets only the place that is kept for it.
+        const others = quick && pool.waiters.some((w) => !w.quick && !isPatient(w));
+        const room = rooms.find((r) => fits(r, used, limit) && (!others || r === rooms[rooms.length - 1]) && (free === null || !pool.holders.length || free - untouched >= r.memoryGb));
         if (!room) return pool.holders;
         pool.waiters = pool.waiters.filter((w) => w.token !== token);
-        pool.holders.push({ ...me, ...room, began: Date.now(), until: Date.now() + minutes * 60_000 });
+        pool.holders.push({ ...me, ...room, ...(quick ? { quick } : {}), began: Date.now(), until: Date.now() + minutes * 60_000 });
         return room;
       }, swept.map((h) => h.token));
       if (got && !Array.isArray(got)) return { ...got, waitedMs: told ? Date.now() - queued : 0, nextRun: () => inPool(ctx, (pool) => { for (const h of pool.holders) if (h.token === token) h.began = Date.now(); }), release: () => leave(ctx, token) };

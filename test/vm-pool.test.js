@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fakeCtx } from "./helpers/fake-ctx.js";
 import { createVm, sweepVms, vmHome } from "../src/vm.js";
 import { installMsb } from "./helpers/vm-setup.js";
-import { machineShare, poolState, roomFor, sizeOf, takeRoom } from "../src/vm-pool.js";
+import { machineShare, vmOfMachine, poolState, roomFor, sizeOf, takeRoom } from "../src/vm-pool.js";
 import { validateConfig } from "../src/config.js";
 import { makeRepo } from "./helpers/git-repo.js";
 import { machineChecks } from "../src/running-checks.js";
@@ -140,7 +140,7 @@ test("pool: a VM waits for memory the machine does not have now, unless no other
   const { take } = setup({ freeGb: () => free });
   const one = await take("1", "medium"), two = take("2", "medium");
   assert.equal(await state(two), false);
-  free = 9;
+  free = 17;
   await two;
   await one.release();
 });
@@ -237,4 +237,52 @@ test("AC6 pool: the room of a killed command stays taken while msb cannot remove
   msb.fail("");
   await room.release();
   await sweepVms(s.ctx);
+});
+
+test("AC1 the machine's settings: a key nobody knows is an error, and the free disk has a default", async () => {
+  assert.equal((await vmOfMachine(setup().ctx)).minFreeDiskGb, 20);
+  assert.equal((await vmOfMachine(setup({ vm: { minFreeDiskGb: 50 } }).ctx)).minFreeDiskGb, 50);
+  await assert.rejects(machineShare(setup({ vm: { memory: 8 } }).ctx), /settings\.json: vm has no "memory"/);
+});
+
+test("AC2 pool: who waits follows a share that changes, and a broken file meanwhile changes nothing", async () => {
+  const s = setup({ vm: {} }), first = await s.take("1", "large"), wait = s.take("2", "large");
+  assert.equal(await state(wait), false);
+  writeFileSync(join(s.home, ".config/factory/settings.json"), "{");
+  assert.equal(await state(wait), false);
+  settings(s.home, { vm: { cores: 20, memoryGb: 40 } });
+  const second = await wait;
+  assert.equal(second.cores, 8);
+  const third = s.take("3", "large");
+  assert.equal(await state(third), false);
+  settings(s.home, { vm: { cores: 4, memoryGb: 8 } });
+  await first.release();
+  assert.equal(await state(third), false, "the second has more than the share is now");
+  await second.release();
+  assert.deepEqual([(await third).cores, (await third).memoryGb], [4, 8]);
+  await (await third).release();
+});
+
+test("AC5 pool: memory a new VM has not touched yet is not given a second time", async () => {
+  const s = setup({ freeGb: () => 13 }), one = await s.take("1", "large"), wait = s.take("2", "medium");
+  assert.equal(await state(wait), false, "13 GB are free, and 12 of them are the first one's");
+  const file = join(vmHome(s.ctx), "pool.json"), pool = JSON.parse(readFileSync(file, "utf8"));
+  pool.holders[0].began -= 3 * 60_000;
+  writeFileSync(file, JSON.stringify(pool));
+  await (await wait).release();
+  await one.release();
+});
+
+test("AC6 pool: single tests one after the other do not hold up a merging job", async () => {
+  const s = setup(), quick = (/** @type {string} */ job) => takeRoom(s.ctx, { size: "medium", orSmall: true, quick: true, owner: { project: "/p", job, task: null, rank: 2, since: 1 } });
+  const held = [await quick("a"), await quick("b"), await quick("c")];
+  assert.deepEqual(held.map((h) => h.size), ["medium", "medium", "medium"], "nobody else waits");
+  const merging = s.take("m", "large", { rank: 1, since: 9 });
+  assert.equal(await state(merging), false);
+  const next = [quick("d"), quick("e")];
+  await held[0].release();
+  await held[1].release();
+  await (await merging).release();
+  for (const r of next) await (await r).release();
+  await held[2].release();
 });
