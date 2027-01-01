@@ -7,11 +7,12 @@ import { join, relative } from "node:path";
 import { componentsFor, stepKey } from "./affected.js";
 import { oneLine, readPlainText, someOf, writeTextAtomic } from "./files.js";
 import { redOnly, TRACE } from "./last-failed.js";
-import { pickSpecs, skipLines, specsOf } from "./pick-tests.js";
+import { fewSpecs, pickSpecs, skipLines, specsOf } from "./pick-tests.js";
 import { leftOut, nextRed, readRed, RED_TESTS, updateRed } from "./red-tests.js";
 import { git } from "./repo.js";
 import { specImports } from "./spec-imports.js";
 import { readLeadTasks } from "./status-file.js";
+import { mergedTask } from "./task-changes.js";
 import { numbers, readResult } from "./check-partial.js";
 import { jobMap, makeRecording, onceRed, recordingFile, stepRecordings } from "./test-map.js";
 
@@ -34,11 +35,14 @@ const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
  * @param {{repo: string, dir: string, jobDir: string, config: import("./config.js").ProjectConfig, steps: Step[], players: Map<string, Player>,
  *   changed: string[], base: () => Promise<string>, task: {id: string, files: () => Promise<string[]>}}} check `base`: the commit the task's work starts from;
  *   `files`: those of its line in plan.md
- * @returns {Promise<{steps: Step[], choices: Map<string, Choice>}>} `choices` by stepKey
+ * @returns {Promise<{steps: Step[], choices: Map<string, Choice>, fewer: Map<string, (share: number) => Step|null>}>} by stepKey: `choices`, and in `fewer`
+ *   what makes the choice of a step smaller when it does not fit the check's budget: up to this share of its specs (fewSpecs), null when there is no such choice
  */
 export async function chooseTests(ctx, { repo, dir, jobDir, config, steps, players, changed, base, task }) {
   /** @type {Map<string, Choice>} */
   const choices = new Map();
+  /** @type {Map<string, (share: number) => Step|null>} */
+  const fewer = new Map();
   /** @type {Step[]} */
   const out = [];
   for (const step of steps) {
@@ -67,23 +71,27 @@ export async function chooseTests(ctx, { repo, dir, jobDir, config, steps, playe
     const { users, unsure } = await specImports(dir, onDisk.filter(specsOf(map)), player.packages);
     const pick = pickSpecs({ map, changed: own, added: new Set(own.filter((f) => !before.has(f))), planFiles, onDisk, users, unsure, ignore: config.ignore });
     const left = skipLines(map.root, leftOut((await readRed(jobDir)).get(component) ?? [], { task: task.id, planFiles, changed: own, merged }), map.tests);
-    const skipped = new Set(left.map((l) => l.test.id)), chosen = new Set(pick.specs);
-    const choice = { list: pick.specs ? [...pick.specs, ...pick.also].map((f) => relative(map.root, f)) : null, skip: left.map((l) => l.line), skipSpecs: left.map((l) => l.test.spec),
-      expects: [...map.tests].some(([id, t]) => chosen.has(t.spec) && map.uses.has(t.spec) && !skipped.has(id)) };
-    const why = pick.specs ? count(own.length, "changed file") : oneLine(pick.whole);
-    const line = `${name}: ${pick.specs ? `${pick.picked} of ${pick.of} specs` : pick.of ? `all ${count(pick.of, "spec")}` : "all specs"} (${why})${left.length ? `, ${count(left.length, "test")} left out` : ""}`;
-    choices.set(stepKey(step), { ...choice, lines: [line, ...left.length ? [`left out: ${count(left.length, "test")} red since ${oneLine([...new Set(left.map((l) => l.test.since))].sort().join(", "))} `
-      + `(${relative(repo, join(jobDir, RED_TESTS))})`] : []] });
-    if (!choice.list && !left.length) {
-      out.push(step);
-      continue;
-    }
-    out.push({ ...step, ...(step.rerun === redOnly(player) ? { rerun: redOnly(player, listOptions(choice)) } : {}),
-      ...(pick.specs ? { picked: { specs: pick.picked, of: pick.of, why } } : {}),
-      ...(left.length ? { leftOut: left.map(({ test, line: name }) => ({ test: name, since: test.since })) } : {}),
-      cut: { task: task.id, key: createHash("sha256").update(JSON.stringify([choice.list, choice.skip])).digest("hex") } });
+    const skipped = new Set(left.map((l) => l.test.id));
+    /** Notes the choice and gives its step. @param {import("./pick-tests.js").Pick} pick @param {string} why */
+    const chosen = (pick, why) => {
+      const own = new Set(pick.specs);
+      const choice = { list: pick.specs ? [...pick.specs, ...pick.also].map((f) => relative(map.root, f)) : null, skip: left.map((l) => l.line), skipSpecs: left.map((l) => l.test.spec),
+        expects: [...map.tests].some(([id, t]) => own.has(t.spec) && map.uses.has(t.spec) && !skipped.has(id)) };
+      const line = `${name}: ${pick.specs ? `${pick.picked} of ${pick.of} specs` : pick.of ? `all ${count(pick.of, "spec")}` : "all specs"} (${why})${left.length ? `, ${count(left.length, "test")} left out` : ""}`;
+      choices.set(stepKey(step), { ...choice, lines: [line, ...left.length ? [`left out: ${count(left.length, "test")} red since ${oneLine([...new Set(left.map((l) => l.test.since))].sort().join(", "))} `
+        + `(${relative(repo, join(jobDir, RED_TESTS))})`] : []] });
+      return !choice.list && !left.length ? step : { ...step, ...(step.rerun === redOnly(player) ? { rerun: redOnly(player, listOptions(choice)) } : {}),
+        ...(pick.specs ? { picked: { specs: pick.picked, of: pick.of, why } } : {}),
+        ...(left.length ? { leftOut: left.map(({ test, line: name }) => ({ test: name, since: test.since })) } : {}),
+        cut: { task: task.id, key: createHash("sha256").update(JSON.stringify([choice.list, choice.skip])).digest("hex") } };
+    };
+    out.push(chosen(pick, pick.specs ? count(own.length, "changed file") : oneLine(pick.whole)));
+    fewer.set(stepKey(step), (share) => {
+      const few = fewSpecs({ map, changed: own, planFiles, onDisk, users, share });
+      return few && chosen(few, "over the budget: only specs this task changed or names");
+    });
   }
-  return { steps: out, choices };
+  return { steps: out, choices, fewer };
 }
 
 /** The tasks that are in the job branch. @param {string} jobDir */
@@ -98,9 +106,9 @@ export const mergedTasks = async (jobDir) => Object.entries(await readLeadTasks(
 export async function seenBy(ctx, dir, job, tip) {
   const { code } = await ctx.run("git", ["merge-base", "--is-ancestor", "HEAD", tip], { cwd: dir });
   if (code === 0) return { all: true, tasks: [] };
-  // The subjects factory task merge writes. main has those of other jobs, whose tasks may be called the same.
-  const subjects = (await git(ctx, ["log", "--merges", "--format=%s", tip], dir)).split("\n"), end = ` (factory job ${job})`;
-  return { all: false, tasks: subjects.filter((s) => s.startsWith("Merge ") && s.endsWith(end)).map((s) => s.slice(6, -end.length)) };
+  // main has the merges of other jobs, whose tasks may be called the same.
+  const subjects = (await git(ctx, ["log", "--merges", "--format=%s", tip], dir)).split("\n");
+  return { all: false, tasks: subjects.flatMap((s) => mergedTask(s, job) ?? []) };
 }
 
 /**
@@ -182,6 +190,7 @@ export function uiRuns({ repo, jobDir, check, head, players, choices, ofJob }) {
         return options ? player.add(options) : step.command;
       };
       return {
+        folder,
         /** For all its runs. A step with `rerun` has a file of its own for the red tests, which wins. */
         env: { FACTORY_TEST_MAP: lines, PLAYWRIGHT_LAST_RUN_OUTPUT_FILE: last, ...(choice.list ? { FACTORY_TEST_LIST: list } : {}),
           ...(choice.skip.length ? { FACTORY_TEST_LIST_INVERT: skip } : {}) },

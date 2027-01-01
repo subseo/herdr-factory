@@ -54,7 +54,7 @@ const askLead = (entry, lead) => lead === null || !isName(lead) ? ""
 function waitText({ work, queue, seconds }) {
   const kind = work?.step.kind;
   const what = kind === "factory test" ? "test run" : kind === "live" ? "live run" : "check";
-  return `its ${what} waits ${timeText(seconds)} for ${queue === "app" ? "an" : "a"} ${queue} slot`;
+  return `its ${what} waits ${timeText(seconds)} for ${queue === "vm" ? "a VM" : `${queue === "app" ? "an" : "a"} ${queue} slot`}`;
 }
 
 /** What a run left running, and the command that ends what the text names. With a condition: FACTORY_RUN is inherited, so a build daemon this run

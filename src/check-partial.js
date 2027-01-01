@@ -12,7 +12,7 @@ import { isRegularFile, readJson, writeJsonAtomic } from "./files.js";
 /**
  * A step that passed, with the code it ran on. `name`: the check that ran it; `dir`: the worktree.
  * @typedef {Code & {name: string, dir: string|null, shots: string|null,
- *   step: Step & {code: 0, reused?: unknown, byKey?: unknown, whole?: unknown, flaky?: {code?: unknown}|null}}} GreenStep
+ *   step: Step & {code: 0, place?: unknown, system?: unknown, layer?: unknown, reused?: unknown, byKey?: unknown, whole?: unknown, flaky?: {code?: unknown}|null}}} GreenStep
  */
 
 /** @param {unknown} v @returns {string|null} */
@@ -23,6 +23,10 @@ const object = (v) => v && typeof v === "object" && !Array.isArray(v) ? /** @typ
 export const readResult = async (path) => await isRegularFile(path) ? object(await readJson(path, null)) : null;
 /** @param {string} jobDir @param {RegExp} re */
 const filesIn = async (jobDir, re) => (await readdir(jobDir).catch(() => /** @type {string[]} */ ([]))).filter((f) => re.test(f)).sort();
+
+/** The code a step ran on: one that ran on other code than its check ended on names its own. @param {Record<string, unknown>} result @param {Record<string, unknown>} step
+ *  @returns {{treeId?: unknown, componentKeys?: unknown}} */
+export const codeOf = (result, step) => "treeId" in step ? step : result;
 
 /** @param {string} dir @param {string} prefix e.g. "check-" or "check-t1-a-" */
 export async function numbers(dir, prefix) {
@@ -81,7 +85,7 @@ export async function greenSteps(jobDir) {
     for (const entry of Array.isArray(result?.steps) ? result.steps : []) {
       const step = object(entry);
       if (step?.code !== 0 || typeof step.command !== "string") continue;
-      const { treeId, componentKeys } = "treeId" in step ? step : result ?? {};
+      const { treeId, componentKeys } = codeOf(result ?? {}, step);
       const keys = object(componentKeys) ?? {};
       if (typeof treeId !== "string" && (treeId !== null || !Object.keys(keys).length)) continue;
       out.push({ name: text(step.reused) ?? f.slice(0, -".json".length), dir: text(result?.dir), treeId, componentKeys: keys,

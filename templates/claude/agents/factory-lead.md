@@ -202,7 +202,7 @@ it, read that file and handle its `text` like the message (once per `since`).
    `hc wait <test terminal> --timeout 570`, read the `check-<n>.json` and the log's tail,
    then `hc rm <test terminal>`. It runs what the diff touches and reuses steps that were
    green on the same code. Send failures, also merge glue, to the owning developer (a red acceptance
-   test: **Test-writer**). A step it
+   test: **Test-writer**). A red step names the tasks that changed its files: send it to the one whose change the log points to. A step it
    names `flaky` (red, then green on its rerun) needs nothing: `factory followups` makes it a
    follow-up. Write `integration.md` (merges, check result, anything decided).
 6. **Review round n** (n = 1, 2; a human's rework adds one). Stage `review`. `factory reviewers <job-id> <n>` picks the
@@ -277,7 +277,9 @@ it, read that file and handle its `text` like the message (once per `since`).
    `factory report <job-id> "<job-id> ready to merge – details in JOB/integration.md"` and end your
    turn. `factory merge` ends you and cleans up the job: nothing more to do.
 
-`<check> is slow: …` from the manager: read the end of `JOB/<check>.log` and when it was last written (`ls -l`).
+`Runner: red on the job branch …`: a test that task checks had left out. Read the log, send it to the owning developer (its task is merged: a fix task), go on with the rest. `factory gate` needs it green.
+
+`<check> is slow: …` from the manager: read the end of `JOB/<check>.log`, and of each `-step<k>.log` it names, and when they were last written (`ls -l`).
 Only when it has been silent far longer than this step normally is, `hc kill` its test terminal and have the owning
 developer find out what hangs; the next check reuses the finished steps. Else leave it: its time limit ends it.
 

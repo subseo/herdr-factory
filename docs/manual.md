@@ -914,7 +914,8 @@ with `chosen.png` is the ui-reviewer's job.
 
 ## Checks
 
-`factory check <job>` runs what the diff touches; `--full` runs every component:
+`factory check <job>` runs what the diff touches; `--full` runs every component. This section tells how that works on the machine itself; in a project with `vm` the steps run in VMs, and what differs there is under
+[Checks in microVMs](#checks-in-microvms):
 
 1. `setup` of each component (e.g. `pnpm install --frozen-lockfile`),
 2. the `gate` steps (format, lint, type check): the top-level ones and the component's,
@@ -925,7 +926,7 @@ All kinds of tests and checks at a glance (the [test kinds](#spec-writer-l-and-m
 | What | Proves | Runs | Temp files |
 |---|---|---|---|
 | `gate` | format, lint, types | in every check, first | disk |
-| `test` (`[unit]`, `[integration]`) | the code of one component | in a check, when the diff touches the component; `--full`: always | RAM |
+| `test` (`[unit]`, `[integration]`) | the code of one component | in a check, when the diff touches the component; in that of a task only [within its budget](#the-budget-of-a-task-check); `--full`: always | RAM |
 | `e2e` (`[e2e]`) | the UI in a browser, the backend mocked | like `test`; the check of a task only [the tests it can concern](#which-ui-tests-a-task-check-runs) | RAM |
 | [`factory test`](#tests-outside-a-check) | what you give it, also many times to find a flaky test | by hand; no gate counts it | RAM |
 | [`factory live`](#approval) (`[live]`) | the real running app, one at a time on the machine | by the lead before the gate | disk |
@@ -1144,7 +1145,7 @@ holder. If a slot cannot be given back, it says
 The slots are machine-wide, across all jobs and repos (`check-short`, `check-mid` and `check` for
 `long` in `~/.cache/factory/slots/`; a check of an older CLI holds a slot of `long`). **What** runs
 comes from the `project.json` of the worktree that is checked. **Where** it waits, how long it may
-run, `minFreeGb` and `tempInRam` come from the main checkout's `factory/project.json`, as the file is on disk. So
+run, `minFreeGb`, `tempInRam`, `taskBudget` and `inTask` come from the main checkout's `factory/project.json`, as the file is on disk. So
 a change there counts for every open job from its next check on, and a job cannot change its own
 limits. When that file cannot be read, the check says so and uses the default queues. Give every
 repo the same `queues` slots, the same `maxLive` and the same `minFreeGb`: the largest size is the
@@ -1221,11 +1222,11 @@ worktree it checks, so the walking skeleton's check runs the ones the skeleton i
 
 ### Tests outside a check
 
-A single run of a few tests needs nothing: agents start it directly, without a slot. Tests in a loop
+A single run of a few tests needs nothing: agents start it directly, without a slot (not in a project with `vm`, see the last point). Tests in a loop
 and whole suites outside a check go through
 
 ```
-factory test <job> [--task <task>] [--repeat <n>] [--keep-going] [--queue mid|long] -- <command>
+factory test <job> [--task <task>] [--repeat <n>] [--keep-going] [--queue mid|long] [--size small|medium|large] [--bring <path>]… [--dir <worktree>] -- <command>
 ```
 
 It runs the command in the job's worktree, with `--task` in the task's, like a check step: with
@@ -1248,6 +1249,8 @@ The queue's time limit counts for all its runs together.
   was stopped leaves only its log.
 - No gate and no merge counts it. What the tests write into the worktree counts as an uncommitted
   change, as after tests started by hand: put reports into `.gitignore`.
+- **In a project with [`vm`](#checks-in-microvms)** it runs in a VM with the task's warm build, and every run goes this way, also a single one: the worktree has no build folder and no `node_modules`. The command starts in the
+  repo's root. `--size` picks another VM than `medium`. Nothing the command writes comes back, except what `--bring <path>` names (a file or folder below the worktree, may stand several times; nothing of a `.git` folder): new snapshots, generated files. `--dir <worktree>` runs it on another worktree without a branch, such as one where a reviewer breaks a line on purpose.
 
 In a job or task worktree the [no-push hook](#files) refuses a test loop outside `factory test` and names
 this command.
@@ -1294,6 +1297,116 @@ Nothing here ends a process by itself: a step ends at its time limit, a leftover
 no job is active and the autopilot is off, the watch has ended: `factory checks` still shows what the last
 job left. After a restart the watch tells a case that still goes on once more.
 
+#### Where the check time went
+
+`factory checks --spent [days]` (7 without a number, at most 90) adds up the check results of the project you are in, over all its jobs. It changes nothing:
+
+```
+the last 7 days: 1240 min in 212 checks
+app test   702 min  96 runs   8 red   41 reused                                       median 7 min  cargo test --locked
+ui e2e     488 min  118 runs  31 red  40 reused  64 picked  12 left out, 3 red later  median 5 min  pnpm --dir ui e2e
+repo gate  50 min   212 runs                                                          median 14 s   make lint
+ran again unchanged: 160 min on files that were green before, 148 of them in --full checks, which repeat everything (most: app test 97 min)
+```
+
+- **The steps**, the most minutes first, at most 15. The minutes are those of all runs, also red ones and the finished steps of a check that was stopped. `reused` steps did not run, `picked` ones ran
+  [only some UI tests](#which-ui-tests-a-task-check-runs). The median is that of whole runs that were green or hit the time limit.
+- **`left out`**: so many task checks left the step for the job's check. `red later`: so often the job's check then found it red. Many of these mean that
+  [the budget of a task check](#the-budget-of-a-task-check) is too small, or that the step should be `"always"`.
+- **`ran again unchanged`**: a whole run of the step was green on the same component files before (a `gate` of the repo: on the same tree), in any job. A `setup` never counts: each worktree needs its own. `--full` checks repeat on purpose. Many minutes
+  outside of them mean that jobs check the same code beside each other.
+
+It compares no days with each other: between them the code, the tests and the load of the machine change too, so a longer step alone says nothing about its reason.
+`factory doctor` names what ran again unchanged in the last 7 days as a hint, from 30 minutes on and without what `--full` checks repeat.
+
+#### The budget of a task check
+
+A job checks its code several times: once per task, once for itself, once more in full before the merge. Long tests in every task's check
+made up most of the time a job took. So the check of a task (`factory check <job> --task <task>`) has 5 minutes for its `test` and `e2e` steps:
+- `gate` and `setup` steps always run and do not count.
+- The steps run by their usual time, the quick ones first, as long as they fit. The usual time is the median of the newest 20 green runs of the whole step in this project. A step without one runs. A choice of
+  [some UI tests](#which-ui-tests-a-task-check-runs) counts with its share.
+- What does not fit is left for the job's own check, which comes after the task merges and always runs everything the job's changes touch. `factory gate` waits for that check, and the `--full`
+  check before the merge is as it was.
+- A UI step that does not fit still runs the specs the task changed, and those its line in `plan.md` names while there is room. That needs the recorder; without it the whole step is left out.
+
+```
+check-t2-store-1: green (3 steps)
+  left for the job's check: app test (usually 14 min)
+  left for the job's check: ui e2e (usually 7 min), but for 2 of 40 specs
+```
+
+Nothing is left out when the job has only one task or is small (size S), when `plan.md` cannot be read, for a step that is reused or that was red as a whole in the newest check of the job or
+of this task (unless it is `"never"`), and with `--all`. In the result file the steps are in `later`.
+
+The price: a fault in a long test shows only when the tasks are merged. The job's check then names who may have caused it:
+`app test is red; its files were changed by t2-store, t5-scripts`. `factory checks --spent` shows how often that happens. If it is too often, give the
+project more minutes (`"taskBudget": 10`), or let one step run always (`"inTask": { "test": "always" }`). `"taskBudget": 0` turns it off. All of it comes from the main checkout's `project.json`
+and counts from the next check on.
+
+### Checks in microVMs
+
+A project can run its checks in microVMs instead of on the machine itself: a small virtual machine for each test step, made in about a second from a
+disk that already holds the tools and a warm build, and removed after the step. Nothing of a test stays on your machine, tests cannot disturb each other, and each
+step has fixed cores and memory, so its times can be compared.
+
+You need [microsandbox](https://docs.microsandbox.dev) 0.8 (`msb`; the factory never installs it) and KVM (`/dev/kvm` must be yours). A disk that can copy without cost
+(btrfs, XFS, APFS) makes each start fast. Used on Linux only: microsandbox also runs on macOS with Apple Silicon and on Windows, but nobody has tried the factory's checks there.
+
+**Move a project over**
+1. `factory vm init` writes `vm` into `factory/project.json`, from the stack it finds (Rust, Node with pnpm and Playwright, Python, Go, containers), and commits it. It is still off.
+2. `factory vm try` runs every step of the main branch in VMs, as a `--full` check would, and says what is red there. Mostly a tool is missing, or the image has another version of it than your machine (`shellcheck`, a linter): add its installation, with the version you need, to `vm.setup`, commit, try again. `init` writes `debian:trixie`; when the tests rely on your distribution (its `sh`, its version of `bash`), set `vm.image` to the same one, such as `fedora:43`, and install its packages in `vm.setup` instead.
+3. `factory vm on`. From then on every check of the project runs in VMs. An open job goes on on the machine until it has main in its branch (`factory job rebase <job>`); its checks say so.
+
+`factory init` does step 1 in a new project when `msb` and KVM are there. `factory vm off` goes back. Without `msb` or KVM a check of a project whose `vm` is on stops with exit 3 and says what helps: it never runs on the
+machine instead, because green would mean something else there.
+
+**What runs where**
+
+| In VMs | On your machine |
+|---|---|
+| `factory check` with all its steps, `factory test`, `factory design render`, the [runner](#the-runner) | `factory live` (its scripts need the real app and your login; `"live": {"vm": true}` moves it), `factory app`, `factory prepare` and the agents |
+
+**What is in a VM.** The first check builds the *base*: the image, `vm.setup`, the repo at `main`, each component's `setup` and its tests compiled. A task starts from its own last state (else its job's, else the base),
+so it compiles only what changed. A `--full` check always starts from the base. These states are called layers; they lie in `~/.microsandbox`, share most of their space, and go with their task, their job, or when a
+newer base replaces them. `factory vm` lists them, `factory vm build` makes a new base, `factory vm clean` removes them all but those in use.
+
+**One check**
+- It takes the state of the worktree at its start, with uncommitted and new files. Editing goes on meanwhile. Files git ignores are not in the VM, and neither are the content of submodules and of Git LFS files.
+- First one VM runs `setup`, the gate steps and `build`. Then each `test` and `e2e` step gets a VM of its own; they run side by side when there is room. A red one runs a second time in a new VM.
+- While a test runs, its output is in `JOB/check-<n>-step<k>.log`; when it has ended, it comes into the log of the check, which names that file.
+- When a `setup` or `build` step is red, the tests of that component did not run. They are named, and the check is red.
+- A step that writes tracked files is red: the worktree does not have what it wrote. Make the change there and commit it. A new file that a step writes and git does not ignore goes with its VM: the check names it. Of a `setup` or `build` step put it into `.gitignore`, else the tests do not have it and the setup runs again in every check.
+- A red check names the ignored files that only your worktree has, such as `.env`: the VM did not have them.
+- In a VM nothing waits until your disk has written it (`fsync` returns at once, on ext4): its disk is thrown away, and a test with a database would wait for the disk of a busy machine a thousand times. A layer is written out before it is saved.
+- The VM hands out 32768 process numbers, your machine usually 4 million: a test that asks much later whether a process number still lives may meet another process there.
+- In the VM run no login, nothing of your home folder and none of your environment, only `CI`, the `FACTORY_…` variables and what `vm.env` names. (While a step runs, the values of `vm.env` stand in the arguments of a process, where other users of the machine can see them.) A VM can read all commits of the repo.
+
+**Sizes.** A step has a VM of 2 cores and 4 GB (`small`), 4 and 8 (`medium`, where every step starts) or 8 and 12 (`large`). After three green runs `factory update`, and the manager with `factory config --size auto`, writes the size
+that fits into the component's `size`. What is written there changes only when a step needs more memory, or by hand (`factory config --size app.test=large`), so its times stay comparable.
+
+**How many at once.** All VMs together get two thirds of the machine's cores and half of its memory (24 cores and 62 GB: 16 and 31). Another share stands in `~/.config/factory/settings.json`: `"vm": {"cores": 12, "memoryGb": 24}`. A step
+waits until its cores and memory are free: a merging job first, then the checks of jobs, then those of tasks, fair between projects, then fill jobs of a night run, the runner last. Two cores and 4 GB are kept for a single `factory test`, when the share has at
+least 8 cores and 16 GB. On Linux the VMs come before the agents when cores are short. `queues.*.slots`, `maxChecks`, `minFreeGb` and `tempInRam` have no effect in such a project.
+
+**Limits.** A run may use the `minutes` of its queue on all its cores (`factory test`: all its runs together). A step that waits for a busy machine uses none, so it is not ended for that. It also ends when it has done nothing for 10 minutes, or after three times its minutes on
+the clock. The log says which one it was. `out of memory` behind a step means that something in its VM was killed for want of memory: it needs a larger size.
+
+**The budget** of a task's check counts cores too. Its share of the machine is the cores of all VMs divided by `maxParallel`, and it has `taskBudget` minutes of these. With 16 cores, three jobs and 5 minutes that is 27
+core-minutes: a step that takes 3 minutes in 4 cores (12) fits, one that takes 14 minutes in 8 (112) is left for later.
+
+**`factory checks --same [days]`** lists steps that ran more than once on the same files, in the same size, on the same machine: the fastest, the median and the slowest run, and how many had to wait for a core
+(`disturbed`). Runs of different code are never compared.
+
+#### The runner
+
+Steps that the check of a task left out need not wait for the job's check. After each `factory task merge` the factory starts `factory runner` in a terminal of its own, when something was left out. It is a program, not an agent:
+- It runs these steps on the job branch as it is now, in VMs nobody else needs. When a check waits for room, it stops and starts the step again later.
+- Green: the job's check takes the result over. Red: the lead gets a message with the log and the tasks that changed the files, once per fault, and the checks of the tasks no longer leave this step out.
+- When nothing is left it makes a newer base if `main` moved and the last one is 4 hours old. Then it ends.
+
+Its results are `JOB/check-runner-<n>.json` and `.log`. `factory gate` does not count them: it reads the check of the job. A project without `vm` has no runner.
+
 ### UI tests
 
 If the project has a web UI, `/factory setup` (or the skeleton) sets up Playwright: the frontend
@@ -1332,9 +1445,9 @@ another browser, it does nothing, and it never makes a test red. A test that ope
 
 **Where the knowledge comes from.** `factory merge` keeps the last full check's recording as
 `factory/log/test-map-<component>.json`. During a job its own checks and those of its merged tasks add to it. Without any
-of them, so also in a project without the recorder, a task's check runs every test, as before.
+of them, so also in a project without the recorder, a task's check runs every test, or, when that does not fit [its budget](#the-budget-of-a-task-check), none.
 
-**What runs**, for each file the task changed:
+**What runs**, for each file the task changed. This is the choice before [the budget](#the-budget-of-a-task-check): when it does not fit, only the specs the task changed are sure to run.
 
 | Changed file | Runs |
 |---|---|
@@ -1355,7 +1468,7 @@ was red in every run so far. When the changes concern more than 70 % of the test
 
 **Tests that are red already.** A task may leave tests red that a later task repairs. Every other developer would look for
 the cause again. So `factory task merge` notes which tests the task's last check left red (`JOB/red-tests.json`), and the
-checks of other tasks leave them out. They run for a task whose plan line names their spec or that changes it. A merged
+checks of other tasks leave them out. They run for a task that changes their spec, or whose plan line names it (then as far as [the budget](#the-budget-of-a-task-check) allows). A merged
 task that made them green takes them off the list, and so does the job's own check, which always runs every test and
 writes the list anew. Tasks that ran at the same time do not have each other's work: the merge of one changes nothing about a test
 that a task it did not see left red, or may have repaired. What only the job's check found red is left out for nobody: somebody has to repair it. Without a check of the task at the merged commit the list
@@ -2301,6 +2414,7 @@ projects one code). A `codes.json` with one code for two repos is refused (exit 
   },
   "minFreeGb": 8,
   "tempInRam": true,
+  "taskBudget": 5,
   "maxLive": 1,
   "components": {
     "core": {
@@ -2345,11 +2459,17 @@ projects one code). A `codes.json` with one code for two repos is refused (exit 
 | `queues.<name>` | `short` 4 slots, 10 min; `mid` 2, 20; `long` 2, 30 | per queue `slots` (check steps and `factory test` runs at once on this machine) and `minutes` (the time limit of one run, for `factory test` of all its runs together), see [Checks](#checks) |
 | `minFreeGb` | 8 | a `mid` or `long` step waits for this much free memory (GB) while another one runs; `0`: no such wait |
 | `tempInRam` | `true` | test steps have their temp folder in RAM when the machine has room; the main checkout's value counts, see [Temp folders](#temp-folders-and-old-data) |
+| `vm` | none | the checks run in [microVMs](#checks-in-microvms): `image` (a container image), `setup` (commands that install the tools, as root), `start` (commands at each start of a VM, such as a service), `diskGb` (100, taken from your disk only as it fills), `buildSize` (`large`: the size of the VM that compiles), `on` (`false`: written, but not used yet); and only from main: `network` for the steps (`public`: the internet but not your local network, `all`, `off`), `user` (`factory` or `root`), `env` (names of variables of your machine that the steps get) |
+| `live.vm` | `false` | `true`: `factory live` runs in a VM too. Only main's value counts |
+| `taskBudget` | 5 | minutes of `test` and `e2e` steps in the check of a task, the others are left for the job's check; `0`: nothing is left out. The main checkout's value counts, see [The budget of a task check](#the-budget-of-a-task-check) |
 | `maxChecks` | none | outdated: counts as `queues.long.slots` only when that is missing. `factory update` moves it there |
 | `maxLive` | 1 | `factory live` app runs at once on this machine |
 | `components.<name>` | detected | `paths` (globs), `setup`, `gate` (list), `test`, `e2e` |
 | `components.<name>.queue` | `gate` `short`, `test` and `e2e` `long` | the queue of these steps: `short` (under 30 s), `mid` (under 3 min) or `long`; `gate` is one value for all gate commands of the component. The factory fills `test` and `e2e` from measured times, see [Checks](#checks) |
+| `components.<name>.size` | `medium` | for `test` and `e2e`, with `vm`: the size of their VM, `small`, `medium` or `large`. The factory fills it from measured runs, see [Checks in microVMs](#checks-in-microvms) |
+| `components.<name>.build` | from `cargo test` commands | with `vm`: the command that compiles the tests without running them, so that they start from a warm build |
 | `components.<name>.pick` | `{ "e2e": true }` | `"e2e": false`: the check of a task runs all UI tests of the component, see [Which UI tests a task check runs](#which-ui-tests-a-task-check-runs) |
+| `components.<name>.inTask` | none | for `test` and `e2e`: `"always"` runs the step in every task check, whatever it takes; `"never"` always leaves it for the job's check. The main checkout's value counts, see [The budget of a task check](#the-budget-of-a-task-check) |
 | `components.<name>.rerun` | none | for `test` and `e2e`: the command that runs only the tests that failed, when the step is red in a check without `--full`. A Playwright `e2e` step needs none; `"e2e": null` turns it off (`factory config --rerun`). Read "Rerun only what failed" under [Checks](#checks) before you write one |
 | `gate` | `[]` | gate steps for every check |
 | `ignore` | `["**/*.md", "**/*.mdx"]` | files that count for no component unless a component's `paths` match them |
@@ -2379,7 +2499,7 @@ conflict, foreign files, a hand-edited file, no free slot, code that changed und
 | `factory init [--no-mod]` | you | detect the stack, write `project.json` and the managed files, merge settings, install the [factory band](#the-factory-band) for this project and the panel |
 | `factory update [--force] [--dry-run]` | you | bring the managed files to this CLI's version and install the band again (not with `--dry-run`); when a band file changed it says to type `/reload-plugins` in Claude sessions running in the repo (JSON `band.changed`). Writes the `queue` of each `test` and `e2e` step that has none and enough measured runs, and moves an outdated `maxChecks` to `queues.long.slots`, both in `project.json` and not committed (JSON `queues`, `maxChecks`; `--dry-run` only says it). Restarts the repo's live `factory watch`, which else keeps its old version (JSON `watch`) |
 | `factory version` | you | print the version of this CLI |
-| `factory doctor` | you, manager | herdr terminal, tools (git 2.46 or newer), repo trusted in Claude Code, `project.json` valid, the project's code for terminal names, kit version, `folders` (agents may work in REPO/factory and the worktrees), factory files committed (`factory/backlog.md`, `factory/capabilities/` and new briefs in `factory/briefs/` may be uncommitted; a committed brief with uncommitted changes fails), push denied (deny rule, no-push hook and its script), board guard (the board guard hook in `.claude/settings.json` and its script), read-only hook (`.claude/hooks/factory-read-only.mjs` exists), push guard (every worktree on a `factory/…` branch blocks `git push` for each remote, and the repo can take `extensions.worktreeConfig`), the preset for new jobs here exists and fits the Pi setting; with Pi on also `pi` and `pi-code` (the pinned version); when a preset uses codex also `codex`, `codex login`, the project's trust in `~/.codex/config.toml`, Codex's Claude import (off, no `.codex/hooks` or `.codex/agents/factory-*.toml` in the repo) and the factory's entries in `.codex/hooks.json`, with hints for other entries there and an `AGENTS.md` that differs from `CLAUDE.md`; the settings hint while no choice is made, `hint: resume is on, but this repo has no resume hook: run factory update`, `hint: hotspots in factory/project.json lists …` (manifests or lockfiles, see [Parallel jobs](#parallel-jobs)), and `hint: this repo has a UI but factory/project.json has no design.render: set it, or a design job cannot render its artboards` for a repo with a `ui` reviewer rule, `screenshots` or an `e2e` command and no `design.render`; hints on the [queues](#checks) from the median of a step's last 20 runs in `factory/jobs` (green or over the time limit, at least 3; of a step with `rerun` the longer of its two runs): `hint: app e2e takes 129 s (median of 20 runs) and is in the long queue: run factory config --queue app.e2e=mid`, `hint: 2 steps have no queue yet and their times are known: run factory config --queue auto` (the manager runs it by itself), a `gate` command over 3 minutes that belongs in the component's `test`, a Playwright `e2e` step over 3 minutes that every task's check runs as a whole, with the backlog line that [changes it](#which-ui-tests-a-task-check-runs), and `hint: maxChecks in factory/project.json is outdated: factory update moves it to queues.long.slots` (hints never fail the check) |
+| `factory doctor` | you, manager | herdr terminal, tools (git 2.46 or newer), repo trusted in Claude Code, `project.json` valid, the project's code for terminal names, kit version, `folders` (agents may work in REPO/factory and the worktrees), factory files committed (`factory/backlog.md`, `factory/capabilities/` and new briefs in `factory/briefs/` may be uncommitted; a committed brief with uncommitted changes fails), push denied (deny rule, no-push hook and its script), board guard (the board guard hook in `.claude/settings.json` and its script), read-only hook (`.claude/hooks/factory-read-only.mjs` exists), push guard (every worktree on a `factory/…` branch blocks `git push` for each remote, and the repo can take `extensions.worktreeConfig`), the preset for new jobs here exists and fits the Pi setting; with Pi on also `pi` and `pi-code` (the pinned version); when a preset uses codex also `codex`, `codex login`, the project's trust in `~/.codex/config.toml`, Codex's Claude import (off, no `.codex/hooks` or `.codex/agents/factory-*.toml` in the repo) and the factory's entries in `.codex/hooks.json`, with hints for other entries there and an `AGENTS.md` that differs from `CLAUDE.md`; the settings hint while no choice is made, `hint: resume is on, but this repo has no resume hook: run factory update`, `hint: hotspots in factory/project.json lists …` (manifests or lockfiles, see [Parallel jobs](#parallel-jobs)), and `hint: this repo has a UI but factory/project.json has no design.render: set it, or a design job cannot render its artboards` for a repo with a `ui` reviewer rule, `screenshots` or an `e2e` command and no `design.render`; hints on the [queues](#checks) from the median of a step's last 20 runs in `factory/jobs` (green or over the time limit, at least 3; of a step with `rerun` the longer of its two runs): `hint: app e2e takes 129 s (median of 20 runs) and is in the long queue: run factory config --queue app.e2e=mid`, `hint: 2 steps have no queue yet and their times are known: run factory config --queue auto` (the manager runs it by itself), a `gate` command over 3 minutes that belongs in the component's `test`, a Playwright `e2e` step over 3 minutes that every task's check runs or leaves out as a whole, with the backlog line that [changes it](#which-ui-tests-a-task-check-runs), the [check minutes that ran again unchanged](#where-the-check-time-went), and `hint: maxChecks in factory/project.json is outdated: factory update moves it to queues.long.slots` (hints never fail the check) |
 | `factory settings [--pi on\|off] [--preset <name> [--project]] [--resume on\|off] [--design-canvas on\|off]` | you, once per machine | Claude only or Claude + Pi, the active preset (`--project`: manager only, the preset of this repo's new jobs, on the board; `default` removes it), resume after a reboot and the designer's claude.ai canvas (off by default; when on, the text of `factory design render` ends with `design canvas on: publish it to claude.ai`, `--json` has `publishCanvas`): a menu in a terminal, `--pi` / `--preset` / `--resume` / `--design-canvas` in a script (one at a time); installs the pinned pi-code into pi or removes it (only if the factory installed it; a failing `pi list` stops `--pi on` with exit 1, and `--pi off` then switches to Claude only without removing pi-code); `--pi off` sets a pi preset back to `Claude Code low`; `~/.config/factory/settings.json` |
 | `factory manager start [--preset <name>]` | you | start the manager on this herdr terminal in the main checkout: a claude preset runs `claude "/factory"`, a codex preset trusts the repo, writes the manager's codex files and runs codex with `$factory` (see [Manager on Codex](#manager-on-codex)); the exit code is claude's or codex's; exit 2 for a pi preset, an unknown preset, outside herdr or in a worktree; exit 3 for a codex file there the factory did not write |
 | `factory manager claim [--takeover] [--harness claude\|codex]` | manager | set `managerAddress` in `board.json` to this terminal's `HC_TERMINAL_ID`, and `managerHarness` (default `claude`), under the board lock, and delete [old data](#temp-folders-and-old-data) (JSON `{old, address, cleaned}`); exit 2 without `HC_TERMINAL_ID`; exit 3 in a job or task worktree (an agent reports to the manager instead), when the old address is a live terminal (ask the human, then `--takeover`) and when another claim changed `managerAddress` meanwhile (run it again); a dead old address is taken over without it. JSON `warnings` (text: `warning:` lines, exit stays 0): this terminal was started outside the repo (`hc ls` `cwd`), or its herdr space starts new terminals outside it (an empty space folder is home; a remote space is not checked); herdr opens new panes, tabs and shells there, so each says how to start a manager space in the repo |
@@ -2408,9 +2528,16 @@ conflict, foreign files, a hand-edited file, no free slot, code that changed und
 | `factory split <job>` | manager, on the lead's `split` report | the job is too big: stage `split` (holds no slot), a `proposed` capability from its feature title (`Origin: split of <job>`), its backlog line becomes `- [-] … (split into <cap-id>)`, jobs that waited for it get `go` (`released`), then the job is cleaned up |
 | `factory task start <job> <task>` | lead | task worktree + seed, developer in a new tab; exit 3 while the task that adds its component is not merged |
 | `factory task merge <job> <task>` | lead | merge a finished task if it only touched its own files (its line, or files of its own component no other line names and no hotspot, manifest or lockfile: `accepted`); clears the task's `pendingReport` in `status/developer-<task>.json`; a [test-writer](#claude-builds-codex-reviews)'s task comes after all developers' tasks, and no other task may change its tests (exit 3). It notes which UI tests the task left red (`red-tests.json`, JSON `uiTests`). Then it empties the task's temp folder and deletes its build folders (JSON `cleaned`, `kept`), see [Temp folders and old data](#temp-folders-and-old-data) |
-| `factory check <job> [--full] [--task t]` | lead, developer | gate and tests the diff touches (`--full`: all), of the UI tests in a task's check only [those it can concern](#which-ui-tests-a-task-check-runs) (JSON: `picked`, `leftOut` in a step), each step in a slot of its [queue](#checks) and with a time limit; reused and flaky steps, log and result in JOB; exit 3 without a result when the code changed under it, or main changed a command it would run |
-| `factory test <job> [--task <task>] [--repeat <n>] [--keep-going] [--queue mid\|long] -- <command>` | developer | a test command once or several times, in a slot and with one time limit for all runs, see [Tests outside a check](#tests-outside-a-check); no gate counts it |
+| `factory check <job> [--full] [--task t [--all]]` | lead, developer | gate and tests the diff touches (`--full`: all), in a task's check only those that fit [its budget](#the-budget-of-a-task-check) (`--all`: also the others; JSON: `later`; a red step of the job's own check has `tasks`, those that changed its component), of the UI tests in a task's check only [those it can concern](#which-ui-tests-a-task-check-runs) (JSON: `picked`, `leftOut` in a step), each step in a slot of its [queue](#checks) and with a time limit; reused and flaky steps, log and result in JOB; exit 3 without a result when the code changed under it, or main changed a command it would run |
+| `factory test <job> [--task <task>] [--repeat <n>] [--keep-going] [--queue mid\|long] [--size small\|medium\|large] [--bring <path>]… [--dir <worktree>] -- <command>` | developer | a test command once or several times, in a slot and with one time limit for all runs, see [Tests outside a check](#tests-outside-a-check); no gate counts it |
 | `factory checks` | you, manager, panel | what runs and waits in the slots of this machine, across projects, and what ended runs left running, see [What runs on this machine](#what-runs-on-this-machine); changes nothing (JSON: `line`, `running`, `waiting`, `leftovers`) |
+| `factory checks --spent [days]` | you, manager | [where the check time went](#where-the-check-time-went) in this project; changes nothing (JSON: `days`, `checks`, `minutes`, `steps`, `again`) |
+| `factory checks --same [days]` | you, manager | steps that ran more than once in VMs on the same files, in the same size, on the same machine: fastest, median, slowest; changes nothing (JSON: `days`, `steps`) |
+| `factory vm` | you, manager | whether the checks run in [microVMs](#checks-in-microvms), what the VMs of the machine use, and the layers on the disk |
+| `factory vm init`, `on`, `off` | manager only | write `vm` from the detected stack, still off; switch it on or off. One commit with only `project.json` |
+| `factory vm try` | you, manager | run every step of the main branch in VMs; exit 1 when one is red |
+| `factory vm build`, `factory vm clean` | you, manager | make a new base; remove all layers that are not in use |
+| `factory runner` | `factory task merge` | [run what the checks of tasks left out](#the-runner) |
 | `factory live <job> [--task <task>] -- <command>` | lead, developer | run a `[live]` script in the job worktree (with `--task` in the task worktree), one app at a time; one word after `--` is shell text (`"pnpm e2e && x"`), several words are an argv (a word with spaces stays one word); `live-<n>.json/.log` (`live-<task>-<n>.json/.log`, not counted by the gate); the gate counts a green run at HEAD that started without uncommitted changes (`clean`) |
 | `factory reviewers <job> <n>` | lead | pick the round's reviewers and lanes, SKIPPED files for the rest, and store the round's picks and HEAD on the board (`reviewerPicks`, `reviewerHeads`; a rerun replaces the picks but keeps the round's head); with a green check at HEAD also `built`, and a job that waits for this one starts on it (`released`); exit 3 while the job builds on one that is not merged; round 2+ picks code, the lanes that said CHANGES and the lanes the commits since the round before touch (without its HEAD: the diff plus round 1's board picks); a review job adds the lanes of its `fix` findings and the code reviewer and prints `fix findings: F1, …`; a design job with a picked artboard always gets ui |
 | `factory reviewers <job> audit` | lead | a review job: pick from the target files, `JOB/audit/targets.md`, SKIPPED files in `JOB/audit/` |
@@ -2437,6 +2564,7 @@ conflict, foreign files, a hand-edited file, no free slot, code that changed und
 | `factory app <job>` | manager only, band | start main's `app.start` in the job worktree in a new herdr terminal (`app-<job>`) with `FACTORY_DATA_DIR` set to a new empty folder; exit 3 without `app.start` or a job worktree |
 | `factory config --max-parallel <n>` | manager only, band | set `maxParallel` in `factory/project.json` (every other field and the file's indent kept) and commit only that file (`chore(factory): maxParallel <n>`); exit 3 when REPO is not on main, files are staged or `project.json` differs from HEAD; exit 2 below 1 |
 | `factory config --queue auto` / `--queue <component>.<test\|e2e>=<short\|mid\|long>` | manager only, band | `auto`: write the queue of each `test` and `e2e` step that has none and enough measured runs, never change one that is there. Else set the queue of this step. One commit with only `project.json`, exit 3 as above. Finished jobs need no rebase for it |
+| `factory config --size auto` / `--size <component>.<test\|e2e>=<small\|medium\|large>` | manager only | the same for the [size of the VM](#checks-in-microvms) of a step; `auto` also raises one that ran out of memory |
 | `factory config --rerun <component>.e2e=<on\|off>` | manager only, band; only on your word | `off`: after a red run a check during a job repeats the whole Playwright step, not only the red tests (writes `null`; replaces a command of your own). `on`: take the `null` away (a command of your own that `off` replaced does not come back); exit 3 with the reason when no command is sure to repeat only the red tests, or when the step has a `rerun` of your own. One commit with only `project.json`; finished jobs need no rebase for it. A `--full` check repeats the whole step with both, see [Checks](#checks) |
 | `factory merge <job> [--keep]` | manager | needs a green full check (not for a branch that adds nothing, like an audit-only job) and your approval of every check it weakens (exit 3 otherwise: `factory hold <job> escalate`); merge into main with history, triage and lessons, go to waiting jobs, the next rebase, the setup of each component the merge changed in REPO (`prepared`; a failure is a warning; a new or changed setup is only shown, `notRun`: `setup not run: <c> …`, see [Installs in REPO](#installs-in-repo), and stays on the board as `pendingSetups` – the band's `setup:<c>` – until you answer it or a later merge runs that setup) and the clean-up, also of [old data](#temp-folders-and-old-data) of other jobs that are done (JSON `cleanup`, `cleaned`; the merge commit subject is the feature up to ` – `, at most 72 characters, then `(factory job <id>)`); it keeps what the last full check recorded of the UI tests as `factory/log/test-map-<component>.json`, and warns when the old one stays; after a failure past the merge commit (exit 1 `<job> is merged as <sha>, but the board was not updated`) run it again: it adds nothing twice and still lists the `decisions.md:` lines of the merge commit |
 | `factory cleanup <job> [--all]` | you | end terminals, remove worktrees and task branches (`--all`: also lead, job worktree, space, temp folder); a worktree with uncommitted changes is kept (one that holds only files the checks left says so); `factory merge` does it by itself |
@@ -2449,7 +2577,7 @@ the run: `--night "<why>"` is the manager's own decision and is recorded for the
 always sends `--human`; without a run it changes nothing.
 
 **Manager-only commands.** `factory job start` of a [paused job](#reboot-and-resume) or one whose lead did not get the message after it, `factory approve`, `factory rework`, `factory hold`, `factory answer`,
-`factory app`, `factory config`, `factory cleanup --old`, `factory night start`, `park` and `stop`, `factory settings --project`, `factory prepare`, `factory ask -`, `factory panel`, `factory capability approve` and `factory findings <job> F<n>=…` (with decisions; collecting
+`factory app`, `factory config`, `factory vm init`, `on` and `off`, `factory cleanup --old`, `factory night start`, `park` and `stop`, `factory settings --project`, `factory prepare`, `factory ask -`, `factory panel`, `factory capability approve` and `factory findings <job> F<n>=…` (with decisions; collecting
 without them is for the lead too) are your decisions or the manager's own. They run only in the manager's terminal
 or in your own shell: when `HC_TERMINAL_ID` is set and is not `managerAddress` in
 `factory/board.json`, the command exits 3 before it reads or changes anything:

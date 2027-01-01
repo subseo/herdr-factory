@@ -54,7 +54,7 @@ These work without the rest of the factory. Each links to the reasons and the co
 Read this part. The factory starts agents that work for hours without you.
 
 - **Agents run commands on your machine, as your user.** Claude agents start in Claude Code's `auto` permission mode, so
-  most commands run without asking you. There is no container and no VM around them. Use a machine and an account
+  most commands run without asking you. There is no container and no VM around them (the project's tests can run in [microVMs](docs/manual.md#checks-in-microvms), the agents do not). Use a machine and an account
   where that is acceptable, or put the whole setup into a VM.
 - **The guards stop mistakes, not an attacker.** They block `git push` from the factory's worktrees, edits of the board with the edit tools (not
   through the shell) and some commands that hit too many processes. Review verdicts and check results are files an agent could forge. An agent that

@@ -103,7 +103,7 @@ export async function detect(ctx, repo) {
   /** @type {string[]} */
   const notes = [];
   // Without `queue` and `rerun`: validateConfig fills in the defaults.
-  /** @type {Record<string, Omit<import("../config.js").Component, "queue"|"rerun"|"pick">>} */
+  /** @type {Record<string, Omit<import("../config.js").Component, "queue"|"rerun"|"pick"|"inTask"|"build"|"size">>} */
   const components = {};
   for (const c of found) {
     components[c.name] = { paths: await pathsOf(repo, found, manifests, c), setup: c.setup, gate: c.gate, test: c.test, e2e: c.e2e };

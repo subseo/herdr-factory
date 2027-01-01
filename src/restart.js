@@ -15,7 +15,7 @@ import { readStatus } from "./status-file.js";
 /** @typedef {import("./board.js").Board} Board */
 
 /** Nobody works on a job in these stages; one that waits for the human does so already, and blocks nothing. */
-const AT_REST = new Set(["queued", "merged", "split", "needs-human"]);
+export const AT_REST = new Set(["queued", "merged", "split", "needs-human"]);
 
 /** The first line an agent gets after a restart. @param {string} id @param {string} [task] */
 export const restartLine = (id, task) => `restart: all terminals ended. First run factory job state ${id}${task ? ` --task ${task}` : ""} and follow it.`;

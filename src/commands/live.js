@@ -5,7 +5,8 @@ import { basename } from "node:path";
 import { register } from "../cli.js";
 import { inComponent } from "../affected.js";
 import { slotRank } from "../night.js";
-import { loadJobConfig } from "../config.js";
+import { loadJobConfig, validateConfig } from "../config.js";
+import { liveInVm } from "../vm-command.js";
 import { writeJsonAtomic } from "../files.js";
 import { exitText, jobCommand, loggedRun } from "../job-command.js";
 import { holderLabel, takeSlot } from "../slots.js";
@@ -23,7 +24,9 @@ register("live", {
   options: { task: { type: "string" } },
   async run(ctx, { positionals: [id, ...words], values }) {
     const task = /** @type {string|undefined} */ (values.task);
-    const { repo, board, job, jobDir, dir, command, temp, prefix } = await jobCommand(ctx, { id, task, words, usage: USAGE });
+    const found = await jobCommand(ctx, { id, task, words, usage: USAGE, who: "this live run", isInVm: (main) => main?.live.vm === true });
+    const { repo, board, job, jobDir, dir, command, temp, prefix } = found;
+    if (found.vm) return liveInVm(ctx, { ...found, vm: found.vm, main: found.main ?? validateConfig({ version: 1 }), task });
     const config = await loadJobConfig(repo, dir);
     // Before the wait: a run that waits is known by its log too.
     const { n, log, run } = await reserveLog(jobDir, prefix("live"));

@@ -25,11 +25,11 @@ const fitting = (median) => median < 30 ? "short" : median < 180 ? "mid" : "long
 
 /** Every gate, test and e2e step, in the order of the config. @param {string} repo @param {import("./config.js").ProjectConfig} config @returns {Promise<MeasuredStep[]>} */
 export async function measuredSteps(repo, config) {
-  const times = new Map((await stepTimes(repo)).map((t) => [stepKey(t), t]));
+  const times = new Map((await stepTimes(repo, { vm: config.vm !== null })).map((t) => [stepKey(t), t]));
   return stepsFor(config, [], { full: true }).flatMap(({ component, kind, command }) => {
-    if (kind === "setup") return [];
+    if (kind === "setup" || kind === "build") return [];
     const { median = null, runs = 0 } = times.get(stepKey({ component, kind, command })) ?? {};
-    // Only a setup has no queue.
+    // Only a setup and a build have no queue.
     const queue = /** @type {Queue} */ (placeOf(config, { component, kind }).queue);
     return [{ component, kind, command, queue, median, runs, fits: kind === "gate" || median === null || runs < MIN_RUNS ? null : fitting(median) }];
   });

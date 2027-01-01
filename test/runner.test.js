@@ -1,0 +1,200 @@
+// The runner (AC14): what the checks of tasks left out runs in the background, and the job's own check takes its results.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { main } from "../src/cli.js";
+import { ownId } from "../src/process-id.js";
+import { inState, waitForRunner } from "../src/runner-state.js";
+import { startRunner } from "../src/runner.js";
+import { layersOf } from "../src/vm-layers.js";
+import { poolState, takeRoom } from "../src/vm-pool.js";
+import { commit, git, writeFiles } from "./helpers/git-repo.js";
+import { lastJson } from "./helpers/job-setup.js";
+import { VM, assertClean, msb, step, vmJob } from "./helpers/vm-job.js";
+
+const PLAN = "## Tasks\n- t1-a | app | after: - | src/a.ts, lib/a.ts\n- t2-b | app | after: - | src/b.ts\n";
+/** Red as long as a file says so; `slow` takes as long as the test wants. */
+const APP = "echo app ran; test ! -e src/broken", LIB = "true";
+const config = (/** @type {object} */ app = {}) => ({ version: 1, vm: VM, components: { app: { paths: ["src/**"], test: APP, ...app }, lib: { paths: ["lib/**"], test: LIB } } });
+const until = async (/** @type {() => unknown} */ is) => { for (let i = 0; i < 3000 && !await is(); i++) await new Promise((r) => { setTimeout(r, 5); }); };
+
+/** A job whose task checks leave out the app's test, because it usually takes 14 min. @param {object} [app] */
+async function runnerJob(app = {}) {
+  const c = config(app), command = c.components.app.test, s = await vmJob(c, { plan: PLAN, files: { "lib/x.ts": "x\n" } });
+  for (let n = 1; n <= 9; n++) writeFiles(s.repo, { [`factory/jobs/000-old/check-${n}.json`]: JSON.stringify({ machine: { cpu: "Test CPU", cores: 24 },
+    steps: [{ component: "app", kind: "test", command, code: 0, seconds: 8400, place: "vm", cores: 4, memoryGb: 8 }] }) });
+  const from = msb.calls().length;
+  const j = { ...s, command,
+    /** How often the app's test has run in a VM. */
+    ran: () => msb.calls().slice(from).filter((a) => a.at(-1) === command).length,
+    /** @param {string[]} args @param {number} [code] */
+    async run(args, code = 0) {
+      const ctx = s.ctx();
+      assert.equal(await main([...args, "--json"], ctx), code, [...ctx.output, ...ctx.errors].join("\n"));
+      return { r: lastJson(ctx), calls: ctx.calls, errors: ctx.errors.join("\n") };
+    },
+    /** Builds a task and merges it. @param {string} task @param {Record<string, string>} files */
+    async task(task, files) {
+      if (!existsSync(s.taskWt(task))) await j.run(["task", "start", "001-export", task]);
+      commit(s.taskWt(task), files);
+      const checked = (await j.run(["check", "001-export", "--task", task])).r;
+      return { checked, merged: await j.run(["task", "merge", "001-export", task]) };
+    },
+    found: (/** @type {number} */ n) => JSON.parse(readFileSync(join(s.jobDir, `check-runner-${n}.json`), "utf8")) };
+  return j;
+}
+const startsRunner = (/** @type {any[]} */ calls) => calls.filter((c) => JSON.stringify(c).includes('"factory","runner"')).length;
+const sent = (/** @type {any[]} */ calls) => calls.map((c) => JSON.stringify(c)).filter((c) => c.includes("Runner: red"));
+
+test("AC14 the merge of a task starts the runner, which runs once what the task's check left out; the job's check reuses it", async () => {
+  const s = await runnerJob(), { checked, merged } = await s.task("t1-a", { "src/a.ts": "a\n", "lib/a.ts": "a\n" });
+  assert.deepEqual(checked.later.map((/** @type {any} */ l) => l.component), ["app"]);
+  assert.deepEqual([s.ran(), startsRunner(merged.calls)], [0, 1]);
+  const { r, calls } = await s.run(["runner"]);
+  assert.deepEqual(r.ran, [{ job: "001-export", name: "check-runner-1", ok: true, red: [] }]);
+  assert.deepEqual([s.ran(), sent(calls).length], [1, 0]);
+  assert.deepEqual(s.found(1).steps.map((/** @type {any} */ st) => [st.component, st.kind, st.code, st.place]), [["app", "test", 0, "vm"]]);
+  assert.deepEqual((await s.run(["runner"])).r, { ran: [] }, "nothing changed: nothing runs twice");
+  const job = (await s.check()).r;
+  assert.equal(step(job, "test").reused, "check-runner-1");
+  assert.equal(s.ran(), 1);
+  assertClean(s);
+});
+
+test("AC14 red reaches the lead once, with the tasks and the log; a task's check runs the step then, and the repaired code runs again", async () => {
+  const s = await runnerJob();
+  await s.task("t1-a", { "src/a.ts": "a\n", "src/broken": "x\n", "lib/a.ts": "a\n" }).catch(() => {});
+  if (!existsSync(join(s.jobWt, "src/broken"))) {
+    // The file is not in the task's line: it comes with the job branch.
+    git(s.taskWt("t1-a"), "rm", "-q", "src/broken");
+    git(s.taskWt("t1-a"), "commit", "-qm", "without");
+    await s.run(["task", "merge", "001-export", "t1-a"]);
+    commit(s.jobWt, { "src/broken": "x\n" });
+  }
+  const first = await s.run(["runner"]);
+  assert.equal(first.r.ran[0].ok, false);
+  assert.equal(sent(first.calls).length, 1);
+  assert.match(sent(first.calls)[0], /app test, changed by t1-a.*check-runner-1\.log.*before factory gate/);
+  assert.deepEqual((await s.run(["runner"])).r, { ran: [] }, "red on the same files is known");
+  assert.equal(s.ran(), 2, "the red run and its second one");
+
+  await s.run(["task", "start", "001-export", "t2-b"]);
+  commit(s.taskWt("t2-b"), { "src/b.ts": "b\n" });
+  const c = s.ctx();
+  assert.equal(await main(["check", "001-export", "--task", "t2-b", "--json"], c), 1);
+  assert.deepEqual([lastJson(c).later, step(lastJson(c), "test").component], [undefined, "app"], "red there: nobody leaves it out");
+
+  git(s.jobWt, "rm", "-q", "src/broken");
+  git(s.jobWt, "commit", "-qm", "repair");
+  const again = await s.run(["runner"]);
+  assert.deepEqual([again.r.ran[0].ok, sent(again.calls).length], [true, 0]);
+  assertClean(s);
+});
+
+/** The runner with a clock that ticks, at a step that lasts until `go`. */
+async function longStep() {
+  const s = await runnerJob({ test: "i=0; while [ ! -e \"$HOME/../go\" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done" });
+  await s.task("t1-a", { "src/a.ts": "a\n", "lib/a.ts": "a\n" });
+  const c = s.ctx();
+  c.every = (_, fn) => { const t = setInterval(fn, 20).unref(); return () => clearInterval(t); };
+  const done = main(["runner", "--json"], c);
+  await until(() => s.ran() === 1);
+  return { s, c, done, go: () => { for (const vm of msb.vms()) writeFileSync(msb.file("vms", vm, "fx/go"), ""); } };
+}
+
+test("AC14 the runner gives its room to a check that waits, and starts again behind it", async () => {
+  const { s, c, done, go } = await longStep(), ctx = s.ctx();
+  const owner = { project: "/other", job: "002", task: null, rank: 2, since: 1 };
+  const large = await takeRoom(ctx, { size: "large", owner });
+  // 14 cores are for checks: 8 and the runner's 4 are gone.
+  const mine = await takeRoom(ctx, { size: "medium", owner });
+  await until(() => /another check needs the room/.test(c.errors.join("\n")));
+  assert.match(c.errors.join("\n"), /another check needs the room/);
+  assert.equal((await poolState(ctx)).running.some((h) => h.rank === 4), false);
+  assert.equal(existsSync(join(s.jobDir, "check-runner-1.json")), false);
+  await large.release();
+  await mine.release();
+  await until(() => s.ran() === 2);
+  go();
+  assert.equal(await done, 0);
+  assert.deepEqual(lastJson(c).ran.map((/** @type {any} */ r) => [r.name, r.ok]), [["check-runner-2", true]]);
+  assertClean(s);
+});
+
+test("AC14 the job's check waits for a step the runner is at, and the runner does not give way then", async () => {
+  const { s, done, go } = await longStep(), c = s.ctx();
+  const check = main(["check", "001-export", "--json"], c);
+  await until(() => c.errors.some((e) => /the runner is at a step/.test(e)));
+  const ctx = s.ctx(), owner = { project: "/other", job: "002", task: null, rank: 2, since: 1 }, large = await takeRoom(ctx, { size: "large", owner });
+  const mine = takeRoom(ctx, { size: "medium", owner });
+  await new Promise((r) => { setTimeout(r, 200); });
+  assert.equal(s.ran(), 1);
+  go();
+  assert.equal(await done, 0);
+  await (await mine).release();
+  await large.release();
+  assert.equal(await check, 0, c.output.join("\n"));
+  assert.match(step(lastJson(c), "test").reused, /check-runner-1$/);
+  assert.equal(s.ran(), 1);
+  assertClean(s);
+});
+
+test("AC14 one runner per repo: a second start only asks the first to look once more; a dead one counts for nothing", async () => {
+  const s = await runnerJob(), c = s.ctx();
+  assert.equal(await startRunner(c, s.repo), null);
+  assert.equal(startsRunner(c.calls), 1);
+  await inState(c, s.repo, (state) => { state.id = ownId(); state.seen = Date.now(); });
+  assert.equal(await startRunner(c, s.repo), null);
+  assert.equal(startsRunner(c.calls), 1);
+  assert.deepEqual((await s.run(["runner"])).r, { already: true });
+  await inState(c, s.repo, (state) => { Object.assign(state, { id: { ...ownId(), pid: 2 ** 22 + 1 }, job: "001-export", system: "x", running: [{ key: "k", files: "f" }] }); });
+  assert.equal(await waitForRunner(c, s.repo, { job: "001-export", system: "x", steps: [{ key: "k", files: "f" }] }), false);
+  assert.equal(await inState(c, s.repo, (state) => state.asked), 2);
+});
+
+test("AC14 uncommitted changes in the job worktree are the lead's: the runner leaves that job", async () => {
+  const s = await runnerJob();
+  await s.task("t1-a", { "src/a.ts": "a\n", "lib/a.ts": "a\n" });
+  writeFileSync(join(s.jobWt, "src/a.ts"), "half\n");
+  assert.deepEqual((await s.run(["runner"])).r, { ran: [] });
+  assert.equal(s.ran(), 0);
+});
+
+test("AC14 with nothing left to run it makes a newer base, at most every four hours", async () => {
+  const s = await runnerJob();
+  await s.check();
+  commit(s.repo, { "lib/new.ts": "n\n" });
+  const { file } = layersOf(s.ctx(), s.repo), bases = () => JSON.parse(readFileSync(file, "utf8")).items.filter((/** @type {any} */ i) => i.kind === "base");
+  const from = msb.calls().length, old = bases()[0];
+  await s.run(["runner"]);
+  assert.equal(msb.calls().slice(from).filter((a) => a[0] === "create").length, 0, "the base is young");
+  const state = JSON.parse(readFileSync(file, "utf8"));
+  for (const i of state.items) i.made = Date.now() - 5 * 60 * 60_000;
+  writeFileSync(file, JSON.stringify(state));
+  await s.run(["runner"]);
+  assert.deepEqual(bases().map((/** @type {any} */ b) => b.main).at(-1), git(s.repo, "rev-parse", "HEAD").trim());
+  assert.ok(!msb.layers().includes(old.name), "no layer needs the old one any more");
+});
+
+test("AC14 a project without vm has no runner", async () => {
+  const s = await vmJob({ ...config(), vm: undefined }, { plan: PLAN });
+  const c = s.ctx();
+  assert.equal(await main(["runner"], c), 2);
+  assert.match(c.errors.join("\n"), /has no vm/);
+});
+
+test("AC14 a check does not wait for a runner that is itself still in line", async () => {
+  const s = await runnerJob();
+  await s.task("t1-a", { "src/a.ts": "a\n", "lib/a.ts": "a\n" });
+  const ctx = s.ctx(), owner = { project: "/other", job: "002", task: null, rank: 1, since: 1 }, rooms = [await takeRoom(ctx, { size: "large", owner }), await takeRoom(ctx, { size: "medium", owner })];
+  const runner = main(["runner", "--json"], s.ctx());
+  await until(async () => (await poolState(ctx)).waiting.some((w) => w.rank === 4));
+  const c = s.ctx(), check = main(["check", "001-export", "--json"], c);
+  await until(async () => (await poolState(ctx)).waiting.some((w) => w.rank === 2));
+  assert.deepEqual((await poolState(ctx)).waiting.map((w) => w.rank), [2, 4], "it is in line itself, before the runner");
+  assert.equal(c.errors.some((e) => /the runner is at a step/.test(e)), false);
+  for (const room of rooms) await room.release();
+  assert.deepEqual([await check, await runner], [0, 0]);
+  assertClean(s);
+});

@@ -1,7 +1,7 @@
 // Which UI tests a task's changes can concern (src/pick-tests.js): the table of the spec, one case for each row.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { listLine, pickSpecs, skipLine, skipLines } from "../src/pick-tests.js";
+import { fewSpecs, listLine, pickSpecs, skipLine, skipLines } from "../src/pick-tests.js";
 
 const spec = (/** @type {string} */ name) => `ui/e2e/${name}.spec.ts`;
 const [A, B, C, D] = ["a", "b", "c", "d"].map(spec);
@@ -107,4 +107,32 @@ test("pick a test that another file declares: that file is named too, and the te
   const r = pick([C], { map });
   assert.deepEqual([r.specs, r.also], [[C], [SHARED, "ui/e2e/support/port.ts"].sort().concat("ui/src/bindings.ts", "ui/src/types.ts")]);
   assert.deepEqual(skipLines("ui/e2e", [t], map.tests), []);
+});
+
+/** @param {string[]} changed @param {number} share @param {Record<string, any>} [more] */
+const few = (changed, share, more = {}) => fewSpecs({ map: { root: "ui/e2e", dirs: new Set(["ui/e2e"]), uses: new Map(Object.entries(USES).map(([s, f]) => [s, new Set(f)])), tests: TESTS },
+  changed, planFiles: [], onDisk: [A, B, C, D, "ui/src/a.ts"], users: new Map(), share, ...more });
+
+test("budget AC11 over the budget: the specs the task changed always run, those its plan line names as long as there is room", () => {
+  assert.deepEqual(few([B, A], 0), { specs: [A, B], also: [], picked: 2, of: 4 });
+  // A glob in the plan line may fit them all.
+  assert.deepEqual(few([D, "ui/src/a.ts"], 0.99, { planFiles: ["ui/e2e/**"] })?.specs, [A, B, D]);
+  assert.deepEqual(few([D], 0, { planFiles: ["ui/e2e/**"] })?.specs, [D]);
+  assert.deepEqual(few(["ui/src/a.ts"], 0.25, { planFiles: ["ui/e2e/c.*"] })?.specs, [C]);
+  const E = spec("e");
+  assert.deepEqual(few([E], 0, { onDisk: [A, B, C, D, E] }), { specs: [E], also: [], picked: 1, of: 5 });
+});
+
+test("budget AC11 over the budget: no smaller choice without such a spec, for one that is gone, and for a name no list can hold", () => {
+  assert.equal(few(["ui/src/a.ts"], 0.9), null);
+  assert.equal(few(["ui/e2e/gone.spec.ts"], 0.9), null);
+  assert.equal(few(["ui/src/a.ts"], 0, { planFiles: ["ui/e2e/**"] }), null);
+  const odd = "ui/e2e/a › b.spec.ts";
+  assert.equal(few([odd], 0.9, { onDisk: [A, odd] }), null);
+});
+
+test("budget AC11 over the budget: the file a chosen spec declares its tests in is named too", () => {
+  const SHARED = "ui/e2e/support/shared.ts";
+  const map = { root: "ui/e2e", dirs: new Set(["ui/e2e"]), uses: new Map([[C, new Set()]]), tests: new Map([["s", { id: "s", spec: C, at: SHARED, project: "", title: ["shows it"] }]]) };
+  assert.deepEqual(few([C], 0, { map })?.also, [SHARED]);
 });

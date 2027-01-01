@@ -35,7 +35,8 @@ Your lane, in every round (a lane the lead names adds to it, never replaces it):
   factory seed <job worktree> "$CHK"
   ```
   Run the component's `setup` there if it has one, break the one line that does what the AC
-  says, run only that test: it must fail. Then
+  says, run only that test: it must fail. With `vm` in `factory/project.json` (not `"on": false`): no `factory seed` and
+  no setup, and run the test with `factory test <job-id> --dir "$CHK" -- <command>`. Then
   `git -C <job worktree> worktree remove --force "$CHK"`. Write `## Spot check` with the
   checked ACs and their results, or `None: <why>` (a docs-only diff, no AC with a fast test);
   `factory gate` refuses a PASS without it. A test that still passes is a CHANGES item.

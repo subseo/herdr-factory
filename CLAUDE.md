@@ -51,9 +51,9 @@ src/*.js             config (project.json schema), board (with its lock), backlo
                      (running-checks.js), what ended runs left running (leftovers.js), the watch's lines about both
                      (check-watch.js), the results and
                      the finished steps a check keeps (check-partial.js), the code a check saw (code-state.js), which
-                     finished steps count for it (check-reuse.js), the rerun of only what failed (rerun.js), the UI tests of a task's check (ui-run.js; its rules in
+                     finished steps count for it (check-reuse.js), the rerun of only what failed (rerun.js), what a task's check leaves for the job's (task-budget.js), which tasks changed a component (task-changes.js), the UI tests of a task's check (ui-run.js; its rules in
                      pick-tests.js, what each test used in test-map.js, who imports a file in spec-imports.js, the red ones in red-tests.js),
-                     measured step times and temp sizes (step-times.js), the queue that fits them (step-queue.js), a test step's temp folder in RAM (ram-temp.js), changing project.json with one
+                     measured step times and temp sizes (step-times.js), where the check time went (time-spent.js), the queue that fits them (step-queue.js), a test step's temp folder in RAM (ram-temp.js), changing project.json with one
                      commit (project-file.js), what repeats a red step in a check (last-failed.js),
                      the user settings file (~/.config/factory/settings.json), presets
                      (presets.json), pi and pi's trust.json, Codex's trust and its TOML (codex-trust.js, toml.js), the agent launcher (harness.js),
@@ -69,7 +69,11 @@ src/*.js             config (project.json schema), board (with its lock), backlo
                      transcripts before cleanup (transcripts.js), stalled jobs and the watch's terminal
                      (stall.js, watch-start.js), a job's temp folder (temp-folder.js), what goes when a task or job is done
                      (old-data.js, remove.js) and which terminals are a job's (job-terminals.js), warm build folders (seed.js), a job that builds on the branch of one in review (based-on.js), the night run: its rules (night.js), who decides and its end
-                     (night-run.js), the evening's questions (night-questions.js), the report (night-report.js)
+                     (night-run.js), the evening's questions (night-questions.js), the report (night-report.js); checks in microVMs: the only module that calls
+                     `msb` (vm.js), a worktree's state for a VM (vm-code.js), commands in a VM (vm-guest.js), what comes out of one (vm-out.js), disks that are kept
+                     (vm-layers.js), cores and memory (vm-pool.js), time limits and what a run used (vm-limits.js), the size of a step's VM (step-size.js), the build VM
+                     (vm-run.js), the test VMs (vm-steps.js), a check (vm-check.js), factory test (vm-test.js), a design render (vm-design.js), one command for live and
+                     test (vm-command.js), what task checks left out, in the background (runner.js, runner-state.js)
 templates/claude/    the kit's .claude/: skill (manager), agents (lead, developer, subagents),
                      hooks (log, no push, board guard, read-only, resume, manager hint)
 templates/agents/    the kit's .agents/: the manager's skill for Codex (skills/factory/SKILL.md)
@@ -119,9 +123,14 @@ CHANGELOG.md         one section per version (see Conventions: Versions)
   `removeAtExit` in `src/ctx.js`): only what the board says is done, never below a link, never what is in use or has another owner, and it never fails its command (`kept` or a warning).
 - **A step that ran only some tests** has `picked`, `leftOut` or `cut` (`isCut` in `src/affected.js`): it counts only for the same choice of the same task, and for no
   measured time. A job's own check and `--full` never choose. What decides a choice lies in JOB, where any agent can write: it may shorten a task's check, never one the gate or the merge reads.
+- **A step a task's check left out** (`later`, `src/task-budget.js`) is no green step: it stands in no `steps`, and only the job's own check, which leaves nothing out, counts for the gate.
+  `taskBudget` and `inTask` come from REPO's `project.json`, never from a branch.
 - **Ending project commands**: a command that may leave processes behind runs with `ctx.sh`'s `group`, one
   with a time limit with `timeoutMs` (it includes `group`; `code` 124 and `timedOut`). After a signal `sh`
   never resolves: write what must survive before you call it. `maxBytes` ends one that prints too much (`code` 125, `tooMuch`), `endWhen` one when a promise resolves (125, `ended`). Signal handlers live only in `src/ctx.js`.
+- **MicroVMs** (a project with `vm`; `config.vm` is null when it is off, `vmOff` then has the settings for `factory vm`): `msb` is called only in `src/vm.js`, and every VM is made there (its owner file finds it
+  again after a kill). Nothing falls back to the host. No command holds one VM while it waits for room for another. No test runs in the VM a layer is saved from. `network`, `user` and `env` come from main
+  (`jobVm`). What a VM wrote comes in only through `src/vm-out.js`. Tests use the fake `msb` of `test/helpers/vm-setup.js`; `FACTORY_REAL_MSB=1` runs `test/vm-real.test.js` with the real one.
 - **Placeholders in project commands** (`design.render`): `{name}` becomes a `${FACTORY_…}`
   variable reference and the value goes into `ctx.sh`'s `env`, never into the command text.
 - **Terminal input** only through `ctx.ask` (null without a TTY; fakeCtx answers from
@@ -269,3 +278,4 @@ What earlier changes learned (job ids refer to `factory/history/` in git history
   made steps green for code they never saw. A fuzz test that changes a file after each git call found it.
 - Measure a change to how tests run under the load of several jobs: `TMPDIR` on disk looked as fast as in RAM on an idle machine and was up to three times slower on a busy one (0.40.0, fixed in 0.46.0).
 - A guard whose parts each have a test can still be cut off between them (`endWhen` in 0.46.0): one test goes the whole way through the command. Take a line out and see a test turn red.
+- Node 22 ends a test run while a promise waits for a timer with `.unref()`; Node 24 does not (0.48.0, red only in CI). A faked wait keeps the process alive like the real one, and a test ends every wait it began.

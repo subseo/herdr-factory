@@ -21,6 +21,7 @@ import { assertStatusReadable, clearPendingReport, readLeadTasks, setLeadTask, w
 import { codexRole, jobPreset, usesCodex } from "../presets.js";
 import { assertNotPaused } from "../restart.js";
 import { RED_TESTS } from "../red-tests.js";
+import { runnerAfterTask } from "../runner.js";
 import { redAfterMerge, seenBy } from "../ui-run.js";
 import { cleanedLine, cleanTask, keptLines } from "../old-data.js";
 import { ACCEPTANCE, blobsAt, changedTestFiles, isTestTask, notStarted, readAcceptance, readAcs, textsAt, uncovered } from "../test-tasks.js";
@@ -30,6 +31,7 @@ import { readUserSettings } from "../user-settings.js";
 import { ensureWorktree } from "./job.js";
 import { seed } from "../seed.js";
 import { withoutOutputs } from "../code-state.js";
+import { mergeSubject } from "../task-changes.js";
 
 /** @typedef {import("../ctx.js").Ctx} Ctx */
 /** @typedef {import("../plan.js").PlanTask} PlanTask */
@@ -138,7 +140,8 @@ register("task start", {
     });
     // The small job skips ensureWorktree: its developer works in the job worktree, guarded again here.
     if (small) await guardPushes(ctx, jp.worktree);
-    if (created && !small) await seed(ctx, jp.worktree, tp.worktree, config.seed);
+    // In VMs the build is in their layers (src/vm-layers.js): the worktree holds only the code.
+    if (created && !small && !config.vm) await seed(ctx, jp.worktree, tp.worktree, config.seed);
     const tab = newId("tb");
     const message = [`Job ${job.id}, task ${task.id}, component ${task.component}. REPO=${repo}. JOB=${jp.dir}.`,
       `Lead: ${job.lead}. Test terminal: ${testsTerminal}.`,
@@ -297,7 +300,7 @@ register("task merge", {
       throw new FactoryError(`${task.id} changed files outside its task line (${task.files.join(", ")}): ${foreign.join(", ")}. If they belong to the task, add them to its line in plan.md and run factory task merge again`, 3, { foreign });
     await assertNoOpenMerge(ctx, jp.worktree);
     const tip = await headSha(ctx, jp.worktree, tp.branch), seen = await seenBy(ctx, jp.worktree, job.id, tip);
-    const r = await ctx.run("git", ["merge", "--no-ff", "-m", `Merge ${task.id} (factory job ${job.id})`, tp.branch], { cwd: jp.worktree });
+    const r = await ctx.run("git", ["merge", "--no-ff", "-m", mergeSubject(task.id, job.id), tp.branch], { cwd: jp.worktree });
     if (r.code !== 0) {
       const conflicts = await conflictFiles(ctx, jp.worktree);
       await ctx.run("git", ["merge", "--abort"], { cwd: jp.worktree });
@@ -318,7 +321,7 @@ register("task merge", {
     // Last: the task is merged, whatever happens to its old files.
     const { cleaned, kept, failed } = await cleanTask(ctx, repo, job, task.id, { worktree: tp.worktree, seed: config.seed })
       .then((r) => ({ ...r, failed: null }), (e) => ({ cleaned: [], kept: [], failed: `${task.id} not cleaned: ${e instanceof Error ? e.message : String(e)}` }));
-    const warning = [undelivered, failed].filter(Boolean).join("; ");
+    const warning = [undelivered, failed, await runnerAfterTask(ctx, repo, jp.dir)].filter(Boolean).join("; ");
     return { data: { merged: true, sha, files: changed, accepted, ...(cleaned.length ? { cleaned } : {}), ...(kept.length ? { kept } : {}), ...(uiTests.length ? { uiTests } : {}), ...(warning ? { warning } : {}) },
       text: [`merged ${task.id} into ${job.branch} (${sha.slice(0, 7)})`, ...acceptedLines(accepted), ...uiTests, ...cleanedLine(cleaned), ...keptLines(kept),
         ...(warning ? [`warning: ${warning}`] : [])].join("\n") };

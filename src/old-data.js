@@ -14,7 +14,9 @@ import { irregularJobDir, jobDirs, jobPaths, worktreeBase } from "./repo.js";
 import { machineChecks } from "./running-checks.js";
 import { readStatus } from "./status-file.js";
 import { sweepRam } from "./ram-temp.js";
+import { allLayers, dropLayers, sweepLayers } from "./vm-layers.js";
 import { fitsJob, readOwner, taskPart, tempName, tempRoot } from "./temp-folder.js";
+import { mergedTasks } from "./ui-run.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./board.js").Job} Job */
@@ -107,6 +109,9 @@ async function cleanBuild(ctx, worktree, entries, taskId, { cleaned, kept }) {
   }
 }
 
+/** The layers of the VMs are only a quicker start: what goes wrong with them costs nobody anything, and the next look tries again. @param {Promise<unknown>} work */
+const quietly = (work) => work.catch(() => {});
+
 /** A lead merges on the developer's report, and the turn that sent it ends a moment later (0 to 10 s in 7 merges on 2026-12-26). */
 const TURN_LOOKS = 15, TURN_LOOK_MS = 2000;
 
@@ -118,6 +123,7 @@ const TURN_LOOKS = 15, TURN_LOOK_MS = 2000;
 export async function cleanTask(ctx, repo, job, taskId, { worktree, seed }) {
   /** @type {Result} */
   const result = { cleaned: [], kept: [] };
+  await quietly(dropLayers(ctx, repo, { job: job.id, task: taskId }));
   const part = taskPart(taskId), names = jobNames(job);
   const terminals = [names.dev(taskId), names.testsOf(taskId)];
   const dirs = await jobDirs(ctx, repo, await worktreeBase(ctx, repo), job.id);
@@ -161,6 +167,7 @@ const LOOKS = 10;
  * @param {{wait?: boolean, dryRun?: boolean, name?: string}} [opts] `wait`: its terminals were ended just now; `name`: the folder's @returns {Promise<Result>}
  */
 export async function cleanJob(ctx, repo, job, { wait = false, dryRun = false, name: known } = {}) {
+  if (!dryRun) await quietly(dropLayers(ctx, repo, { job: job.id }));
   const own = await jobFolder(ctx, repo, job, known);
   if (!own) return { cleaned: [], kept: [] };
   const { folder: path, name } = own, stays = (/** @type {string} */ why) => ({ cleaned: [], kept: [{ path, why }] });
@@ -223,6 +230,7 @@ export async function sweep(ctx, repo, { dryRun = false } = {}) {
     else if (owner.repo === own) found.push({ path, id: owner.job });
   }
   const { jobs } = await readBoard(repo);
+  if (!dryRun) await quietly(sweepVmData(ctx, repo, jobs));
   /** @type {import("./herdr.js").HcTerminal[]|string|null} */
   let live = null;
   for (const { path, id } of found) {
@@ -241,6 +249,18 @@ export async function sweep(ctx, repo, { dryRun = false } = {}) {
   }
   for (const job of jobs) if (job.stage === "merged") await cleanScreenshots(ctx, repo, job, dryRun, result);
   return result;
+}
+
+/** @param {Ctx} ctx @param {string} repo @param {Job[]} jobs */
+async function sweepVmData(ctx, repo, jobs) {
+  await sweepLayers(ctx, repo);
+  const open = new Set(jobs.filter((j) => j.stage !== "merged" && j.stage !== "split").map((j) => j.id));
+  for (const { job, task } of await allLayers(ctx, repo)) {
+    if (!job) continue;
+    if (!open.has(job)) await dropLayers(ctx, repo, { job });
+    // Merged while its check ran: that saved its layer after the merge had dropped the others.
+    else if (task && (await mergedTasks(join(repo, "factory/jobs", job))).includes(task)) await dropLayers(ctx, repo, { job, task });
+  }
 }
 
 /** The sweep beside another command: it never fails it, and names only what went and what should have.

@@ -1,0 +1,143 @@
+// factory check in microVMs when something is red, over its limit or missing, and what goes with a task.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { main } from "../src/cli.js";
+import { layersOf } from "../src/vm-layers.js";
+import { commit, writeFiles } from "./helpers/git-repo.js";
+import { CONFIG, startedJob, patchJob } from "./helpers/job-setup.js";
+import { VM, assertClean, core, msb, starts, step, vmJob } from "./helpers/vm-job.js";
+
+test("AC1 a green, a red and a check over its limit leave no VM, no folder and no room", async () => {
+  const s = await vmJob(core({ test: "[ ! -e src/slow.ts ] || sleep 30; [ ! -e src/red.ts ] || exit 3" }));
+  await s.check();
+  assertClean(s);
+  commit(s.jobWt, { "src/red.ts": "r\n" });
+  const red = await s.check([], 1);
+  assert.deepEqual([step(red.r, "test").code, step(red.r, "test").retried], [3, true]);
+  assertClean(s);
+  commit(s.jobWt, { "src/slow.ts": "r\n" });
+  const slow = await s.check([], 1);
+  assert.equal(step(slow.r, "test").timedOut, true);
+  assertClean(s);
+});
+
+test("AC10 a red step runs again in a new VM: green then is flaky, and with rerun only what failed", async () => {
+  const count = `${msb.state}/runs`;
+  const s = await vmJob(core({ test: `test ! -e mark.log; echo m > mark.log; echo r >> ${count}; echo one > "$FACTORY_RERUN_DIR/list"; [ $(wc -l < ${count}) -gt 1 ]`, rerun: { test: "test ! -e mark.log && grep one \"$FACTORY_RERUN_DIR/list\" && echo again" } }));
+  const { r, log } = await s.check();
+  assert.deepEqual([step(r, "test").flaky, step(r, "test").whole, r.flaky.length], [{ code: 1 }, false, 1]);
+  assert.match(log(), /only what failed.*\n[^]*one\nagain\n/);
+  assertClean(s);
+});
+
+test("AC15b a step that changes tracked files is red and says which; no layer is kept", async () => {
+  const s = await vmJob(core({ gate: ["echo formatted > src/types.ts"], test: "cat src/types.ts" }));
+  const { r, log } = await s.check([], 1);
+  assert.deepEqual([step(r, "gate").changed, step(r, "gate").code !== 0, step(r, "test").code], [["src/types.ts"], true, 0]);
+  assert.match(log(), /\[core test\]\nb\n/, "the tests see the worktree's code");
+  assert.match(await s.text([], 1), /changed src\/types\.ts/);
+  commit(s.jobWt, { "src/types.ts": "x\n" });
+  assert.equal(step((await s.check([], 1)).r, "gate").layer, "base");
+});
+
+test("AC15b red setup or build: the tests of that component did not run, those of another did", async () => {
+  const config = (/** @type {object} */ bad) => ({ ...CONFIG, vm: VM, components: { a: { paths: ["src/**"], ...bad, test: "echo never" }, b: { paths: ["src/**"], test: "echo b-ran" } } });
+  for (const bad of [{ setup: "exit 4" }, { build: "exit 4" }]) {
+    const s = await vmJob(config(bad)), { r, log } = await s.check([], 1);
+    assert.deepEqual(r.notRun.map((/** @type {any} */ x) => [x.component, x.kind]), [["a", "test"]]);
+    assert.deepEqual([r.ok, r.steps.some((/** @type {any} */ x) => x.component === "a" && x.kind === "test")], [false, false]);
+    assert.ok(log().includes("b-ran") && !/^never$/m.test(log()));
+    assert.match(await s.text([], 1), /not run: a test/);
+    assertClean(s);
+  }
+});
+
+test("AC11 screenshots of a UI test reach the reviewers' folder", async () => {
+  const s = await vmJob({ ...core({ e2e: "mkdir -p results/one && echo png > results/one/a.png && ln -s /etc/passwd results/one/l.png" }), screenshots: "results/**/*.png" }, { files: { ".gitignore": "results/\n*.log\n" } });
+  const { r } = await s.check();
+  assert.equal(r.screenshots, 1);
+  assert.equal(readFileSync(join(s.jobDir, "screenshots/one/a.png"), "utf8"), "png\n");
+  assertClean(s);
+});
+
+test("AC13 without msb the check stops with what to do, and without `vm` nothing asks for it", async () => {
+  const s = await vmJob(core({}));
+  msb.fail("--version");
+  const c = s.ctx();
+  assert.equal(await main(["check", "001-export"], c), 3);
+  assert.match(c.errors.join("\n"), /install/);
+  msb.fail("");
+  const from = msb.calls().length, plain = await startedJob();
+  commit(plain.jobWt, { "src/types.ts": "b\n" });
+  assert.equal(await main(["check", "001-export"], plain.ctx()), 0);
+  assert.deepEqual(starts(from), []);
+  assert.equal(msb.calls().length, from);
+});
+
+test("AC15c two checks whose VMs do not fit together both end", async () => {
+  const s = await vmJob(core({ gate: ["sleep 0.2"], test: "sleep 0.2" }), { machine: { cores: 4, memoryGb: 8 } });
+  const [a, b] = [s.ctx(), s.ctx()];
+  assert.deepEqual(await Promise.all([a, b].map((c) => main(["check", "001-export", "--json"], c))), [0, 0]);
+  assertClean(s);
+});
+
+test("AC16 the layers of a task go with its merge, those of a job with the job", async () => {
+  const s = await vmJob(core({ gate: ["true"] }), { plan: "## Tasks\n- t1-contract | core | after: - | src/types.ts\n- t2-api | core | after: - | src/api/*\n" });
+  const layers = () => msb.layers().length, start = layers();
+  assert.equal(await main(["task", "start", "001-export", "t1-contract"], s.ctx()), 0);
+  commit(s.taskWt("t1-contract"), { "src/types.ts": "t\n" });
+  await s.check(["--task", "t1-contract"]);
+  assert.equal(layers() - start, 2);
+  assert.equal(await main(["task", "merge", "001-export", "t1-contract"], s.ctx()), 0);
+  assert.equal(layers() - start, 1);
+  assert.equal(step((await s.check()).r, "test").reused, "check-t1-contract-1", "the task's own check counts for the job");
+  commit(s.jobWt, { "src/types.ts": "job\n" });
+  await s.check();
+  assert.equal(layers() - start, 2);
+  const { file } = layersOf(s.ctx(), s.repo), state = JSON.parse(readFileSync(file, "utf8"));
+  Object.assign(state.items.find((/** @type {any} */ i) => i.kind === "job"), { kind: "task", task: "t1-contract" });
+  writeFileSync(file, JSON.stringify(state));
+  assert.equal(await main(["cleanup", "--old"], s.ctx()), 0);
+  assert.equal(layers() - start, 1, "one a check saved while its task was merged goes too");
+  commit(s.jobWt, { "src/types.ts": "job 2\n" });
+  await s.check();
+  assert.equal(layers() - start, 2);
+  patchJob(s, (j) => { j.stage = "merged"; });
+  assert.equal(await main(["cleanup", "--old"], s.ctx()), 0);
+  assert.equal(layers() - start, 1, "the base stays");
+});
+
+test("AC15b a test that writes tracked files is red too, so no merge takes its check; new files are named", async () => {
+  const s = await vmJob(core({ test: "echo generated > src/types.ts; echo n > src/new.snap" }));
+  const { r } = await s.check(["--full"], 1);
+  assert.deepEqual([step(r, "test").changed, r.ok, r.stray.map((/** @type {any} */ x) => x.files)], [["src/types.ts"], false, [["src/new.snap"]]]);
+  const text = await s.text(["--full"], 1);
+  assert.match(text, /changed src\/types\.ts/);
+  assert.match(text, /new files src\/new\.snap: .*commit them in the worktree/);
+  assertClean(s);
+});
+
+test("a red check names the ignored files the VM did not have", async () => {
+  const s = await vmJob(core({ test: "grep -q KEY .env || grep -q c src/types.ts" }), { files: { ".gitignore": "*.log\n.env\nout/\n" } });
+  writeFiles(s.jobWt, { ".env": "KEY=1\n", "out/big.bin": "x\n", "run.log": "x\n" });
+  assert.match(await s.text([], 1), /the VM did not have \.env: git ignores it\. .*vm\.env/);
+  commit(s.jobWt, { "src/types.ts": "c\n" });
+  assert.doesNotMatch(await s.text(), /did not have/);
+});
+
+test("a setup whose files git does not ignore says so and runs again, until .gitignore names them", async () => {
+  const count = `${msb.state}/setups`, config = core({ setup: `echo s >> ${count}; mkdir -p gen && echo g > gen/x`, test: "cat gen/x" }), s = await vmJob(config);
+  assert.match(await s.text([], 1), /new files gen\/: .*the tests did not have them . add them to \.gitignore/);
+  const runs = () => readFileSync(count, "utf8").length, before = runs();
+  await s.check([], 1);
+  assert.ok(runs() > before, "it is not taken for done");
+  commit(s.jobWt, { ".gitignore": "*.log\nbuilt/\ngen/\n" });
+  assert.equal(step((await s.check()).r, "test").code, 0);
+});
+
+test("a red step on a full disk says which setting to raise", async () => {
+  const s = await vmJob(core({ test: `echo 10 > ${msb.state}/df-free; exit 1` }));
+  try { assert.match(await s.text([], 1), /disk full: .* \[core test\]: raise `vm\.diskGb`/); } finally { msb.free(9_000_000); }
+});

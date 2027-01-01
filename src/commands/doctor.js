@@ -5,7 +5,7 @@ import { readBoard } from "../board.js";
 import { BIG_GUIDE, biggestSections } from "../guide-brief.js";
 import { register, VERSION } from "../cli.js";
 import { CODEX_TRUST_SHOWN, codexConfigPath, codexTrust } from "../codex-trust.js";
-import { isManifest, loadConfig } from "../config.js";
+import { isManifest, loadConfig, validateConfig } from "../config.js";
 import { cut, exists, oneLine, readJson, readPlainText, readText } from "../files.js";
 import { gitVersionProblem, MIN_GIT } from "../git-version.js";
 import { codexHookGaps, foreignCodexHooks } from "../kit/codex-hooks.js";
@@ -19,7 +19,12 @@ import { guardBlocker, pushGuardGaps } from "../push-guard.js";
 import { git, hasCommits, isTracked, repoRoot, untrack, worktreeBase, worktrees } from "../repo.js";
 import { shWord } from "../send.js";
 import { duration, measuredSteps, MIN_RUNS, missingQueues } from "../step-queue.js";
+import { measuredSizes, missingSizes } from "../step-size.js";
+import { vmProblem } from "../vm.js";
+import { MIN_DISK_GB } from "../vm-layers.js";
+import { machineShare } from "../vm-pool.js";
 import { tempHint } from "../temp-folder.js";
+import { spentHints } from "../time-spent.js";
 import { readSettingsAndHints } from "../user-settings.js";
 import { playwrightRun } from "../last-failed.js";
 import { loadRecording, mapFile } from "../test-map.js";
@@ -43,7 +48,7 @@ const manifestHint = (/** @type {string[]} */ globs) => `hint: hotspots in facto
   + "jobs wait for each other because of them, and git merges them almost always. Remove them unless your jobs often collide there";
 
 /**
- * Hints at UI tests that belong in the long queue and that every task's check runs as a whole, because nobody knows yet what each of them uses.
+ * Hints at UI tests that belong in the long queue and that every task's check runs as a whole or leaves out as a whole, because nobody knows yet what each of them uses.
  * @param {import("../config.js").ProjectConfig} config @param {string} repo @param {import("../step-queue.js").MeasuredStep[]} steps @returns {Promise<string[]>}
  */
 async function testMapHints(config, repo, steps) {
@@ -52,7 +57,11 @@ async function testMapHints(config, repo, steps) {
     if (kind !== "e2e" || component === null || median === null || fits !== "long" || !config.components[component].pick.e2e) continue;
     const map = mapFile(repo, component);
     if (map === null || await loadRecording(map, { component, command }) || (await playwrightRun(repo, command)).why !== undefined) continue;
-    hints.push(`hint: ${oneLine(component)} e2e takes ${duration(median)} (median of ${runs} runs) in every task check. With this line in factory/backlog.md built, it runs only the tests a task can concern: `
+    // By its rule and its budget (src/task-budget.js); for a hint the median with the runs over the limit is good enough.
+    const rule = config.components[component].inTask.e2e, tooLong = config.taskBudget > 0 && median > config.taskBudget * 60;
+    if (rule === "never") continue;
+    const where = tooLong && rule !== "always" ? "and is left out of every task check, because it is over the budget" : "in every task check";
+    hints.push(`hint: ${oneLine(component)} e2e takes ${duration(median)} (median of ${runs} runs) ${where}. With this line in factory/backlog.md built, it runs only the tests a task can concern: `
       + "- [ ] Every UI test calls testMap of factory/tools/test-map.mjs in a fixture, and their build has source maps");
   }
   return hints;
@@ -78,6 +87,37 @@ async function stepTimeHints(config, repo, steps) {
       hints.push(`hint: ${oneLine(component)} ${kind} takes ${duration(median)} (median of ${runs} runs) and is in the ${queue} queue: run factory config --queue ${shWord(oneLine(`${component}.${kind}=${fits}`))}`);
   }
   return hints;
+}
+
+/** Copies of a disk cost nothing on these. */
+const COW = ["btrfs", "xfs", "apfs", "zfs", "bcachefs"];
+
+/**
+ * Can the checks run in microVMs, when the project wants that, and which settings have no effect then?
+ * @param {Ctx} ctx @param {import("../config.js").ProjectConfig} config @param {string} repo @param {(name: string, ok: boolean, hint: string) => void} check @param {string[]} hints
+ */
+async function vmChecks(ctx, config, repo, check, hints) {
+  const why = await vmProblem(ctx);
+  if (!config.vm) {
+    if (config.vmOff) hints.push(`hint: vm in factory/project.json is off, so the checks run on this machine: ${why ?? "run factory vm try, then factory vm on"}`);
+    else if (!why) hints.push("hint: the checks run on this machine itself: factory vm init moves them into microVMs, which leave no files and have fixed cores and memory");
+    return;
+  }
+  const free = await ctx.freeDiskGb(ctx.home);
+  const share = await machineShare(ctx).catch((e) => /** @type {Error} */ (e).message);
+  check(typeof share === "string" ? "microVMs" : `microVMs (${share.cores} cores, ${share.memoryGb} GB)`, !why && typeof share !== "string" && (free ?? MIN_DISK_GB) >= MIN_DISK_GB,
+    why ?? (typeof share === "string" ? share : `only ${Math.floor(free ?? 0)} GB are free on the disk: checks in VMs stop below ${MIN_DISK_GB} (factory cleanup, factory vm clean)`));
+  if (why) return;
+  const { code, stdout } = await ctx.run("stat", ["-f", "-c", "%T", ctx.home]), disk = stdout.trim();
+  if (code === 0 && disk && !COW.includes(disk)) hints.push(`hint: ${oneLine(disk)} cannot copy a disk without its content (btrfs, XFS and APFS can): each start of a VM takes longer and more space`);
+  /** @type {Record<string, any>} */
+  const raw = await readJson(join(repo, "factory/project.json"), {});
+  // Only what somebody has chosen: factory init writes the defaults too.
+  const plain = validateConfig({ version: 1 }), idle = [...config.minFreeGb !== plain.minFreeGb ? ["minFreeGb"] : [], ...config.tempInRam !== plain.tempInRam ? ["tempInRam"] : [], ...config.maxChecks !== undefined ? ["maxChecks"] : [],
+    ...Object.entries(config.queues).flatMap(([name, q]) => q.slots !== plain.queues[/** @type {keyof typeof plain.queues} */ (name)].slots ? [`queues.${name}.slots`] : [])];
+  if (idle.length) hints.push(`hint: ${idle.join(", ")} in factory/project.json ${idle.length === 1 ? "has" : "have"} no effect on checks in VMs: ~/.config/factory/settings.json limits all VMs ("vm": {"cores": n, "memoryGb": n})`);
+  const sizes = missingSizes(raw, await measuredSizes(ctx, repo, config));
+  if (sizes.length) hints.push(`hint: the runs of ${sizes.length} step${sizes.length === 1 ? "" : "s"} say which size of VM fits: run factory config --size auto`);
 }
 
 /**
@@ -268,8 +308,9 @@ register("doctor", {
     if (temp) hints.push(temp);
     hints.push(...bigGuideHint(await readPlainText(join(repo, "factory/architecture.md"))));
     if (config) {
+      await vmChecks(ctx, config, repo, check, hints);
       const steps = await measuredSteps(repo, config);
-      hints.push(...await stepTimeHints(config, repo, steps), ...await testMapHints(config, repo, steps));
+      hints.push(...await stepTimeHints(config, repo, steps), ...await testMapHints(config, repo, steps), ...await spentHints(repo, ctx.now().getTime()));
     }
     // A hint: without the hook this repo's sessions only come back as shells after a reboot.
     if (user.resume === true && (!hasResumeHooks(settings) || !(await exists(join(repo, ".claude/hooks/factory-resume.mjs")))))

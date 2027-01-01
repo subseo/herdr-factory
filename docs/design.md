@@ -2253,3 +2253,54 @@ Tests, die schon vor dem Task rot waren: Jeder Developer suchte die Ursache neu.
 - **Während eines Jobs werden Aufzeichnungen zusammengelegt, nie ersetzt.** Zu viele Dateien an einem Test heißen nur, dass er einmal zu oft läuft.
 - **Der Recorder gehört zum Kit, der Aufruf dem Projekt.** Die CLI kann keine Fixture in fremde Tests schreiben. `factory doctor` nennt darum die Zeile fürs Backlog, sobald die UI-Tests lange dauern.
 - **Traces nur im zweiten Lauf.** Im ersten bremsen sie jeden Test, gebraucht werden sie nur für einen, der zweimal rot ist.
+
+## Wofür die Check-Zeit draufgeht (0.48.0, 2026-12-31)
+
+Anlass: Die Analysen Ende Dezember brauchten eigene Skripte.
+
+- **`factory checks --spent` statt eines neuen Befehls.** Es ist dieselbe Frage, nur im Rückblick. Es liest die Ergebnisdateien, die es schon gibt, und schreibt keine neuen.
+- **`--full`-Checks stehen bei „ran again unchanged“ extra.** Sie wiederholen absichtlich alles: In einem echten Projekt waren das 401 von 440 Minuten. Für `factory doctor` zählen sie darum nicht.
+- **Kein Vergleich mit den Tagen davor.** „Slower than before“ war gebaut und kam vor dem Release wieder heraus: Zwischen zwei Wochen ändern sich Code, Tests, Factory und Last zugleich. Eine längere Zeit sagt darum
+  nichts über den Grund, auch nicht pro Test gerechnet. „Ran again unchanged“ hat das Problem nicht, denn es zählt nur Läufe auf denselben Dateien.
+- **Die Zeit eines Laufs ist die seiner Datei.** Eine Startzeit steht nicht im Ergebnis. Zwei Checks, die sich überschneiden, können darum als Wiederholung zählen, obwohl der zweite nichts wiederverwenden konnte.
+- **Der Hinweis in `factory doctor` enthält nur eine Zahl.** Ergebnisdateien kann jeder Agent schreiben, und den Hinweis liest der Manager.
+
+## Ein Budget für den Check eines Tasks (0.48.0, 2026-12-31)
+
+Anlass: In einem Projekt lief in 41 % der aktiven Zeit nur ein Task-Check, und sonst passierte im Job nichts. Zwei lange Testschritte machten 74 % der Check-Zeit aus, und jeder Task ließ sie neu laufen.
+
+- **Nach gemessener Zeit, nicht nach einer Liste.** Eine Liste teurer Tests müsste jemand pflegen. Die Zeiten stehen schon in den Ergebnisdateien, und wächst ein Test, fällt er von selbst aus dem Budget.
+- **Das Budget kürzt nur Task-Checks.** Der Check des Jobs und `--full` lassen alles laufen. Ein Fehler fällt also später auf, kommt aber nicht durch Gate oder Merge.
+- **Der Preis ist die spätere Meldung.** In der Nachrechnung an echten Checks fielen 229 Läufe weg, und 82 davon waren rot. Darum nennt der Check des Jobs die Tasks, die die roten Dateien geändert haben, und
+  `--spent` zählt, wie oft ein weggelassener Schritt danach rot war.
+- **Was im letzten Check des Jobs oder desselben Tasks rot war, wird nicht weggelassen.** Sonst bekäme der Developer nach der Reparatur Grün, ohne dass der Test lief, und der Job stünde wieder vor demselben roten Check. Doppelte Zeit
+  kostet das selten: Der Check des Jobs übernimmt das grüne Ergebnis, solange sich die Dateien nicht ändern. War nur eine kleine Auswahl der UI-Tests rot, bleibt es bei dieser Auswahl: Sonst liefe nach jedem
+  roten Versuch die ganze Suite. Ein ausdrückliches `never` geht vor.
+- **Läufe über dem Zeitlimit zählen nicht für die übliche Zeit.** Ein überlasteter Rechner würde sonst einen kurzen Schritt aus jedem Task-Check werfen. Für die Queues zählen sie weiter.
+- **Die Einstellung kommt aus dem Haupt-Checkout,** wie die der Queues. Sie gilt damit sofort für laufende Jobs, und kein Branch kann sein eigenes Budget ändern.
+- **Die Tasks kommen aus den Merge-Commits, nicht aus dem Plan.** Der Plan sagt, was ein Task ändern sollte. Der Merge sagt, was er geändert hat.
+
+## Checks und Tests in microVMs (0.48.0, 2026-12-31)
+
+Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Vergleich war nicht möglich. Tests hinterließen Dateien und Prozesse auf dem Rechner. Und das Zeitlimit traf Tests, die nur auf einen Kern warteten.
+
+- **Eine neue VM pro Test-Schritt, aus einem Snapshot.** Verworfen: das Worktree in eine VM einhängen (gemessen 1,5- bis 3-mal langsamer, und die Build-Ordner blieben auf dem Rechner) und eine VM, die für alle Checks
+  weiterläuft (Tests stören sich dort wie vorher auf dem Rechner).
+- **Nur `src/vm.js` kennt `msb`.** microsandbox ist jung. Ein anderes Werkzeug ersetzt nur dieses Modul.
+- **Kein stiller Rückfall auf den Rechner.** Fehlt `msb` oder KVM, endet der Check mit Exit 3. Grün hieße sonst einmal „in der sauberen VM“ und einmal „auf diesem Rechner“.
+- **`vm init` schreibt die Einstellung ausgeschaltet.** Sonst stünde ein laufendes Projekt still, solange in der VM ein Werkzeug fehlt. `vm try` zeigt das vorher.
+- **`network`, `user` und `env` zählen nur aus main.** Kein Branch öffnet das Netz oder holt eine Variable des Rechners in eine VM. Image, Setup und Start kommen mit dem Code des Jobs. Jede Änderung an `vm` braucht vor dem Merge die
+  Freigabe des Menschen, auch solange `vm` aus ist: Danach gilt sie für alle.
+- **Ein Worktree kann `vm` nicht selbst abschalten.** Sonst liefe Code auf dem Rechner, der für eine VM gedacht war. Ein Branch, der älter ist als `vm` in main, läuft noch auf dem Rechner und sagt das.
+- **`--full` beginnt immer bei der Basis,** nie beim Stand eines Tasks. Vor dem Merge steckt so nichts aus einem früheren Lauf in der VM.
+- **Tests laufen nie in der VM, aus der ein Stand gespeichert wird.** Sonst sähe ein Test, was ein anderer hinterlassen hat.
+- **Ein Schritt, der versionierte Dateien schreibt, ist rot.** Spätere Schritte wären sonst grün für Code, den das Worktree nicht hat.
+- **Drei feste Größen statt freier Zahlen.** Gleiche Größe heißt vergleichbare Zeit. Eine Größe steigt von selbst nur wegen Speicher, nie wegen Tempo.
+- **Kein VM-Manager als Dienst.** Der Pool sind Dateien mit einem Lock, wie vorher die Slots. Stirbt ein Prozess, ist sein Platz frei.
+- **Niemand hält eine VM, während er auf eine andere wartet.** Sonst könnten zwei Checks einander für immer blockieren.
+- **Limit und Budget rechnen in CPU-Zeit und Kernen.** Beides bedeutet damit auf einem schnellen und einem langsamen Rechner dasselbe. Wie viel ein Lauf brauchte, liest die CLI in der VM: Nur dort steht, wie lange er auf einen Kern gewartet hat.
+- **Schreiben in der VM wartet nicht auf die Platte des Rechners.** Sonst sind die Kerne fest zugeteilt, die Platte aber nicht: Ein Datenbank-Test, der allein 16 s braucht, lief neben anderen Checks über sein eigenes Limit von 75 s. Die VM wird
+  weggeworfen, ein Stromausfall schadet ihr nicht. Nur ein Stand wird vor dem Speichern wirklich geschrieben. Gemessen, je drei Paare gleichzeitig: 42 bis 44 s mit Warten, 19 bis 22 s ohne.
+- **Der Runner ist ein Programm, kein Agent.** Teure Tests zu starten braucht kein Urteil. Er läuft zuletzt und macht jedem Check Platz. Das Gate zählt ihn nicht: Es liest nur den Check des Jobs, der seine grünen Ergebnisse übernimmt.
+- **Das Archiv aus der VM liest die CLI selbst.** Projektcode hat es geschrieben, und `tar` folgt Links je nach Version anders.
+- **Der alte Weg bleibt für Projekte ohne `vm`,** bekommt aber nichts Neues.
