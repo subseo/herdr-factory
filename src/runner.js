@@ -107,13 +107,18 @@ export async function runRunner(ctx, repo) {
   /** @type {Set<string>} */
   const failed = new Set();
   let way = new AbortController();
+  let looks = false;
   const stop = ctx.every(LOOK_MS, async () => {
+    // One look at a time: on a busy machine they would pile up, and nobody else would get the file.
+    if (looks) return;
+    looks = true;
     const { running, waiting } = await poolState(ctx).catch(() => ({ running: [], waiting: [] }));
     const isNeeded = running.some((h) => h.rank === RUNNER_RANK && h.project === project) && waiting.some((w) => w.rank !== RUNNER_RANK);
     const wanted = await inState(ctx, repo, (state) => {
       state.seen = Date.now();
       return state.wanted;
     }).catch(() => true);
+    looks = false;
     if (isNeeded && !wanted) way.abort();
   });
 

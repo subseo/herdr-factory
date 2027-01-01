@@ -1,11 +1,12 @@
 // The runner (AC14): what the checks of tasks left out runs in the background, and the job's own check takes its results.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/cli.js";
+import { withLock } from "../src/lock.js";
 import { ownId } from "../src/process-id.js";
-import { inState, waitForRunner } from "../src/runner-state.js";
+import { inState, stateFile, waitForRunner } from "../src/runner-state.js";
 import { startRunner } from "../src/runner.js";
 import { layersOf } from "../src/vm-layers.js";
 import { poolState, takeRoom } from "../src/vm-pool.js";
@@ -138,6 +139,44 @@ test("AC14 the job's check waits for a step the runner is at, and the runner doe
   assert.match(step(lastJson(c), "test").reused, /check-runner-1$/);
   assert.equal(s.ran(), 1);
   assertClean(s);
+});
+
+test("the runner looks around once at a time: on a busy machine its looks would pile up and keep the checks from its file", async () => {
+  const s = await runnerJob();
+  await s.task("t1-a", { "src/a.ts": "a\n", "lib/a.ts": "a\n" });
+  const c = s.ctx();
+  /** @type {any} */
+  let look;
+  c.every = (_, fn) => { look ??= fn; return () => {}; };
+  const done = main(["runner", "--json"], c);
+  await until(() => look);
+  // Somebody else has the file, so the first look cannot end.
+  const soon = (/** @type {Promise<void>} */ p) => Promise.race([p.then(() => true), new Promise((r) => { setTimeout(() => r(false), 300); })]);
+  const first = await withLock(`${stateFile(c, s.repo)}.lock`, async () => {
+    const one = look();
+    assert.deepEqual([await soon(one), await soon(look())], [false, true], "a look beside one that is not done does nothing");
+    return { one };
+  }, "busy");
+  await first.one;
+  await withLock(`${stateFile(c, s.repo)}.lock`, async () => { assert.equal(await soon(look()), false, "the next one looks again"); }, "busy");
+  assert.equal(await done, 0);
+});
+
+test("what the runner has finished while a check was reading the code is not run a second time", async () => {
+  const s = await runnerJob();
+  await s.task("t1-a", { "src/a.ts": "a\n", "lib/a.ts": "a\n" });
+  await s.run(["runner"]);
+  const file = join(s.jobDir, "check-runner-1.json"), text = readFileSync(file, "utf8"), c = s.ctx(), run = c.run;
+  rmSync(file);
+  // The check asks git for the state of the code, reads the earlier results, and asks git again: the runner ends just then.
+  let reads = 0;
+  c.run = async (cmd, args, opts) => {
+    if (args.includes("status") && ++reads === 2) writeFileSync(file, text);
+    return run(cmd, args, opts);
+  };
+  assert.equal(await main(["check", "001-export", "--json"], c), 0, c.errors.join("\n"));
+  assert.equal(step(lastJson(c), "test").reused, "check-runner-1", `git status calls: ${reads}`);
+  assert.equal(s.ran(), 1);
 });
 
 test("AC14 one runner per repo: a second start only asks the first to look once more; a dead one counts for nothing", async () => {

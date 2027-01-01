@@ -27,6 +27,7 @@ Agents write fewer UI tests, and UI tests no longer run for a part that other ta
 ### Fixed
 
 - A task of a size S job is built in the job worktree, without a branch of its own. When the job then grew to M or L, `factory task merge` failed with `git merge-base … failed`, and `factory check`, `factory test` and `factory live` with `--task` asked for a worktree that never existed. Now the task stays in the job worktree, and `factory task merge` checks its files against the task line as before. This counts for tasks started with this version: one that is already running is noted at its next `factory task start` while the job is still size S.
+- On a busy machine `factory runner` could keep its state file to itself, so a check beside it waited long or stopped with `the runner's file stayed locked for 10 s`. And a check that began just before the runner was done ran the same step a second time. Both no longer happen.
 
 ## 0.49.1 – 2027-01-01
 
