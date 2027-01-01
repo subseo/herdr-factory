@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/cli.js";
-import { limitText, overLimit, parseSample, useOf } from "../src/vm-limits.js";
+import { limitText, overLimit, parseSample, useOf, withSpace } from "../src/vm-limits.js";
+import { fakeCtx } from "./helpers/fake-ctx.js";
 import { commit } from "./helpers/git-repo.js";
 import { lastJson } from "./helpers/job-setup.js";
 import { assertClean, core, msb, step, vmJob } from "./helpers/vm-job.js";
@@ -65,4 +66,15 @@ test("AC9 a check ends a step that used up its CPU time, says why, and does not 
   const r = lastJson(c), st = step(r, "test");
   assert.deepEqual([st.code, st.timedOut, st.limit, st.runs], [124, true, "cpu", undefined]);
   assertClean(s);
+});
+
+test("a full disk explains a run that failed by itself, also with a limit's exit code, and none that a limit has ended", async () => {
+  const c = fakeCtx({ cwd: "/", home: "/none" });
+  c.freeDiskGb = async () => 1;
+  c.every = () => () => {};
+  const run = (/** @type {{code: number, timedOut?: true, tooMuch?: true}} */ result, /** @type {Promise<void>|undefined} */ endWhen = undefined) =>
+    withSpace(c, endWhen, async () => { await endWhen; return result; }, "/x/check-1.log");
+  for (const code of [1, 124, 125]) await assert.rejects(run({ code }), new RegExp(`only 1 GB are free .*failed \\(exit ${code}\\), and that may be why, its output is in /x/check-1\\.log`));
+  for (const result of /** @type {const} */ ([{ code: 0 }, { code: 124, timedOut: true }, { code: 125, tooMuch: true }])) assert.deepEqual(await run(result), result);
+  assert.deepEqual(await run({ code: 125 }, Promise.resolve()), { code: 125 }, "somebody else has ended it, and knows why");
 });

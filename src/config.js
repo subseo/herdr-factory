@@ -141,10 +141,12 @@ export function buildsOf({ build, test, e2e }) {
   return [...new Set(derived)];
 }
 
-/** Steps that run `cargo test` or `cargo nextest` in a way nobody can make a build of: each test VM compiles everything then. @param {ProjectConfig} config @returns {string|null} what the human is told */
+/** `cargo test` or `cargo nextest` where a shell starts a command. */
+const STARTS_TESTS = /(?:^|[;&|({"'\n]|\b(?:then|do|else|exec|env|time)\s)\s*(?:\w+=\S*\s+)*cargo\s+(?:\+\S+\s+)?(?:-\S+\s+)*(?:test|nextest)\b(?![\w-])/;
+/** Components with such a step and no build, as nobody can make one of their command: each test VM compiles everything then. @param {ProjectConfig} config @returns {string|null} what the human is told */
 export function coldTests({ components }) {
-  const isCold = (/** @type {string|null} */ command) => !!command && /\bcargo\b[^;&|\n]*\b(test|nextest)\b/.test(command) && !CARGO_TEST.test(command.trim());
-  const names = Object.entries(components).flatMap(([name, c]) => !c.build && [c.test, c.e2e].some(isCold) ? [name] : []);
+  const isCold = (/** @type {string|null} */ command) => !!command && STARTS_TESTS.test(command) && !CARGO_TEST.test(command.trim());
+  const names = Object.entries(components).flatMap(([name, c]) => !buildsOf(c).length && [c.test, c.e2e].some(isCold) ? [name] : []);
   return names.length ? `${names.map(oneLine).join(", ")}: no warm build, so each test VM compiles everything: set components.<name>.build in factory/project.json to what compiles the tests, such as cargo test --workspace --no-run` : null;
 }
 

@@ -216,7 +216,7 @@ test("AC7 a run ends when the disk of this machine gets full: that is no red ste
   c.freeDiskGb = async () => free;
   c.every = (_, fn) => { const t = setInterval(() => { if (msb.vms().some((name) => existsSync(msb.file("vms", name, "fx/home/began")))) free = 4; void fn(); }, 20); return () => clearInterval(t); };
   assert.equal(await main(["check", "001-export", "--json"], c), 3);
-  assert.match(lastJson(c).error, /only 4 GB are free/);
+  assert.match(lastJson(c).error, /only 4 GB are free .*the run in the VM was ended, its output is in/);
   assertClean(s);
 });
 

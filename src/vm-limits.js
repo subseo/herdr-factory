@@ -94,7 +94,7 @@ const STOP_GB = 5;
 
 /**
  * Ends what runs in a VM before this machine's disk is full. That says nothing about the code, so it is an error (exit 3), not a red step.
- * @template {{code: number}} T @param {Ctx} ctx @param {Promise<unknown>|undefined} endWhen what else ends it @param {(endWhen: Promise<unknown>) => Promise<T>} run @param {string} [log] where its output is @returns {Promise<T>}
+ * @template {{code: number, timedOut?: true, tooMuch?: true}} T @param {Ctx} ctx @param {Promise<unknown>|undefined} endWhen what else ends it @param {(endWhen: Promise<unknown>) => Promise<T>} run @param {string} [log] where its output is @returns {Promise<T>}
  */
 export async function withSpace(ctx, endWhen, run, log) {
   /** @type {number|null} */
@@ -108,14 +108,17 @@ export async function withSpace(ctx, endWhen, run, log) {
     left = free;
     end();
   };
-  const stop = ctx.every(LOOK_MS, look);
+  const stop = ctx.every(LOOK_MS, look), cut = endWhen ? Promise.race([endWhen, isFull]) : isFull;
+  let isCut = false;
+  void cut.then(() => { isCut = true; }, () => {});
   /** @type {T} */
   let ended;
-  try { ended = await run(endWhen ? Promise.race([endWhen, isFull]) : isFull); } finally { stop(); }
+  try { ended = await run(cut); } finally { stop(); }
+  const wasCut = isCut;
   // It may have failed for want of disk before anybody looked; its VM is still there, and so is what it wrote. What a limit has ended did not.
-  if (ended.code !== 0 && ended.code !== 124 && ended.code !== 125) await look();
+  if (ended.code !== 0 && !ended.timedOut && !ended.tooMuch && !wasCut) await look();
   if (left !== null && ended.code !== 0) throw new FactoryError(`only ${Math.floor(left)} GB are free on this machine's disk (factory settings --vm-free-disk says how many stay free): ${
-    ended.code === 125 ? "the run in the VM was ended" : `the run in the VM failed (exit ${ended.code}), and that may be why`}${log ? `, its output is in ${log}` : ""}. Make room (factory cleanup, or factory vm clean), then run the command again`, 3);
+    wasCut ? "the run in the VM was ended" : `the run in the VM failed (exit ${ended.code}), and that may be why`}${log ? `, its output is in ${log}` : ""}. Make room (factory cleanup, or factory vm clean), then run the command again`, 3);
   return ended;
 }
 
