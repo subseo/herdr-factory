@@ -44,5 +44,5 @@ the tag, so first tell them: version, commit, GitHub repo (`factory staging` nam
 3. They say it is merged, or `factory status` shows an open release at `/factory`: `factory release`. It tags the merge and brings it back into `{{mainBranch}}`.
 4. `… is not what was checked`: the human merged something else with it or changed it there. Show them the files; they bring their branch into `{{mainBranch}}`, then a new version.
 5. `… is over, its check is red`: a job mends it (`--repair` only when `{{mainBranch}}` is red too), then the same version again, on their word.
-- `factory release stop "<why>"` ends one. Something the human wants mended before any release: `factory release block "<what>"`, later `unblock <n>`. Neither ends one the human has merged: `factory release` finishes it.
+- `factory release stop "<why>"` ends one. Something the human wants mended before any release: `factory release block "<what>"`, later `unblock <n>`. One the human has merged is finished instead.
 - Never run `git push` or `gh` yourself, and never merge the pull request.

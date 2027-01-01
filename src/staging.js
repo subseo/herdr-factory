@@ -10,6 +10,7 @@ import { loadConfig } from "./config.js";
 import { oneLine, someOf } from "./files.js";
 import { LATER } from "./later.js";
 import { isGone } from "./process-id.js";
+import { readLeadTasks } from "./status-file.js";
 import { git, jobPaths, mainSha } from "./repo.js";
 import { isOpen, releaseLine } from "./release-state.js";
 import { tellLead } from "./restart.js";
@@ -209,15 +210,25 @@ export async function noteGreen(ctx, repo, { sha, check, n }) {
 /** The jobs whose last check is red only where staging was: nobody mended that there, and their leads wait. Those in the merge queue hear it with their turn.
  *  @param {Ctx} ctx @param {string} repo @param {import("./board.js").Red} red */
 async function tellWaiting(ctx, repo, red) {
-  const config = await loadConfig(repo), known = new Set(red.steps.map(stepKey)), text = `${config.mainBranch} is green again`;
+  const config = await loadConfig(repo), known = new Set([...red.steps, ...red.was ?? []].map(stepKey)), text = `${config.mainBranch} is green again`;
   for (const job of (await readBoard(repo)).jobs.filter((j) => !["queued", "merged", "split", "merge-queue", "merging"].includes(j.stage) && !j.repair)) {
-    const dir = jobPaths(repo, "", job.id).dir, n = (await numbers(dir, "check-")).at(-1), last = n === undefined ? null : await readResult(posix.join(dir, `check-${n}.json`)).catch(() => null);
-    const still = last && last.ok !== true ? redSteps(last) : [];
-    if (!still.length || !still.every((st) => known.has(stepKey(st)))) continue;
-    const warning = await tellLead(ctx, repo, job.id, `${text}: factory job rebase ${job.id}, then its check again`);
+    const { dir } = jobPaths(repo, "", job.id);
+    const waits = async (/** @type {string} */ prefix) => {
+      const n = (await numbers(dir, prefix)).at(-1), last = n === undefined ? null : await readResult(posix.join(dir, `${prefix}${n}.json`)).catch(() => null);
+      const still = last && last.ok !== true ? redSteps(last) : [];
+      return still.length > 0 && still.every((st) => known.has(stepKey(st)));
+    };
+    // A task's check says the same of its red steps, and the job may have none of its own yet.
+    const tasks = Object.entries(await readLeadTasks(dir).catch(() => ({}))).filter(([, state]) => state !== "merged").map(([id]) => id), red = [];
+    for (const id of tasks) if (await waits(`check-${id}-`)) red.push(id);
+    if (!red.length && !await waits("check-")) continue;
+    const warning = await tellLead(ctx, repo, job.id, `${text}: factory job rebase ${job.id}, then its check again${red.length ? ` (${red.join(", ")}: git merge ${job.branch} there first)` : ""}`);
     if (warning) ctx.err(warning);
   }
 }
+
+/** All that was red since the last green check: who waits for one of them still has to hear of the green one. @param {import("./board.js").Red} red */
+const wasRed = ({ steps, was = [] }) => [...new Map([...was, ...steps].map((st) => [stepKey(st), st])).values()];
 
 /**
  * A check of everything was red at `sha`. Jobs that have the merge's turn give it back, but for a repair: it must not wait behind them.
@@ -233,7 +244,7 @@ export async function noteRed(ctx, repo, { n, ...red }) {
   await updateBoard(repo, (b) => {
     back = [];
     change(b, (s) => {
-      if (!isOver) s.red = red;
+      if (!isOver) s.red = s.red ? { ...red, at: s.red.at, was: wasRed(s.red) } : red;
       if (s.wanted && s.wanted.n === n) s.wanted = null;
     });
     if (!isOver) for (const j of b.jobs) if (j.stage === "merging" && !j.repair) {
@@ -252,7 +263,7 @@ export async function noteRed(ctx, repo, { n, ...red }) {
 }
 
 /** What a repair has left of it. @param {string} repo @param {import("./board.js").Red} red @param {string} sha the merge @param {import("./board.js").Red["steps"]} steps */
-export const keepRed = (repo, red, sha, steps) => updateBoard(repo, (b) => change(b, (s) => { if (s.red?.sha === red.sha) s.red = { ...red, sha, steps }; }));
+export const keepRed = (repo, red, sha, steps) => updateBoard(repo, (b) => change(b, (s) => { if (s.red?.sha === red.sha) s.red = { ...s.red, sha, steps, was: wasRed(s.red) }; }));
 
 /** The merges since the last green check whose files touch something, newest last. @param {Ctx} ctx @param {string} repo @param {Staging} staging @param {string} sha @param {(files: string[]) => boolean} touches
  *  @returns {Promise<string[]>} job ids */

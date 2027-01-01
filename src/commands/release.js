@@ -52,9 +52,20 @@ register("release stop", {
   async run(ctx, { positionals }) {
     const why = oneLine(positionals.join(" ")).trim();
     if (!why) throw new FactoryError('usage: factory release stop "<why>"', 2);
-    const done = await stopRelease(ctx, await managedRepo(ctx), why);
+    const repo = await managedRepo(ctx);
+    let done = await stopRelease(ctx, repo, why);
     if (!done) throw new FactoryError("no release is open", 3);
-    if (!done.stopped) throw new FactoryError(done.warnings.join("; "), 3);
+    if (!done.stopped) {
+      let note = "GitHub does not say whether it is merged: when it is, it stays without a tag";
+      if (done.merged) try {
+        const { release, said } = await nextStep(ctx, repo);
+        return { data: { release, stopped: false, warnings: [] }, text: [`the human has merged it already, so it is finished instead`, ...said].join("\n") };
+      } catch (e) { note = `it is merged on GitHub and could not be finished: ${oneLine(e instanceof Error ? e.message : String(e))}. The next version can go on when the release branch is merged into the staging branch`; }
+      done = await stopRelease(ctx, repo, why, { force: true });
+      // Finishing it may have ended it: another tree than the checked one.
+      if (!done) throw new FactoryError(note, 3);
+      done.warnings.unshift(note);
+    }
     return { data: done, text: [releaseLine(done.release), ...done.warnings.map((w) => `warning: ${w}`)].join("\n") };
   },
 });

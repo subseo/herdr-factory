@@ -49,7 +49,7 @@ export async function goOn(ctx, repo) {
     const config = await loadConfig(repo).catch(() => null);
     if (!config || !isStaging(config)) return [];
     if (!isChecking(stagingOf(await readBoard(repo)))) {
-      await settleCaps(ctx, repo);
+      await settleCaps(ctx, repo, { tell: true });
       await advanceMergeQueue(ctx, repo, warnings);
     }
   } catch (e) { warnings.push(`the merge queue did not go on: ${oneLine(e instanceof Error ? e.message : String(e))}`); }
@@ -129,7 +129,7 @@ export async function runStaging(ctx, repo) {
       last = round;
       if (green && await sameCode(ctx, repo, green.sha, sha)) {
         await noteGreen(ctx, repo, { sha, check: green.check, n });
-        await settleCaps(ctx, repo);
+        await settleCaps(ctx, repo, { tell: true });
         await advanceMergeQueue(ctx, repo);
         continue;
       }

@@ -154,7 +154,7 @@ import { withLock } from "./lock.js";
 /**
  * The staging branch (src/staging.js). Only what a check of everything found at a commit is in green and red.
  * @typedef {{sha: string, at: string, check: string}} Green `check`: where its result is, for texts
- * @typedef {{sha: string, at: string, check: string, steps: {component: string|null, kind: string, command: string}[]}} Red
+ * @typedef {{sha: string, at: string, check: string, steps: {component: string|null, kind: string, command: string}[], was?: {component: string|null, kind: string, command: string}[]}} Red
  */
 /**
  * @typedef {object} Staging

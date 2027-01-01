@@ -1,11 +1,13 @@
 // What a review found in the staging branch's checks: a clean-up beside them, a branch the human rewrote, a program killed between two steps, and who hears what.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/cli.js";
+import { settleCaps } from "../src/cap-done.js";
 import { ownId } from "../src/process-id.js";
-import { commit, git } from "./helpers/git-repo.js";
+import { keepRed, noteRed } from "../src/staging.js";
+import { commit, git, writeFiles } from "./helpers/git-repo.js";
 import { patchJob } from "./helpers/job-setup.js";
 import { IGNORED, mergingJob, patchBoard, run, sent, shaOf, stagingJob } from "./helpers/staging-setup.js";
 
@@ -135,4 +137,32 @@ test("a red check that ends a release says so, also when staging itself is green
 test("a check is the manager's to start", async () => {
   const s = await stagingJob();
   assert.equal(await main(["staging", "check", "--json"], s.ctx({ env: { HC_TERMINAL_ID: "t9" } })), 3);
+});
+
+test("who waits for a step that was red hears of the green check, also when the red had changed meanwhile, and for a task's check too", async () => {
+  const s = await stagingJob({ config: { components: TWO } }), sha = shaOf(s), at = AT;
+  commit(s.jobWt, { "src/bad": "x" });
+  const step = (/** @type {string} */ c, /** @type {string} */ dir) => ({ component: c, kind: "test", command: `test ! -s ${dir}/bad` }), core = step("core", "src"), ui = step("ui", "ui");
+  await run(s, "check", ID);
+  patchJob(s, (j) => { j.stage = "build"; });
+  patchBoard(s, (b) => { b.staging = { red: { sha, at, check: "check-1", steps: [core, ui] } }; });
+  await keepRed(s.repo, staging(s).red, sha, [ui]);
+  await noteRed(s.ctx(), s.repo, { sha, at: "2026-12-10T13:00:00Z", check: "check-2", steps: [ui] });
+  assert.deepEqual([staging(s).red.at, staging(s).red.steps, staging(s).red.was], [at, [ui], [core, ui]]);
+  const red = staging(s).red;
+  /** The program's check is green. */
+  const green = async () => { patchBoard(s, (b) => { b.staging = { red, wanted: { why: "x", n: 1 }, asked: 1 }; }); return sent((await run(s, "staging", "run")).c).filter((t) => /is green again/.test(t)); };
+  assert.equal((await green()).length, 1);
+  for (const f of readdirSync(s.jobDir).filter((f) => /^check-1\.(json|log)$/.test(f))) renameSync(join(s.jobDir, f), join(s.jobDir, f.replace("check-", "check-t1-a-")));
+  writeFiles(s.jobDir, { "status/lead.json": JSON.stringify({ tasks: { "t1-a": "building" } }) });
+  assert.match((await green()).join(), /then its check again \(t1-a: git merge factory\/001-export there first\)/);
+});
+
+test("a capability whose last merge brought no code is done by the check that was green before it", async () => {
+  const s = await stagingJob({ files: { ...IGNORED, "factory/backlog.md": "# Backlog\n\n- [x] One (cap: cap-a) → 005-one\n", "factory/capabilities/cap-a.md": "# A\n\nStatus: approved\n\n## Features\n\n### One\n" } }), before = shaOf(s);
+  commit(s.repo, { "factory/history/005-one/spec.md": "x" });
+  patchBoard(s, (b) => { b.staging = { green: { sha: before, at: AT, check: "check-1" } }; });
+  const c = s.ctx(), { done } = await settleCaps(c, s.repo, { tell: true });
+  assert.deepEqual(done, ["cap-a"]);
+  assert.match(sent(c).join(), /capability cap-a done/);
 });

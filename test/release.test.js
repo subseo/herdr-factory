@@ -112,10 +112,9 @@ test("another tree than the checked one: no tag, the files are named, and the re
   assert.equal(r.code, 3);
   assert.match(r.data.error, /main is not what was checked.*Different: src\/sneaked\.ts/);
   assert.deepEqual([git(s.repo, "tag"), pushes(r.c), s.release().state], ["", [], "stopped"]);
-  git(s.repo, "fetch", "-q", "origin", "main"); git(s.repo, "merge", "-q", "--no-edit", "origin/main");
+  git(s.repo, "fetch", "-q", "origin", "main"); git(s.repo, "merge", "-q", "--no-ff", "--no-edit", "origin/main");
   s.hub.open = false;
-  commit(s.repo, { "src/types.ts": "and more\n" });
-  assert.equal((await s.run("release", "1.0.1")).code, 0, "a new one goes on from there");
+  assert.equal((await s.run("release", "1.0.1")).code, 0, "a new one goes on from there, although main has the same files: nobody has checked them");
 });
 
 test("a red check ends it: nothing was pushed, the manager hears the step, and the version is free", async () => {
@@ -315,17 +314,48 @@ test("stopped while GitHub makes the pull request, or killed right after: it is 
   assert.match(String(s.hub.closed), /^pr,close,7/);
 });
 
-test("what the human has merged on GitHub is not stopped any more: release finishes it", async () => {
+test("what the human has merged on GitHub is finished, not stopped", async () => {
   const s = await project();
   await s.run("release", "1.0.0");
   await s.run("release", "run");
   s.mergeThere("merge");
-  const r = await s.run("release", "stop", "x");
-  assert.equal(r.code, 3);
-  assert.match(r.data.error, /is merged on GitHub already and cannot be stopped: factory release finishes it/);
   const b = await s.run("release", "block", "a hole");
   assert.deepEqual([b.code, b.data.stopped, s.release().state, s.hub.closed], [0, null, "open", null]);
+  const r = await s.run("release", "stop", "x");
+  assert.deepEqual([r.code, r.data.stopped, s.release().state], [0, false, "done"], r.data.error);
+});
+
+test("a merged release that cannot be finished is ended by stop, and the next version can go on", async () => {
+  const s = await project();
+  await s.run("release", "1.0.0");
+  await s.run("release", "run");
+  s.mergeThere("merge");
+  git(s.repo, "push", "-q", "origin", `${shaOf(s, "main")}:refs/tags/v1.0.0`);
+  assert.match((await s.run("release")).data.error, /refs\/tags\/v1\.0\.0 is on origin already/);
+  const r = await s.run("release", "stop", "x");
+  assert.deepEqual([r.code, r.data.stopped, s.release().state, s.hub.closed], [0, true, "stopped", null], r.data.error);
+  assert.match(r.data.warnings.join(), /is merged on GitHub and could not be finished: refs\/tags\/v1\.0\.0 is on origin/);
+});
+
+test("a tag with a message that the human made on the merge is the release's own", async () => {
+  const s = await project();
+  await s.run("release", "1.0.0");
+  await s.run("release", "run");
+  s.mergeThere("merge");
+  git(s.bare, "-c", "user.name=h", "-c", "user.email=h@example.com", "tag", "-a", "-m", "out", "v1.0.0", "main");
   assert.equal((await s.run("release")).data.state, "done");
+});
+
+test("while GitHub does not answer a red staging leaves the release open, and only the human's word ends it", async () => {
+  const s = await project();
+  await s.run("release", "1.0.0");
+  await s.run("release", "run");
+  s.hub.view = () => { throw new Error("away"); };
+  const b = await s.run("release", "block", "a hole");
+  assert.deepEqual([b.data.stopped, s.release().state], [null, "open"]);
+  const r = await s.run("release", "stop", "x");
+  assert.deepEqual([r.code, s.release().state], [0, "stopped"]);
+  assert.match(r.data.warnings.join(), /does not say whether it is merged/);
 });
 
 test("after a stopped one another version is checked: nothing of the first is in the way", async () => {

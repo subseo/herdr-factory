@@ -7,8 +7,9 @@ import { capPath, capProgress, parseCap, setStatus } from "./capabilities.js";
 import { loadConfig } from "./config.js";
 import { FactoryError } from "./errors.js";
 import { readPlainText, readText, writeTextAtomic } from "./files.js";
-import { currentBranch, git, headSha } from "./repo.js";
-import { isStaging, stagingOf, wantCheck } from "./staging.js";
+import { currentBranch, git, headSha, mainSha } from "./repo.js";
+import { isStaging, sameCode, stagingOf, wantCheck } from "./staging.js";
+import { tellManager } from "./tell-manager.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 
@@ -45,20 +46,22 @@ async function commitText(ctx, repo, path, text, message) {
 
 /**
  * Marks as done what a green check has seen, and asks for a check for what it has not. Called after each green check and each merge.
- * @param {Ctx} ctx @param {string} repo @returns {Promise<{done: string[], waits: string[]}>}
+ * @param {Ctx} ctx @param {string} repo @param {{tell?: boolean}} [opts] `tell`: the manager hears what is done, they wait for it @returns {Promise<{done: string[], waits: string[]}>}
  */
-export async function settleCaps(ctx, repo) {
+export async function settleCaps(ctx, repo, { tell = false } = {}) {
   const config = await loadConfig(repo), none = { done: [], waits: [] };
   if (!isStaging(config)) return none;
-  const { green } = stagingOf(await readBoard(repo)), built = await builtCaps(repo);
+  const { green } = stagingOf(await readBoard(repo)), tip = await mainSha(ctx, repo, config.mainBranch), built = await builtCaps(repo);
   if (!built.length || await currentBranch(ctx, repo) !== config.mainBranch) return { ...none, waits: built };
   return lockBacklog(repo, async () => {
+    // The last merges may have brought nothing a check reads: then what was green says everything about them too.
+    const at = green && await sameCode(ctx, repo, green.sha, tip) ? tip : green?.sha;
     /** @type {string[]} */ const done = [];
     /** @type {string[]} */ const waits = [];
     const lines = parseBacklog(await readText(join(repo, "factory/backlog.md")) ?? "");
     for (const id of await builtCaps(repo)) {
       const path = `factory/capabilities/${id}.md`, own = lines.filter((l) => l.cap === id && l.jobId).map((l) => `factory/history/${l.jobId}`);
-      const seen = green !== null && (await Promise.all(own.map((p) => ctx.run("git", ["cat-file", "-e", `${green.sha}:${p}`], { cwd: repo })))).every((r) => r.code === 0);
+      const seen = at !== undefined && (await Promise.all(own.map((p) => ctx.run("git", ["cat-file", "-e", `${at}:${p}`], { cwd: repo })))).every((r) => r.code === 0);
       const inGit = await ctx.run("git", ["show", `HEAD:${path}`], { cwd: repo });
       // A document nobody has committed is not ours to commit, and no check changes that.
       if (inGit.code !== 0) continue;
@@ -78,6 +81,7 @@ export async function settleCaps(ctx, repo) {
     return { done, waits };
   }).then(async (r) => {
     if (r.waits.length) await wantCheck(ctx, repo, `capability ${r.waits.join(", ")} is built`);
+    if (tell && r.done.length) await tellManager(ctx, repo, r.done.map((id) => `capability ${id} done`).join(". "));
     return r;
   });
 }
