@@ -16,7 +16,7 @@ import { assertTaskId, jobNames } from "../names.js";
 import { assertTaskNumbers, parsePlanTasks, taskForRef, waitsFor } from "../plan.js";
 import { matchesAny, same } from "../glob.js";
 import { conflictFiles, dirtyFiles, git, headSha, jobDirs, jobPaths, mainSha, repoRoot, taskPaths, workingChanges, worktreeBase } from "../repo.js";
-import { jobMeta } from "../job-meta.js";
+import { jobMeta, worksInJob } from "../job-meta.js";
 import { assertStatusReadable, clearPendingReport, readLeadTasks, setLeadTask, writeStatus } from "../status-file.js";
 import { codexRole, jobPreset, usesCodex } from "../presets.js";
 import { assertNotPaused } from "../restart.js";
@@ -66,10 +66,10 @@ export async function loadTask(ctx, id, taskId, usage) {
     if (adder) throw new FactoryError(`${taskId} needs component ${task.component}, which ${adder.id} adds: merge ${adder.id} first`, 3, { waitingFor: [adder.id] });
     throw new FactoryError(`task ${taskId}: component "${task.component}" is not in factory/project.json (${Object.keys(config.components).join(", ")})`, 2);
   }
-  // A small job has no task branch: its one developer works in the job worktree. The test-writer never does.
-  const sizeS = (await jobMeta(repo, id)).size === "S", small = sizeS && !testTask;
+  // A small job has no task branch: its one developer works in the job worktree, also after the job grew. The test-writer never does.
+  const sizeS = (await jobMeta(repo, id)).size === "S", small = await worksInJob(repo, id, taskId);
   const developers = tasks.filter((t) => !isTestTask(t)).length;
-  if (small && developers > 1)
+  if (small && sizeS && developers > 1)
     throw new FactoryError(`this small job has ${developers} task lines in plan.md; a small job has one: merge them, or make it M: factory status set ${id} lead size=M`, 2);
   const tp = small ? { worktree: jp.worktree, branch: job.branch } : taskPaths(wtBase, id, taskId);
   return { repo, config, job, jp, tp, tasks, task, small, sizeS, testTask };
@@ -128,9 +128,9 @@ register("task start", {
     const dirs = await jobDirs(ctx, repo, await worktreeBase(ctx, repo), job.id);
     if ((await hcList(ctx)).some((t) => ownTerminal(t, terminal, dirs) && !isShell(t))) throw new FactoryError(`${terminal} is already running`, 3);
 
-    // The test-writer starts without the developers' code: in a small job, whose developer commits to the job
+    // The test-writer starts without the developers' code: in a job that is or was small, whose developer commits to the job
     // branch, from where the job left main; else factory task merge has kept the job branch free of it.
-    const from = testTask ? sizeS && !deps.length
+    const from = testTask ? (sizeS || job.inJobWorktree?.length) && !deps.length
       ? await ownStart(ctx, jp.worktree, job, config.mainBranch)
       : await headSha(ctx, jp.worktree) : job.branch;
     const created = small ? !state[task.id] : await ensureWorktree(ctx, jp.worktree, tp.branch, tp.worktree, from);
@@ -138,14 +138,20 @@ register("task start", {
       const j = findJob(b, job.id);
       j.testTasks = { ...j.testTasks, [task.id]: { base: from, ...j.testTasks?.[task.id] } };
     });
-    // The small job skips ensureWorktree: its developer works in the job worktree, guarded again here.
-    if (small) await guardPushes(ctx, jp.worktree);
+    // Without ensureWorktree: the developer works in the job worktree, guarded again here. The board keeps that for when the job grows.
+    if (small) {
+      await guardPushes(ctx, jp.worktree);
+      await updateBoard(repo, (b) => {
+        const j = findJob(b, job.id);
+        j.inJobWorktree = [...new Set([...(j.inJobWorktree ?? []), task.id])];
+      });
+    }
     // In VMs the build is in their layers (src/vm-layers.js): the worktree holds only the code.
     if (created && !small && !config.vm) await seed(ctx, jp.worktree, tp.worktree, config.seed);
     const tab = newId("tb");
     const message = [`Job ${job.id}, task ${task.id}, component ${task.component}. REPO=${repo}. JOB=${jp.dir}.`,
       `Lead: ${job.lead}. Test terminal: ${testsTerminal}.`,
-      small ? "Small job: you work in the job worktree on the job branch; commit there." : "",
+      small ? `${sizeS ? "Small job: you" : "You"} work in the job worktree on the job branch; commit there.` : "",
       created ? "" : `Continue: first run factory job state ${job.id} --task ${task.id} and follow it. Read your task report, your status file and \`git log\`; keep your own uncommitted work.`,
       testTask ? "" : testWriterLine(tasks, job),
       `Read factory/README.md in a call of its own, run factory brief ${job.id} --task ${task.id} and every page it names, read JOB/spec.md and JOB/plan.md, then ${testTask ? "write the tests of" : "build"} your task.`]
@@ -262,16 +268,23 @@ async function checkTestMerge(ctx, t, changed) {
   return blobs;
 }
 
+/** The files of the commits made in `dir` itself since `start`, not of what was merged into it. @param {Ctx} ctx @param {string} dir @param {string} start */
+const committedHere = async (ctx, dir, start) => (await git(ctx, ["-c", "core.quotePath=false", "log", "--first-parent", "--no-merges", "--no-renames", "--format=",
+  "--name-only", "-z", `${start}..HEAD`], dir)).split("\0").map((f) => f.trim()).filter(Boolean);
+
 register("task merge", {
   summary: "Merge a finished task into its job branch, if it only touched its own files",
   usage: "factory task merge <job> <task>",
   async run(ctx, { positionals: [id, taskId] }) {
     const t = await loadTask(ctx, id, taskId, "factory task merge <job> <task>");
-    const { repo, config, job, jp, tp, task, tasks, small, testTask } = t;
+    const { repo, config, job, jp, tp, task, tasks, small, sizeS, testTask } = t;
     if (testTask && !job.testTasks?.[task.id]?.base) throw new FactoryError(`${task.id} has not started: factory task start ${job.id} ${task.id}`, 3);
     if (small) {
       // Nothing to merge: the work is on the job branch already. Its files still have to be the task's.
-      const all = await withoutOutputs(ctx, jp.dir, jp.worktree, await ownChanges(ctx, jp.worktree, job, config.mainBranch));
+      const own = await withoutOutputs(ctx, jp.dir, jp.worktree, await ownChanges(ctx, jp.worktree, job, config.mainBranch));
+      // A job that grew may have merged other tasks since: theirs came in by a merge, this one's were committed here.
+      const here = sizeS ? null : new Set([...await committedHere(ctx, jp.worktree, await ownStart(ctx, jp.worktree, job, config.mainBranch)), ...await dirtyFiles(ctx, jp.worktree)]);
+      const all = here ? own.filter((f) => here.has(f)) : own;
       // The test-writer's files are in the job's diff too, once merged: the developer's only when it changed them
       // since. One it deleted again is in no diff against main.
       const changedTests = [...await changedTestFiles(ctx, jp.worktree, "HEAD", { testFiles: job.testFiles }), ...await dirtyFiles(ctx, jp.worktree)]

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/cli.js";
 import { programOf } from "./helpers/fixtures.js";
@@ -89,4 +89,65 @@ test("AC7 task merge in an S job clears the developer's pendingReport; without o
   writeFiles(s.jobDir, { "status/developer-t1-fix.json": text });
   assert.equal(await main(["task", "merge", "001-export", "t1-fix"], s.ctx()), 0);
   assert.equal(readFileSync(file, "utf8"), text);
+});
+
+/** An S job whose developer has started and committed, then grown to M. @param {string} [plan] the plan after it grew */
+async function grownJob(plan) {
+  const s = await smallJob();
+  assert.equal(await main(["task", "start", "001-export", "t1-fix"], s.ctx()), 0);
+  commit(s.jobWt, { "src/types.ts": "fixed\n" }, "fix");
+  assert.equal(await main(["status", "set", "001-export", "lead", "size=M"], s.ctx()), 0);
+  if (plan) writeFiles(s.jobDir, { "plan.md": plan });
+  return s;
+}
+
+test("a task that began in the job worktree stays there when the job grows: check, test, live, a second start and the merge", async () => {
+  const s = await grownJob();
+  for (const args of [["check", "001-export", "--task", "t1-fix"],
+    ["test", "001-export", "--task", "t1-fix", "--", "pwd > test.txt"], ["live", "001-export", "--task", "t1-fix", "--", "pwd > live.txt"]]) {
+    const c = s.ctx();
+    assert.equal(await main(args, c), 0, [...c.output, ...c.errors].join("\n"));
+  }
+  assert.equal(readFileSync(join(s.jobWt, "ran.txt"), "utf8"), "core-test\n");
+  assert.deepEqual(["test.txt", "live.txt"].map((f) => readFileSync(join(s.jobWt, f), "utf8")), [`${s.jobWt}\n`, `${s.jobWt}\n`]);
+  for (const f of ["ran.txt", "test.txt", "live.txt"]) rmSync(join(s.jobWt, f));
+
+  const again = s.ctx();
+  assert.equal(await main(["task", "start", "001-export", "t1-fix", "--json"], again), 0);
+  assert.deepEqual([lastJson(again).worktree, lastJson(again).resumed], [s.jobWt, true]);
+  const c = s.ctx();
+  assert.equal(await main(["task", "merge", "001-export", "t1-fix", "--json"], c), 0);
+  assert.deepEqual([lastJson(c).merged, lastJson(c).files], [true, ["src/types.ts"]]);
+  assert.equal(git(s.repo, "branch", "--list", "factory/001-export-t1-fix"), "");
+});
+
+test("a grown job's task in the job worktree still answers for its own files, not for those of a task merged meanwhile", async () => {
+  const s = await grownJob(`${PLAN}- t2-more | core | after: - | src/more.ts\n`);
+  const started = s.ctx();
+  assert.equal(await main(["task", "start", "001-export", "t2-more", "--json"], started), 0);
+  assert.equal(lastJson(started).worktree, s.taskWt("t2-more"));
+  commit(s.taskWt("t2-more"), { "src/more.ts": "more\n" }, "more");
+  assert.equal(await main(["task", "merge", "001-export", "t2-more"], s.ctx()), 0);
+  const c = s.ctx();
+  assert.equal(await main(["task", "merge", "001-export", "t1-fix", "--json"], c), 0, [...c.output, ...c.errors].join("\n"));
+  assert.deepEqual(lastJson(c).files, ["src/types.ts"]);
+
+  commit(s.jobWt, { "ui/other.ts": "x" }, "too much");
+  const d = s.ctx();
+  assert.equal(await main(["task", "merge", "001-export", "t1-fix", "--json"], d), 3);
+  assert.deepEqual(lastJson(d).foreign, ["ui/other.ts"]);
+  rmSync(join(s.jobWt, "ui/other.ts"));
+  commit(s.jobWt, {}, "taken back");
+  writeFiles(s.jobWt, { "src/more.ts": "changed by t1\n" });
+  const e = s.ctx();
+  assert.equal(await main(["task", "merge", "001-export", "t1-fix", "--json"], e), 3);
+  assert.deepEqual(lastJson(e).foreign, ["src/more.ts"]);
+});
+
+test("a job that grew before its task started gives the task a worktree of its own, as before", async () => {
+  const s = await smallJob();
+  assert.equal(await main(["status", "set", "001-export", "lead", "size=M"], s.ctx()), 0);
+  const c = s.ctx();
+  assert.equal(await main(["task", "start", "001-export", "t1-fix", "--json"], c), 0);
+  assert.equal(lastJson(c).worktree, s.taskWt("t1-fix"));
 });

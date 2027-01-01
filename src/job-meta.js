@@ -7,6 +7,7 @@ import { capPath } from "./capabilities.js";
 import { FactoryError } from "./errors.js";
 import { typeOf } from "./job-label.js";
 import { brokenMessage, readStatus } from "./status-file.js";
+import { isTestTaskId } from "./test-tasks.js";
 
 export const SIZES = ["S", "M", "L"];
 /** Every size from small to big: a job's size only grows along it (factory status set). */
@@ -25,6 +26,16 @@ export async function jobMeta(repo, id) {
   const own = typeof lead.data.size === "string" && SIZES.includes(lead.data.size) ? lead.data.size : "M";
   const size = /** @type {"S"|"M"|"L"} */ (board ?? own);
   return { size, type: typeOf(job, lead.data) ?? "feature" };
+}
+
+/**
+ * Does the task work in the job worktree, without a branch and a worktree of its own? In a small job, and for good once it
+ * began there: the size may grow while it is built. Never the test-writer's. @param {string} repo @param {string} id @param {string} taskId
+ */
+export async function worksInJob(repo, id, taskId) {
+  const here = findJob(await readBoard(repo), id).inJobWorktree?.includes(taskId) || (await jobMeta(repo, id)).size === "S";
+  // plan.md is read last: a broken line in it must not stop the check of another task.
+  return here && !(await isTestTaskId(join(repo, "factory/jobs", id), taskId));
 }
 
 /** A night run's questions with the human's answers. @param {string} repo @param {string} run */

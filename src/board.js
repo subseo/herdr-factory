@@ -31,6 +31,8 @@ import { withLock } from "./lock.js";
  *   factory agent start approver needs it, decision.md proves nothing
  * @property {true} [testWriter] the job's acceptance tests come from the test-writer: set at the first start when
  *   the preset's codex block names one, so gate and merge know it without the preset
+ * @property {string[]} [inJobWorktree] the tasks factory task start began in the job worktree, because the job was size S:
+ *   they stay there and have no task branch, also when the job grows (worksInJob, src/job-meta.js)
  * @property {Record<string, {base?: string, merged?: string}>} [testTasks] the plan's test tasks (by: test-writer),
  *   set by factory go; base: the commit its worktree started from (factory task start), merged: the job
  *   branch after its last factory task merge

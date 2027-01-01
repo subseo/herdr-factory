@@ -7,6 +7,14 @@ not written down (0.9.0 is everything up to 2026-12-15).
 After 0.44.0 every section has the same form, and the notes of the GitHub release are made from it: a
 summary, then what applies of Before you update, New, Changed, Fixed and Security.
 
+## 0.49.2 – 2027-01-01
+
+A small job that grows while it is built goes on without work by hand.
+
+### Fixed
+
+- A task of a size S job is built in the job worktree, without a branch of its own. When the job then grew to M or L, `factory task merge` failed with `git merge-base … failed`, and `factory check`, `factory test` and `factory live` with `--task` asked for a worktree that never existed. Now the task stays in the job worktree, and `factory task merge` checks its files against the task line as before. This counts for tasks started with this version: one that is already running is noted at its next `factory task start` while the job is still size S.
+
 ## 0.49.1 – 2027-01-01
 
 For projects whose checks run in microVMs: a run ends in time before your disk is full, also on btrfs, and tests that start containers work.

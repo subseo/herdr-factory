@@ -420,7 +420,7 @@ gets a new letter; old letters stay. It edits no code.
 
 ### Developer
 
-One per task, in its own tab and task worktree (size S: directly in the job worktree). It reads
+One per task, in its own tab and task worktree (size S: directly in the job worktree, and a task that began there stays there when the job grows). It reads
 the spec, the plan, the architecture, the component's file and the lessons, then builds its task
 test-first: the spec's test cases become tests before the code. A `[live]` AC gets the script
 the plan names: it starts the app, checks through its API, CLI or logs and exits non-zero on a
