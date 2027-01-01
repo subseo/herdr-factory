@@ -248,3 +248,27 @@ test("pick: on unless the file says off; a wrong value is named, and turning it 
   assert.throws(() => at({ test: false }), /components\.ui\.pick\.test: unknown step \(use e2e\)/);
   assert.deepEqual([weakenedChecks(at({}), at({ e2e: false })), weakenedChecks(at({ e2e: false }), at({}))], [[], []]);
 });
+
+test("staging: off without releaseBranch; the settings and what is wrong in them", () => {
+  const of = (/** @type {object} */ raw) => validateConfig({ version: 1, ...raw });
+  const off = of({});
+  assert.deepEqual([off.releaseBranch, off.staging, off.release], [null, { every: 10 }, { steps: [] }]);
+  const on = of({ mainBranch: "staging", releaseBranch: "release/main", staging: { every: 3 }, release: { steps: [{ name: "update", command: "sh u.sh", more: 1 }] } });
+  assert.deepEqual([on.releaseBranch, on.staging, on.release], ["release/main", { every: 3 }, { steps: [{ name: "update", command: "sh u.sh" }] }]);
+  /** @type {[object, RegExp][]} */
+  const wrong = [[{ releaseBranch: "main" }, /releaseBranch: must be another branch than mainBranch/], [{ mainBranch: "s", releaseBranch: "-x" }, /releaseBranch: must be a branch name/],
+    [{ mainBranch: "s", releaseBranch: "a b" }, /releaseBranch: must be a branch name/], [{ mainBranch: "a..b", releaseBranch: "main" }, /mainBranch: must be a branch name/],
+    ...[0, 51, "x", 1.5].map((every) => /** @type {[object, RegExp]} */ ([{ staging: { every } }, /staging\.every: must be an integer from 1 to 50/])),
+    [{ staging: { evry: 1 } }, /staging\.evry: unknown key/], [{ release: [] }, /release: must be an object/], [{ release: { steps: [{ name: "a" }] } }, /release\.steps: must be an array/],
+    [{ release: { steps: [{ name: "a", command: "x" }, { name: "a", command: "y" }] } }, /two steps have the same name/]];
+  for (const [raw, message] of wrong) assert.throws(() => of(raw), message);
+});
+
+test("weakenedChecks: another branch, another number of merges, a release step that is gone or other; a new one is none", () => {
+  const step = { name: "update", command: "a" }, of = (/** @type {object} */ raw) => validateConfig({ version: 1, mainBranch: "staging", releaseBranch: "main", ...raw });
+  const main = of({ release: { steps: [step] } });
+  assert.deepEqual(weakenedChecks(main, of({ release: { steps: [step, { name: "b", command: "b" }] } })), []);
+  assert.deepEqual(weakenedChecks(main, of({ release: { steps: [{ ...step, command: "true" }] } })), ["release.steps"]);
+  assert.deepEqual(weakenedChecks(main, of({ staging: { every: 50 }, release: { steps: [step] } })), ["staging.every"]);
+  assert.deepEqual(weakenedChecks(main, of({ mainBranch: "main", releaseBranch: null })), ["mainBranch", "releaseBranch", "release.steps"]);
+});

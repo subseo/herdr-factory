@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { assertBaseMerged } from "../based-on.js";
 import { register } from "../cli.js";
 import { findJob, readBoard, roundPicks, updateBoard } from "../board.js";
-import { checkChanges, formatChange, mainConfigAt, unapproved } from "../check-changes.js";
+import { checkChanges, formatChange, mainConfigAt, neverText, unapproved } from "../check-changes.js";
 import { checkOutputs } from "../check-partial.js";
 import { loadConfig, loadJobConfig, REVIEWER_KEYS } from "../config.js";
 import { designDir, irregularDesignDir } from "../design.js";
@@ -308,7 +308,8 @@ register("gate", {
     problems.push(...await testProblems(ctx, repo, jp, main, job));
     // Committed changes only: an uncommitted edit is a problem of its own below.
     const checks = await checkChanges(ctx, jp.worktree, "HEAD", main);
-    const open = unapproved(checks.weakened, job.approvedCheckChanges);
+    const never = neverText(checks.weakened), open = unapproved(checks.weakened, job.approvedCheckChanges).filter((c) => !c.never);
+    if (never) problems.push(never);
     if (open.length) problems.push(`this job changes ${mainBranch}'s checks (factory/project.json, .gitattributes) without the human's approval `
       + `(${open.map(formatChange).join("; ")}): only the human approves that – write decision.md with VERDICT: ESCALATE and why`);
     if (!(await exists(join(jp.dir, "follow-ups.md")))) problems.push(`follow-ups.md missing: factory followups ${id}`);

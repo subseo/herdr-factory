@@ -97,6 +97,7 @@ import { withLock } from "./lock.js";
  *   one now: the job is paused (src/restart.js). Missing: started by an older factory, or the run was not known
  * @property {true} [stateCheck] approve or rework ended the pause, and the lead has not got the restart line yet: its next message begins with it
  * @property {string} [mergedAt] ISO time of factory merge; missing in jobs merged before 0.40.0
+ * @property {true} [repair] it repairs the staging branch: it merges while that is red, with a check of everything. Set by factory job new --repair (manager only)
  * @property {string[]} [heldMessages] what other commands wanted to tell the lead while the job was paused; factory job start sends them
  */
 /**
@@ -132,7 +133,22 @@ import { withLock } from "./lock.js";
  * @property {boolean} reported factory night report ran after the end
  */
 /**
+ * The staging branch (src/staging.js). Only what a check of everything found at a commit is in green and red.
+ * @typedef {{sha: string, at: string, check: string}} Green `check`: where its result is, for texts
+ * @typedef {{sha: string, at: string, check: string, steps: {component: string|null, kind: string, command: string}[]}} Red
+ */
+/**
+ * @typedef {object} Staging
+ * @property {{job: string, sha: string}[]} merges since the last green check
+ * @property {Green|null} green
+ * @property {Red|null} red
+ * @property {{why: string, n: number}|null} wanted a check somebody asked for, beside the one after so many merges
+ * @property {number} asked counts the wishes: a check answers only the one that was there when it began
+ * @property {{id: unknown, sha: string|null, since: string}|null} running the program that checks (ownId)
+ */
+/**
  * @typedef {object} Board
+ * @property {Staging} [staging] missing: nothing was merged since staging is on, or it is off. Read through stagingOf
  * @property {"claude"|"codex"} [managerHarness] what the manager runs on (factory manager claim --harness);
  *   a codex manager has no band, so factory ask sends it a lead's question
  * @property {string|null} managerAddress the manager's herdr terminal; set by factory manager claim,

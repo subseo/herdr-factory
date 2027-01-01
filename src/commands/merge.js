@@ -10,7 +10,7 @@ import { capLines, lockBacklog, parseBacklog } from "../backlog.js";
 import { capPath, capProgress, parseCap, setStatus } from "../capabilities.js";
 import { FINISH_MERGE, assertBaseMerged, mergeOpen } from "../based-on.js";
 import { findJob, readBoard, updateBoard } from "../board.js";
-import { checkChanges, unapproved } from "../check-changes.js";
+import { checkChanges, neverText, unapproved } from "../check-changes.js";
 import { lastFullCheck } from "../check-partial.js";
 import { runnerAfterJob } from "../runner.js";
 import { loadConfig } from "../config.js";
@@ -387,7 +387,9 @@ register("merge", {
           + "git merge would overwrite or delete REPO's own – the lead removes it from the branch, then reports ready to merge",
         3, { path: forbidden.path });
       // Before the behind check: a rebase does not help, the human decides (hold, then approve records the keys).
-      const open = unapproved((await checkChanges(ctx, repo, tip, main)).weakened, job.approvedCheckChanges).map((c) => c.key);
+      const { weakened } = await checkChanges(ctx, repo, tip, main), never = neverText(weakened);
+      if (never) throw new FactoryError(`${id}: ${never}, then reports ready to merge`, 3, { checkChanges: weakened.filter((c) => c.never).map((c) => c.key) });
+      const open = unapproved(weakened, job.approvedCheckChanges).map((c) => c.key);
       if (open.length) throw new FactoryError(`${id} changes checks the human has not approved (${open.join(", ")}): `
         + `factory hold ${id} escalate, the human decides`, 3, { checkChanges: open });
       const behind = (await ctx.run("git", ["merge-base", "--is-ancestor", main, tip], { cwd: repo })).code !== 0

@@ -4,7 +4,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/cli.js";
 import { commit, git, writeFiles } from "./helpers/git-repo.js";
-import { CONFIG, REVIEW_CONFIG, startedJob, lastJson, setPicks, useMixed } from "./helpers/job-setup.js";
+import { CONFIG, REVIEW_CONFIG, startedJob, lastJson, patchJob, setPicks, useMixed } from "./helpers/job-setup.js";
 
 const REVIEWS = { security: "SKIPPED – no match", ux: "PASS", ui: "PASS", code: "PASS", architecture: "PASS" };
 const SPOT = "## Spot check\n- AC1: broke it, test failed\n";
@@ -12,8 +12,8 @@ const SPOT = "## Spot check\n- AC1: broke it, test failed\n";
 const PICKED = ["ux", "ui", "code", "architecture"];
 
 /** A job with a green full check at HEAD, a passing round 1 and follow-ups. `files`: the job's commit. @param {Record<string, string>} [files] */
-async function readyJob(files = { "src/types.ts": "b\n" }) {
-  const s = await startedJob();
+async function readyJob(files = { "src/types.ts": "b\n" }, /** @type {Parameters<typeof startedJob>[0]} */ opts = {}) {
+  const s = await startedJob(opts);
   commit(s.jobWt, files);
   await main(["check", "001-export", "--full"], s.ctx());
   writeFiles(s.jobDir, { "follow-ups.md": "None.\n",
@@ -602,4 +602,13 @@ test("a check that was ended is no check; the untracked files it left are no unc
   const problems = lastJson(c).problems.join("\n");
   assert.match(problems, /no check at HEAD yet: factory check 001-export/);
   assert.match(problems, /uncommitted changes: mine\.txt$/m);
+});
+
+test("no job may move the branches of staging: the gate refuses it also with the human's approval", async () => {
+  const on = { mainBranch: "main", releaseBranch: "live" };
+  const s = await readyJob({ "src/types.ts": "b\n", "factory/project.json": coreConfig({}, { mainBranch: "main", releaseBranch: null }) }, { config: { ...CONFIG, ...on } });
+  patchJob(s, (j) => { j.approvedCheckChanges = ["releaseBranch", "mainBranch"]; });
+  const c = s.ctx();
+  assert.equal(await main(["gate", "001-export", "--json"], c), 3);
+  assert.match(lastJson(c).problems.join("\n"), /no job may change releaseBranch in factory\/project\.json: the lead takes that back/);
 });

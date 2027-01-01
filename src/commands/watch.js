@@ -21,6 +21,7 @@ import { machineChecks } from "../running-checks.js";
 import { CLI_RETRY, sendWithRetry } from "../send.js";
 import { autopilotStall, EVERY_MS, stallStep, withOwnTurn } from "../stall.js";
 import { findWatch } from "../watch-start.js";
+import { queueClosed } from "../staging.js";
 import { autopilotStep } from "./next.js";
 import { readJobs } from "./status.js";
 
@@ -95,7 +96,7 @@ register("watch", {
         if (!board.auto.on && !report && !board.jobs.some((j) => isActive(j.stage))) return { data: { ended: true }, text: "no active job: factory watch ends" };
         const live = await hcList(ctx);
         const config = await loadConfig(repo);
-        const step = stallStep(state, await watchJobs(ctx, repo, board, live, config.mainBranch), ctx.now().getTime(), board.jobs.some((j) => j.stage === "merging"));
+        const step = stallStep(state, await watchJobs(ctx, repo, board, live, config.mainBranch), ctx.now().getTime(), board.jobs.some((j) => j.stage === "merging") || queueClosed(board, config) !== null);
         state = step.state;
         const manager = live.find((t) => t.address === board.managerAddress);
         // Its own catch: a backlog that cannot be read must not hide a stalled job.

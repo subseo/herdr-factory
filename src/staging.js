@@ -1,0 +1,157 @@
+// Staging: with `releaseBranch` in project.json every job merges into `mainBranch` (staging), and only a release changes the branch the human uses. What needs the
+// check of everything there, what may merge and which check a merge needs is decided here, from the board alone: a file in factory/staging proves nothing.
+import { posix } from "node:path";
+import { updateBoard, readBoard } from "./board.js";
+import { ACCEPTANCE } from "./test-tasks.js";
+import { loadConfig } from "./config.js";
+import { LATER } from "./later.js";
+import { git, mainSha } from "./repo.js";
+import { tellLead } from "./restart.js";
+
+/** @typedef {import("./ctx.js").Ctx} Ctx */
+/** @typedef {import("./board.js").Board} Board */
+/** @typedef {import("./board.js").Job} Job */
+/** @typedef {import("./board.js").Staging} Staging */
+/** @typedef {import("./config.js").ProjectConfig} ProjectConfig */
+
+/** @param {Pick<ProjectConfig, "releaseBranch">} config */
+export const isStaging = (config) => config.releaseBranch !== null;
+
+/** @param {Pick<Board, "staging">} board @returns {Staging} */
+export const stagingOf = (board) => ({ merges: [], green: null, red: null, wanted: null, asked: 0, running: null, ...board.staging });
+
+/** Inside the board's lock: changes what the board says about staging. @param {Board} b @param {(s: Staging) => void} fn */
+function change(b, fn) {
+  const s = stagingOf(b);
+  fn(s);
+  b.staging = s;
+}
+
+/** Why a check of everything is due, null: it is not. While it is red only a repair or the human's word starts one: the same commit would be red again.
+ *  @param {Pick<Board, "staging">} board @param {ProjectConfig} config @returns {string|null} */
+export function checkDue(board, config) {
+  if (!isStaging(config)) return null;
+  const { wanted, red, merges } = stagingOf(board);
+  return wanted ? wanted.why : !red && merges.length >= config.staging.every ? mergesText(merges.length) : null;
+}
+/** @param {number} n */
+const mergesText = (n) => `${n} merge${n === 1 ? "" : "s"} since the last green check`;
+
+/** Why no job may merge now, but for a repair while it is red; null: the queue is open.
+ *  @param {Pick<Board, "staging">} board @param {ProjectConfig} config @returns {{why: "red"|"limit", text: string}|null} */
+export function queueClosed(board, config) {
+  if (!isStaging(config)) return null;
+  const { red, merges } = stagingOf(board), branch = config.mainBranch;
+  if (red) return { why: "red", text: `${branch} is red since ${red.sha.slice(0, 7)} (${red.check}): only a repair merges` };
+  return merges.length >= config.staging.every ? { why: "limit", text: `${mergesText(merges.length)} of ${branch}: the next merge waits for one` } : null;
+}
+
+/** @param {Pick<Board, "staging">} board @param {ProjectConfig} config @param {Job} job */
+export function mayMerge(board, config, job) {
+  const closed = queueClosed(board, config);
+  return !closed || (closed.why === "red" && job.repair === true);
+}
+
+/** Which check a job needs before its merge. `why`: what makes it the one of everything. @param {Pick<ProjectConfig, "releaseBranch">} config @param {Pick<Job, "repair">} job
+ *  @param {string[]} changed the files of its diff @returns {{flag: "--full"|"--merge", why: string|null}} */
+export function mergeCheck(config, job, changed) {
+  if (!isStaging(config)) return { flag: "--full", why: null };
+  const checks = changed.find((f) => f === "factory/project.json" || posix.basename(f) === ".gitattributes");
+  return job.repair ? { flag: "--full", why: "it repairs the staging branch" } : checks ? { flag: "--full", why: `it changes ${checks}` } : { flag: "--merge", why: null };
+}
+
+/** What a merge, a triage or a done capability writes: no check reads it. @param {string} file */
+const isNote = (file) => ["factory/backlog.md", LATER, "factory/lessons.md", "factory/decisions.md", ACCEPTANCE].includes(file) || /^factory\/(history|capabilities)\//.test(file);
+
+/** Have two commits the same code: a check of one says everything about the other. @param {Ctx} ctx @param {string} repo @param {string} a @param {string} b */
+export async function sameCode(ctx, repo, a, b) {
+  if (a === b) return true;
+  const r = await ctx.run("git", ["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "-z", a, b, "--"], { cwd: repo });
+  return r.code === 0 && r.stdout.split("\0").filter(Boolean).every(isNote);
+}
+
+/** @param {Ctx} ctx @param {string} repo @param {string} older @param {string} newer */
+export const isIn = async (ctx, repo, older, newer) => older === newer || (await ctx.run("git", ["merge-base", "--is-ancestor", older, newer], { cwd: repo })).code === 0;
+
+/**
+ * Asks for a check of staging as it is now. Not when it is red (the same commit would be red again) or green already, unless `force`: the human's word.
+ * @param {Ctx} ctx @param {string} repo @param {string} why @param {{force?: boolean}} [opts] @returns {Promise<boolean>} is it asked for
+ */
+export async function wantCheck(ctx, repo, why, { force = false } = {}) {
+  const config = await loadConfig(repo);
+  if (!isStaging(config)) return false;
+  const { red, green } = stagingOf(await readBoard(repo));
+  if (!force && (red || (green && await sameCode(ctx, repo, green.sha, await mainSha(ctx, repo, config.mainBranch))))) return false;
+  await updateBoard(repo, (b) => change(b, (s) => {
+    s.asked += 1;
+    s.wanted = { why, n: s.asked };
+  }));
+  return true;
+}
+
+/** Inside the board's lock, with the job's `merged`. @param {Board} b @param {string} job @param {string} sha */
+export const addMerge = (b, job, sha) => change(b, (s) => { if (!s.merges.some((m) => m.job === job)) s.merges.push({ job, sha }); });
+
+/**
+ * A check of everything was green at `sha`. A later commit that is green already stays; merges the commit does not hold still count.
+ * @param {Ctx} ctx @param {string} repo @param {{sha: string, check: string, n?: number}} about `n`: the wish (Staging.wanted) this check answers @returns {Promise<void>}
+ */
+export async function noteGreen(ctx, repo, { sha, check, n }) {
+  const before = stagingOf(await readBoard(repo));
+  const held = new Set();
+  for (const m of before.merges) if (await isIn(ctx, repo, m.sha, sha)) held.add(m.sha);
+  const isNewer = !before.green || await isIn(ctx, repo, before.green.sha, sha), heals = before.red !== null && await isIn(ctx, repo, before.red.sha, sha);
+  const at = ctx.now().toISOString();
+  await updateBoard(repo, (b) => change(b, (s) => {
+    s.merges = s.merges.filter((m) => !held.has(m.sha));
+    if (isNewer) s.green = { sha, at, check };
+    if (heals && s.red?.sha === before.red?.sha) s.red = null;
+    if (s.wanted && s.wanted.n === n) s.wanted = null;
+  }));
+}
+
+/**
+ * A check of everything was red at `sha`. Jobs that have the merge's turn give it back, but for a repair: it must not wait behind them.
+ * @param {Ctx} ctx @param {string} repo @param {import("./board.js").Red & {n?: number}} about
+ * @returns {Promise<{red: boolean, warnings: string[]}>} `red`: false: a later commit is green already
+ */
+export async function noteRed(ctx, repo, { n, ...red }) {
+  const { green } = stagingOf(await readBoard(repo)), isOver = green !== null && await isIn(ctx, repo, red.sha, green.sha);
+  /** @type {string[]} */
+  let back = [];
+  await updateBoard(repo, (b) => {
+    back = [];
+    change(b, (s) => {
+      if (!isOver) s.red = red;
+      if (s.wanted && s.wanted.n === n) s.wanted = null;
+    });
+    if (!isOver) for (const j of b.jobs) if (j.stage === "merging" && !j.repair) {
+      j.stage = "merge-queue";
+      if (!b.mergeQueue.includes(j.id)) b.mergeQueue.unshift(j.id);
+      back.push(j.id);
+    }
+  });
+  /** @type {string[]} */
+  const warnings = [];
+  for (const id of back) {
+    const w = await tellLead(ctx, repo, id, `the staging branch is red, only a repair merges now: wait, "rebase" comes again when ${id} has its turn`);
+    if (w) warnings.push(w);
+  }
+  return { red: !isOver, warnings };
+}
+
+/** What a repair has left of it. @param {string} repo @param {import("./board.js").Red} red @param {string} sha the merge @param {import("./board.js").Red["steps"]} steps */
+export const keepRed = (repo, red, sha, steps) => updateBoard(repo, (b) => change(b, (s) => { if (s.red?.sha === red.sha) s.red = { ...red, sha, steps }; }));
+
+/** The merges since the last green check whose files touch something, newest last. @param {Ctx} ctx @param {string} repo @param {Staging} staging @param {string} sha @param {(files: string[]) => boolean} touches
+ *  @returns {Promise<string[]>} job ids */
+export async function suspects(ctx, repo, staging, sha, touches) {
+  /** @type {string[]} */
+  const out = [];
+  for (const m of staging.merges) {
+    if (!await isIn(ctx, repo, m.sha, sha)) continue;
+    const files = (await git(ctx, ["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "-z", `${m.sha}^1`, m.sha], repo).catch(() => "")).split("\0").filter(Boolean);
+    if (touches(files)) out.push(m.job);
+  }
+  return out;
+}

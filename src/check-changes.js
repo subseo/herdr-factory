@@ -8,10 +8,10 @@
 import { posix } from "node:path";
 import { stepKey, stepsFor } from "./affected.js";
 import { FactoryError } from "./errors.js";
-import { addedChecks, jobVm, validateConfig, weakenedChecks } from "./config.js";
+import { BRANCHES, addedChecks, jobVm, validateConfig, weakenedChecks } from "./config.js";
 import { git } from "./repo.js";
 
-/** @typedef {{key: string, before: string, after: string}} Change */
+/** `never`: no job may change it, the human's approval of the job does not help. @typedef {{key: string, before: string, after: string, never?: true}} Change */
 /** @typedef {import("./config.js").ProjectConfig} ProjectConfig */
 /** @typedef {import("./affected.js").Step} Step */
 
@@ -124,7 +124,7 @@ export async function checkChanges(ctx, cwd, ref, main) {
   if (mainConfig && Object.keys(mainConfig.components).length) {
     const jobText = await configAt(ctx, cwd, ref);
     // Deleted, or factory/ committed as a link or file: every check of main is gone.
-    if (jobText === null) weakened.push({ key: "factory/project.json", before: "present", after: "none" });
+    if (jobText === null) weakened.push({ key: "factory/project.json", before: "present", after: "none", ...(mainConfig.releaseBranch === null ? {} : { never: /** @type {const} */ (true) }) });
     else {
       /** @type {ProjectConfig} */
       let job;
@@ -134,7 +134,9 @@ export async function checkChanges(ctx, cwd, ref, main) {
       }
       const m = /** @type {ProjectConfig} */ (mainConfig);
       const change = (/** @type {string} */ key) => ({ key, before: shown(valueAt(m, key)), after: shown(valueAt(job, key)) });
-      weakened.push(...weakenedChecks(m, job).map(change));
+      // A project with staging has its two branches from `factory staging on`: a job that moves one would merge past every check.
+      const isNever = (/** @type {string} */ key) => BRANCHES.some((b) => b === key) && (m.releaseBranch ?? job.releaseBranch) !== null;
+      weakened.push(...weakenedChecks(m, job).map((key) => ({ ...change(key), ...(isNever(key) ? { never: /** @type {const} */ (true) } : {}) })));
       added.push(...addedChecks(m, job).map(change));
     }
   }
@@ -170,7 +172,12 @@ export function specCheckChanges(specText) {
 }
 
 /** The changes whose key the human has not approved. @param {Change[]} changes @param {string[]|undefined} approved */
-export const unapproved = (changes, approved) => changes.filter((c) => !(approved ?? []).includes(c.key));
+export const unapproved = (changes, approved) => changes.filter((c) => c.never || !(approved ?? []).includes(c.key));
+/** What nobody can approve, as a problem; null: none. @param {Change[]} changes */
+export const neverText = (changes) => {
+  const keys = changes.filter((c) => c.never).map((c) => c.key);
+  return keys.length ? `no job may change ${keys.join(" or ")}${keys[0].includes("/") ? "" : " in factory/project.json"}: the lead takes that back on the job branch and commits` : null;
+};
 
 /** "`<key>`: <before> → <after>", for decision.md and the gate's problems. @param {Change} c */
 export const formatChange = (c) => `\`${c.key}\`: ${c.before} → ${c.after}`;

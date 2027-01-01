@@ -1796,3 +1796,15 @@ test("CRLF in follow-ups.md loses no item", async () => {
   const r = await merge(s, "--json");
   assert.deepEqual([r.json.followups, r.json.later], [1, 1]);
 });
+
+test("merge refuses a job that moves the branches of staging, or deletes the file that names them, also when the human approved the key", async () => {
+  const config = { ...CONFIG, releaseBranch: "live" };
+  for (const own of [JSON.stringify({ ...config, releaseBranch: "other" }), null]) {
+    const s = await ready({}, own === null ? {} : { "factory/project.json": own }, config);
+    if (own === null) { git(s.jobWt, "rm", "-q", "factory/project.json"); git(s.jobWt, "commit", "-q", "-m", "gone"); }
+    const b = s.board();
+    b.jobs[0].approvedCheckChanges = ["releaseBranch", "factory/project.json"];
+    writeFileSync(join(s.repo, "factory/board.json"), JSON.stringify(b));
+    await refusesChecks(s, /^001-export: no job may change (releaseBranch in factory\/project\.json|factory\/project\.json): the lead takes that back on the job branch and commits, then reports ready to merge$/);
+  }
+});
