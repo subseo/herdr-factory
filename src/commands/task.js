@@ -269,15 +269,18 @@ async function checkTestMerge(ctx, t, changed) {
 }
 
 /**
- * The files the merges of other tasks brought into the job branch and nobody changed since: those tasks answered for them.
- * @param {Ctx} ctx @param {string} dir the job worktree @param {string[]} merges the board's taskMerges
+ * The files the merges of other tasks brought into the job branch and the job's own commits left alone since: those tasks answered for them.
+ * What main, the base job or another task changed in them later is no change of the task in the job worktree either.
+ * @param {Ctx} ctx @param {string} dir the job worktree @param {import("../board.js").Job} job @param {string} main a commit
  */
-async function broughtByTasks(ctx, dir, merges) {
-  const files = new Set();
+async function broughtByTasks(ctx, dir, job, main) {
+  const files = new Set(), merges = job.taskMerges ?? [], names = async (/** @type {string[]} */ ...args) => (await git(ctx, ["-c", "core.quotePath=false", ...args], dir)).split("\0").map((f) => f.trim()).filter(Boolean);
+  const notOwn = [main, ...(job.basedOn ? [job.basedOn.sha] : []), ...merges.map((m) => `${m}^2`)].map((c) => `^${c}`);
+  const open = merges.length ? await dirtyFiles(ctx, dir) : [];
   for (const merge of merges) {
-    const names = async (/** @type {string[]} */ ...range) => (await git(ctx, ["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "-z", ...range], dir)).split("\0").filter(Boolean);
-    const since = new Set(await names(merge));
-    for (const f of await names(`${merge}^1`, merge)) if (!since.has(f)) files.add(f);
+    const touched = new Set([...open, ...await names("log", "--no-merges", "--no-renames", "--format=", "--name-only", "-z", "HEAD", `^${merge}`, ...notOwn)]);
+    const differs = new Set(await names("diff", "--no-renames", "--name-only", "-z", merge));
+    for (const f of await names("diff", "--no-renames", "--name-only", "-z", `${merge}^1`, merge)) if (!touched.has(f) || !differs.has(f)) files.add(f);
   }
   return files;
 }
@@ -293,7 +296,7 @@ register("task merge", {
       // Nothing to merge: the work is on the job branch already. Its files still have to be the task's.
       const own = await withoutOutputs(ctx, jp.dir, jp.worktree, await ownChanges(ctx, jp.worktree, job, config.mainBranch));
       // A job that grew may have merged other tasks since.
-      const theirs = await broughtByTasks(ctx, jp.worktree, job.taskMerges ?? []);
+      const theirs = await broughtByTasks(ctx, jp.worktree, job, await mainSha(ctx, jp.worktree, config.mainBranch));
       const all = own.filter((f) => !theirs.has(f));
       // The test-writer's files are in the job's diff too, once merged: the developer's only when it changed them
       // since. One it deleted again is in no diff against main.
@@ -324,6 +327,7 @@ register("task merge", {
       throw new FactoryError(`${task.id} changed files outside its task line (${task.files.join(", ")}): ${foreign.join(", ")}. If they belong to the task, add them to its line in plan.md and run factory task merge again`, 3, { foreign });
     await assertNoOpenMerge(ctx, jp.worktree);
     const tip = await headSha(ctx, jp.worktree, tp.branch), seen = await seenBy(ctx, jp.worktree, job.id, tip);
+    const before = await headSha(ctx, jp.worktree);
     const r = await ctx.run("git", ["merge", "--no-ff", "-m", mergeSubject(task.id, job.id), tp.branch], { cwd: jp.worktree });
     if (r.code !== 0) {
       const conflicts = await conflictFiles(ctx, jp.worktree);
@@ -337,7 +341,8 @@ register("task merge", {
     const sha = await headSha(ctx, jp.worktree);
     if (blobs || job.inJobWorktree?.length) await updateBoard(repo, (b) => {
       const j = findJob(b, job.id);
-      if (j.inJobWorktree?.length) j.taskMerges = [...new Set([...(j.taskMerges ?? []), sha])];
+      // Nothing new: HEAD is another commit, maybe one of the task in the job worktree.
+      if (j.inJobWorktree?.length && sha !== before) j.taskMerges = [...new Set([...(j.taskMerges ?? []), sha])];
       if (!blobs) return;
       j.testFiles = { ...j.testFiles, ...Object.fromEntries(blobs) };
       j.testTasks = { ...j.testTasks, [task.id]: { ...j.testTasks?.[task.id], merged: sha } };

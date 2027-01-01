@@ -195,3 +195,35 @@ test("a file the task in the job worktree took back does not count against it on
   assert.equal(await main(["task", "merge", "001-export", "t2-more"], s.ctx()), 0);
   assert.deepEqual(await mergeT1(s), [0, []]);
 });
+
+test("a second merge of a task with nothing new takes no commit of a grown job's own task out of its answer", async () => {
+  const s = await grownJob(`${PLAN}- t2-more | core | after: - | src/more.ts\n`);
+  await main(["task", "start", "001-export", "t2-more"], s.ctx());
+  commit(s.taskWt("t2-more"), { "src/more.ts": "more\n" }, "more");
+  const merge = () => main(["task", "merge", "001-export", "t2-more"], s.ctx());
+  assert.equal(await merge(), 0);
+  commit(s.jobWt, { "ui/other.ts": "x" }, "too much");
+  assert.deepEqual(await mergeT1(s), [3, ["ui/other.ts"]]);
+  const merges = s.board().jobs[0].taskMerges;
+  // git says "Already up to date": HEAD is a commit of t1.
+  assert.equal(await merge(), 0);
+  assert.deepEqual(s.board().jobs[0].taskMerges, merges);
+  assert.deepEqual(await mergeT1(s), [3, ["ui/other.ts"]]);
+});
+
+test("what main changed in a file another task brought is not taken for a change of the grown job's own task, but its own commit on a branch is", async () => {
+  const s = await grownJob(`${PLAN}- t2-more | core | after: - | src/more.ts\n`), lines = (/** @type {string} */ top, /** @type {string} */ end) => `${top}\n${"same\n".repeat(20)}${end}\n`;
+  commit(s.repo, { "src/more.ts": lines("a", "z") }, "more on main");
+  git(s.jobWt, "merge", "-q", "--no-edit", "main");
+  await main(["task", "start", "001-export", "t2-more"], s.ctx());
+  commit(s.taskWt("t2-more"), { "src/more.ts": lines("t2", "z") }, "more");
+  assert.equal(await main(["task", "merge", "001-export", "t2-more"], s.ctx()), 0);
+  commit(s.repo, { "src/more.ts": lines("a", "main") }, "main goes on");
+  git(s.jobWt, "merge", "-q", "--no-edit", "main");
+  assert.deepEqual(await mergeT1(s), [0, []]);
+  git(s.jobWt, "checkout", "-q", "-b", "side");
+  commit(s.jobWt, { "src/more.ts": lines("t1", "main") }, "aside");
+  git(s.jobWt, "checkout", "-q", "factory/001-export");
+  git(s.jobWt, "merge", "-q", "--no-ff", "-m", "aside", "side");
+  assert.deepEqual(await mergeT1(s), [3, ["src/more.ts"]]);
+});
