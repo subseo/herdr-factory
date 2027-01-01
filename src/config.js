@@ -7,8 +7,8 @@ import { isObject, isStrings, oneLine } from "./files.js";
 /** @typedef {"short"|"mid"|"long"} Queue */
 /** @typedef {{test?: string|null, e2e?: string|null}} Rerun per step the command that runs only what failed; null: off, the whole step runs again */
 /** @typedef {{paths: string[], setup: string|null, build: string|null, gate: string[], test: string|null, e2e: string|null,
- *   queue: {gate: Queue, test: Queue, e2e: Queue}, size: {test?: Size, e2e?: Size}, rerun: Rerun|null, pick: {e2e: boolean}, inTask: InTask}} Component
- *   `queue`: where each kind of step waits; `build`: compiles the tests without running them, `size`: how large the VM of a step is (both only with
+ *   queue: {gate: Queue, test: Queue, e2e: Queue}, size: {test?: Size, e2e?: Size}, rerun: Rerun|null, pick: {e2e: boolean}, inTask: InTask, shared: string[]|null}} Component
+ *   `shared`: the part of `paths` the component only uses and another one owns (src/needs.js), null: nobody has said; `queue`: where each kind of step waits; `build`: compiles the tests without running them, `size`: how large the VM of a step is (both only with
  *   `vm`); `pick`: does the check of a task run only the tests its changes can concern (src/ui-run.js) */
 /** How large a VM is (src/vm-pool.js has the cores and the memory). @typedef {"small"|"medium"|"large"} Size */
 /** The VMs the checks run in. `setup`: installs the tools, as root, once per base; `start`: runs in the background of each VM, a layer holds no processes;
@@ -20,7 +20,10 @@ import { isObject, isStrings, oneLine } from "./files.js";
 /**
  * @typedef {object} ProjectConfig
  * @property {1} version
- * @property {string} mainBranch
+ * @property {string} mainBranch the branch every job starts from and merges into
+ * @property {string|null} releaseBranch the one the human uses, changed only by a release (src/release.js); null: there is no staging, mainBranch is that branch
+ * @property {{every: number}} staging after so many merges mainBranch is checked as a whole (src/staging.js)
+ * @property {{steps: {name: string, command: string}[]}} release what only the check of a release runs
  * @property {number} maxParallel
  * @property {number} [maxChecks] outdated: queues.long.slots when that is missing; there only when the file sets it
  * @property {Record<Queue, {slots: number, minutes: number}>} queues   steps that run at once on this machine, and the time limit of one run
@@ -40,6 +43,7 @@ import { isObject, isStrings, oneLine } from "./files.js";
  * @property {Record<string, string>} models
  * @property {Record<string, ClaudeEffort>} effort   the project's own efforts per role (keys of DEFAULT_MODELS)
  * @property {string[]} hotspots   files two parallel jobs must not both change (factory overlap)
+ * @property {string[]|null} critical   the places where a fault costs most: rights, secrets, deletion, backup (src/risk.js); null: nobody has said, [] : none, on purpose
  * @property {Record<string, {paths: string[]}>} lanes   review focus by diff: docs (all files match), migrations, perf (any file)
  * @property {{render: string|null}} design   the design check: `render` screenshots one artboard
  *   (`{html}`, `{png}`, `{width}`, `{height}`), run by factory design render
@@ -161,6 +165,9 @@ export function jobVm(main, job) {
   return { ...job.vm, network, user, env, buildSize };
 }
 
+/** As git check-ref-format would say, for a name this tool pushes to or writes into a hook. @param {unknown} v @returns {v is string} */
+const isBranchName = (v) => typeof v === "string" && /^[^\s\x00-\x1f\x7f~^:?*[\\]+$/.test(v) && !/^[-/]|\/$|\/\/|\.\.|@\{|\.$|^@$/.test(v) && v.split("/").every((part) => !part.startsWith(".") && !part.endsWith(".lock"));
+
 /** @param {unknown} raw @returns {ProjectConfig} */
 export function validateConfig(raw) {
   /** @type {string[]} */
@@ -173,6 +180,27 @@ export function validateConfig(raw) {
   if (r.version !== 1) bad("version", "must be 1");
   const mainBranch = r.mainBranch ?? "main";
   if (typeof mainBranch !== "string" || !mainBranch) bad("mainBranch", "must be a branch name");
+  const releaseBranch = r.releaseBranch ?? null;
+  if (releaseBranch !== null) {
+    if (!isBranchName(releaseBranch)) bad("releaseBranch", "must be a branch name");
+    else if (releaseBranch === mainBranch) bad("releaseBranch", "must be another branch than mainBranch");
+    if (typeof mainBranch === "string" && mainBranch && !isBranchName(mainBranch)) bad("mainBranch", "must be a branch name");
+  }
+  const staging = { every: r.staging?.every ?? 10 };
+  if (r.staging != null && !isObject(r.staging)) bad("staging", "must be an object");
+  else {
+    for (const key of Object.keys(r.staging ?? {})) if (key !== "every") bad(`staging.${key}`, "unknown key (use every)");
+    if (!Number.isInteger(staging.every) || staging.every < 1 || staging.every > 50) bad("staging.every", "must be an integer from 1 to 50");
+  }
+  const release = { steps: r.release?.steps ?? [] };
+  if (r.release != null && !isObject(r.release)) bad("release", "must be an object");
+  else {
+    for (const key of Object.keys(r.release ?? {})) if (key !== "steps") bad(`release.${key}`, "unknown key (use steps)");
+    const isText = (/** @type {unknown} */ v) => typeof v === "string" && v.trim() !== "";
+    if (!Array.isArray(release.steps) || !release.steps.every((/** @type {unknown} */ st) => isObject(st) && isText(st.name) && isText(st.command)))
+      bad("release.steps", 'must be an array of {"name": string, "command": string}');
+    else if (new Set(release.steps.map((/** @type {{name: string}} */ st) => st.name)).size < release.steps.length) bad("release.steps", "two steps have the same name");
+  }
   const maxParallel = r.maxParallel ?? 3;
   if (!Number.isInteger(maxParallel) || maxParallel < 1) bad("maxParallel", "must be an integer ≥ 1");
   const maxChecks = r.maxChecks ?? undefined;
@@ -251,6 +279,8 @@ export function validateConfig(raw) {
       else if (value !== "always" && value !== "never") bad(`${at}.inTask.${step}`, "must be always or never");
       else inTask[step] = value;
     }
+    const shared = c.shared ?? null;
+    if (shared !== null && !isStrings(shared)) bad(`${at}.shared`, "must be an array of globs");
     /** @type {Component["size"]} */
     const size = {};
     if (c.size != null && !isObject(c.size)) bad(`${at}.size`, "must be an object");
@@ -261,7 +291,7 @@ export function validateConfig(raw) {
       else size[step] = to;
     }
     components[name] = { paths: c.paths, setup: c.setup ?? null, build: c.build ?? null, size, gate: c.gate ?? [], test: c.test ?? null, e2e: c.e2e ?? null, queue,
-      rerun: Object.keys(rerun).length ? rerun : null, pick, inTask };
+      rerun: Object.keys(rerun).length ? rerun : null, pick, inTask, shared };
   }
 
   const gate = r.gate ?? [];
@@ -299,6 +329,9 @@ export function validateConfig(raw) {
   const hotspots = r.hotspots ?? DEFAULT_HOTSPOTS;
   if (!isStrings(hotspots)) bad("hotspots", "must be an array of globs");
 
+  const critical = r.critical ?? null;
+  if (critical !== null && !isStrings(critical)) bad("critical", "must be an array of globs");
+
   /** @type {Record<string, {paths: string[]}>} */
   const lanes = { ...DEFAULT_LANES };
   if (r.lanes !== undefined && !isObject(r.lanes)) bad("lanes", "must be an object");
@@ -323,14 +356,17 @@ export function validateConfig(raw) {
 
   if (problems.length) throw new FactoryError(`factory/project.json has problems:\n  ${problems.join("\n  ")}`);
   // any: seed entries were checked above (dir, lock).
-  return { version: 1, mainBranch, maxParallel, ...(maxChecks !== undefined ? { maxChecks } : {}), queues, minFreeGb, tempInRam, taskBudget, vm, vmOff, live, maxLive, components, gate, ignore, reviewers,
-    seed: seed.map((/** @type {any} */ s) => ({ dir: s.dir, lock: s.lock ?? null })), screenshots, models, effort, hotspots, lanes, design, ...(app ? { app } : {}) };
+  return { version: 1, mainBranch, releaseBranch, staging, release: { steps: release.steps.map((/** @type {{name: string, command: string}} */ { name, command }) => ({ name, command })) }, maxParallel, ...(maxChecks !== undefined ? { maxChecks } : {}), queues, minFreeGb, tempInRam, taskBudget, vm, vmOff, live, maxLive, components, gate, ignore, reviewers,
+    seed: seed.map((/** @type {any} */ s) => ({ dir: s.dir, lock: s.lock ?? null })), screenshots, models, effort, hotspots, critical, lanes, design, ...(app ? { app } : {}) };
 }
 
 /** The config a job's code defines (a job may add components: the walking skeleton does), else REPO's. */
 /** @param {string} repo @param {string} worktree @returns {Promise<ProjectConfig>} */
 export const loadJobConfig = async (repo, worktree) =>
   loadConfig((await access(join(worktree, "factory/project.json")).then(() => true, () => false)) ? worktree : repo);
+
+/** Where jobs merge and what a release changes. */
+export const BRANCHES = /** @type {const} */ (["mainBranch", "releaseBranch"]);
 
 /**
  * What a job's config changes in the main branch's checks: removed components, changed commands, anything about its VMs,
@@ -342,6 +378,7 @@ export const loadJobConfig = async (repo, worktree) =>
  */
 export function weakenedChecks(main, job) {
   const missing = (/** @type {string[]} */ a, /** @type {string[]} */ b) => a.some((x) => !b.includes(x));
+  const isStaging = main.releaseBranch !== null;
   /** @type {string[]} */
   const out = [];
   for (const [name, c] of Object.entries(main.components)) {
@@ -359,7 +396,15 @@ export function weakenedChecks(main, job) {
     if (isOnAgain || /** @type {const} */ (["test", "e2e"]).some((key) => j.rerun?.[key] && j.rerun[key] !== c.rerun?.[key])) out.push(`components.${name}.rerun`);
     if (missing(c.gate, j.gate)) out.push(`components.${name}.gate`);
     if (missing(c.paths, j.paths)) out.push(`components.${name}.paths`);
+    // What a component only uses is tested less before a merge into staging.
+    if (missing(j.shared ?? [], c.shared ?? [])) out.push(`components.${name}.shared`);
+    // With staging these say how much a job is checked. They are read from main alone, but the merge makes the job's main's.
+    if (isStaging && /** @type {const} */ (["test", "e2e"]).some((key) => c.inTask[key] === "always" && j.inTask[key] !== "always")) out.push(`components.${name}.inTask`);
+    if (isStaging && c.pick.e2e === false && j.pick.e2e !== false) out.push(`components.${name}.pick`);
   }
+  for (const [name, { shared }] of Object.entries(job.components)) if (!Object.hasOwn(main.components, name) && shared?.length) out.push(`components.${name}.shared`);
+  // 0: no test step is ever left out.
+  if (isStaging && main.taskBudget === 0 && job.taskBudget !== 0) out.push("taskBudget");
   // What is in the VMs decides what a green step means. network, user, env and buildSize count only from main (jobVm), but the merge makes the job's main's;
   // and what is written while it is off counts as soon as somebody turns it on.
   const vm = main.vm ?? main.vmOff, own = job.vm ?? job.vmOff;
@@ -368,12 +413,17 @@ export function weakenedChecks(main, job) {
   else if (own) for (const key of /** @type {const} */ (["image", "setup", "start", "network", "user", "env", "diskGb", "buildSize"]))
     if (JSON.stringify(vm?.[key]) !== JSON.stringify(own[key])) out.push(`vm.${key}`);
   if (main.live.vm !== job.live.vm) out.push("live.vm");
-  if (main.mainBranch !== job.mainBranch) out.push("mainBranch");
+  for (const key of BRANCHES) if (main[key] !== job[key]) out.push(key);
+  if (main.staging.every !== job.staging.every) out.push("staging.every");
+  // A new one too: it runs on the human's word for a release, and without VMs on their machine.
+  if (JSON.stringify(main.release.steps) !== JSON.stringify(job.release.steps)) out.push("release.steps");
   // The start command runs on the human's machine at a manual check: any new or changed one is theirs to approve.
   if (job.app && job.app.start !== main.app?.start) out.push("app.start");
   if (missing(main.gate, job.gate)) out.push("gate");
   if (missing(job.ignore, main.ignore)) out.push("ignore"); // more ignored files = fewer checks
   if (missing(main.hotspots, job.hotspots)) out.push("hotspots");
+  // Without a list the security reviewer's paths count, which is usually more: the first list is the human's too.
+  if (main.critical ? !job.critical || missing(main.critical, job.critical) : job.critical) out.push("critical");
   // A docs glob main lacks turns more diffs into "docs only" (code reviewer only); a missing
   // migrations or perf glob drops what those lanes add.
   for (const key of LANE_KEYS) {
@@ -382,7 +432,9 @@ export function weakenedChecks(main, job) {
   }
   for (const [key, rule] of Object.entries(main.reviewers)) {
     const j = job.reviewers[key];
-    if (!j || (rule.always && !j.always) || missing(rule.paths ?? [], j.paths ?? [])) out.push(`reviewers.${key}`);
+    // While nobody has written `critical`, the security reviewer's paths are the high risk (src/risk.js), and without paths that is every file.
+    const isNarrower = isStaging && key === "security" && !main.critical && rule.always && !rule.paths?.length && !!j?.paths?.length;
+    if (!j || (rule.always && !j.always) || missing(rule.paths ?? [], j.paths ?? []) || isNarrower) out.push(`reviewers.${key}`);
   }
   return out;
 }

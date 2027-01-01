@@ -136,6 +136,8 @@ test("budget --spent counts how often task checks left a step out, and how often
   // Red again, but that is the same fault.
   result(repo, 3, [step(60, { code: 1 })]);
   result(repo, 2, [step(60)]);
+  // What a job's own check leaves for the check of staging is nothing a task left.
+  result(repo, 1.8, [], { later: [LEFT] });
   // Left out and then green: no fault.
   result(repo, 1.5, [], { name: "check-t1-a-2.json", later: [LEFT] });
   result(repo, 1, [step(60)]);

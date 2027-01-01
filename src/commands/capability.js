@@ -3,9 +3,12 @@
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { register } from "../cli.js";
+import { settleCaps } from "../cap-done.js";
 import { capDir, capPath, capProgress, capSkeleton, newCapId, parseCap, setStatus } from "../capabilities.js";
 import { capLines, lockBacklog, parseBacklog, withTags } from "../backlog.js";
 import { findJob, readBoard, updateBoard } from "../board.js";
+import { isStaging } from "../staging.js";
+import { startStagingCheck } from "../staging-check.js";
 import { cleanupJob, cleanupLines } from "./cleanup.js";
 import { releaseWaiters } from "./go.js";
 import { isActive } from "./job.js";
@@ -107,8 +110,8 @@ register("capability add", {
   usage: "factory capability add <cap-id>",
   async run(ctx, { positionals: [id] }) {
     checkId(id);
-    const repo = await repoRoot(ctx);
-    return lockBacklog(repo, async () => {
+    const repo = await repoRoot(ctx), config = await loadConfig(repo);
+    const result = await lockBacklog(repo, async () => {
       const doc = await readCommittedText(capPath(repo, id), `factory/capabilities/${id}.md`);
       if (doc === null) throw new FactoryError(`no document: factory/capabilities/${id}.md`, 3);
       const path = join(repo, "factory/backlog.md");
@@ -145,10 +148,14 @@ register("capability add", {
       // New [~] lines put the capability back to waiting for the check; a capability the rewrite finished is done.
       const status = parseCap(doc).status;
       const now = (await capProgress(repo)).find((c) => c.id === id);
-      if (now?.done && status !== "done") await writeTextAtomic(capPath(repo, id), setStatus(doc, "done"));
+      // With staging it is done after the green check there.
+      if (now?.done && status !== "done") { if (!isStaging(config)) await writeTextAtomic(capPath(repo, id), setStatus(doc, "done")); }
       else if (added.length && own.length && status !== "proposed") await writeTextAtomic(capPath(repo, id), setStatus(doc, "proposed"));
       return { data: { id, lines: added }, text: `${id}: ${added.length} lines in the backlog, waiting for the check\n${added.join("\n")}` };
     });
+    await settleCaps(ctx, repo);
+    const warning = await startStagingCheck(ctx, repo);
+    return warning ? { ...result, text: `${result.text}\nwarning: ${warning}` } : result;
   },
 });
 

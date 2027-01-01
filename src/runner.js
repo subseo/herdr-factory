@@ -131,7 +131,7 @@ export async function runRunner(ctx, repo) {
     const before = await runnerFound(jp.dir), key = (/** @type {OnFiles} */ s) => JSON.stringify([job.id, s.key, s.files]);
     const signal = way.signal;
     await inState(ctx, repo, (state) => { Object.assign(state, { job: job.id, running: [], wanted: false }); });
-    const result = await checkInVms(ctx, { repo, dir: jp.worktree, jobDir: jp.dir, job, small: false, full: false, vm, main, board: await readBoard(repo), prefix: RUNNER, since: Date.now(), all: true,
+    const result = await checkInVms(ctx, { repo, dir: jp.worktree, jobDir: jp.dir, job, small: false, full: false, every: false, vm, main, board: await readBoard(repo), prefix: RUNNER, since: Date.now(), all: true,
       command: "factory runner", runner: { signal,
         wants: (s) => left.has(s.key) && !done.has(key(s)) && !(before.get(s.key)?.red && before.get(s.key)?.files === s.files),
         begins: (system, step) => inState(ctx, repo, (state) => {

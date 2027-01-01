@@ -1,4 +1,4 @@
-// A Ctx for tests: git, flock, cp, rm and sh run for real; hc, herdr-app, pi, claude, codex, notify-send and timeout (podman) answer from
+// A Ctx for tests: git, flock, cp, rm and sh run for real; hc, herdr-app, pi, claude, codex, gh, notify-send and timeout (podman) answer from
 // `responses[cmd][subcommand]` (a RunResult or a function of the argv) and are recorded.
 // `answers` stand for what a person types at `ctx.ask`; without them there is no TTY.
 // `gitVersion` fakes the output of `git --version` (src/git-version.js), recorded like every
@@ -12,7 +12,7 @@ import { createCtx } from "../../src/ctx.js";
 /** @typedef {import("../../src/ctx.js").RunResult} RunResult */
 /** @typedef {RunResult | number | ((args: string[]) => RunResult)} Response  a number: the exit code of an interactive run */
 
-const FAKED = new Set(["hc", "herdr-app", "pi", "claude", "codex", "notify-send", "timeout"]);
+const FAKED = new Set(["hc", "herdr-app", "pi", "claude", "codex", "notify-send", "timeout", "gh"]);
 
 /**
  * @param {{cwd: string, home?: string, env?: Record<string, string|undefined>,

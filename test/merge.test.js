@@ -1492,7 +1492,7 @@ test("merge: main ahead only by factory config --max-parallel (and backlog.md) m
   const c0 = s.ctx();
   assert.equal(await main(["config", "--max-parallel", "3", "--json"], c0), 0, c0.errors.join("\n"));
   commit(s.repo, { "factory/backlog.md": "# Backlog\n\n- [ ] Triaged line\n" }, "triage");
-  assert.equal(await main(["config", "--max-parallel", "2", "--json"], s.ctx()), 0);
+  for (const change of [["--max-parallel", "2"], ["--critical", "src/types.ts"], ["--shared", "core=src/types.ts"]]) assert.equal(await main(["config", ...change, "--json"], s.ctx()), 0);
   const c = s.ctx();
   assert.equal(await main(["merge", "001-export", "--json"], c), 0, c.errors.join("\n"));
   assert.equal(s.board().jobs[0].stage, "merged");
@@ -1795,4 +1795,16 @@ test("CRLF in follow-ups.md loses no item", async () => {
   writeFiles(s.jobDir, { "follow-ups.md": "- [security] src/types.ts – a\r\n- [later] src/types.ts – b\r\n" });
   const r = await merge(s, "--json");
   assert.deepEqual([r.json.followups, r.json.later], [1, 1]);
+});
+
+test("merge refuses a job that moves the branches of staging, or deletes the file that names them, also when the human approved the key", async () => {
+  const config = { ...CONFIG, releaseBranch: "live" };
+  for (const own of [JSON.stringify({ ...config, releaseBranch: "other" }), null]) {
+    const s = await ready({}, own === null ? {} : { "factory/project.json": own }, config);
+    if (own === null) { git(s.jobWt, "rm", "-q", "factory/project.json"); git(s.jobWt, "commit", "-q", "-m", "gone"); }
+    const b = s.board();
+    b.jobs[0].approvedCheckChanges = ["releaseBranch", "factory/project.json"];
+    writeFileSync(join(s.repo, "factory/board.json"), JSON.stringify(b));
+    await refusesChecks(s, /^001-export: no job may change (releaseBranch in factory\/project\.json|factory\/project\.json): the lead takes that back on the job branch and commits, then reports ready to merge$/);
+  }
 });

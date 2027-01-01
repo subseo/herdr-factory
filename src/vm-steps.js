@@ -18,7 +18,7 @@ import { sizeOf, takeRoom } from "./vm-pool.js";
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./affected.js").Step} Step */
 /** @typedef {import("./config.js").ProjectConfig} ProjectConfig */
-/** @typedef {import("./commands/check.js").StepResult} StepResult */
+/** @typedef {import("./run-check.js").StepResult} StepResult */
 /** @typedef {import("./vm-layers.js").Held} Held */
 /** @typedef {import("./vm-pool.js").Given} Given */
 /** What a test step takes along. `ui`, `second`: see src/ui-run.js and src/rerun.js; `glob`: of its screenshots, null: none are wanted.
@@ -26,8 +26,8 @@ import { sizeOf, takeRoom } from "./vm-pool.js";
 /** A test step that did not run, and why. @typedef {{component: string|null, kind: string, command: string, why: string}} NotRun */
 /**
  * `config`: the checked code's; `main`: REPO's, which says how long and in which size; `steps`: those to run, each setup and test step once; `run`: the
- * log's path without `.log`; `extras`: of a test step, asked once; its `files` names the folder with what the last run left; `signal`: ends all of it (GaveWay); `begins`: told when a test step has its room; `done`: told of each result, one after the other; `files`: the folder with what the step left, null: none.
- * @typedef {{repo: string, config: ProjectConfig, main: ProjectConfig, vm: import("./config.js").VmSettings, code: import("./vm-code.js").CodeState, full: boolean, steps: Step[],
+ * log's path without `.log`; `extras`: of a test step, asked once; its `files` names the folder with what the last run left; `signal`: ends all of it (GaveWay); `own`: see Wish in src/vm-layers.js; `begins`: told when a test step has its room; `done`: told of each result, one after the other; `files`: the folder with what the step left, null: none.
+ * @typedef {{repo: string, config: ProjectConfig, main: ProjectConfig, vm: import("./config.js").VmSettings, code: import("./vm-code.js").CodeState, full: boolean, own?: string, steps: Step[],
  *   owner: import("./vm-pool.js").Owner, log: string, run: string, extras: (step: Step, files: () => string) => Extras, done: (result: StepResult, files: string|null) => Promise<void>, signal?: AbortSignal, begins?: (step: Step) => Promise<void>}} Plan
  */
 
@@ -77,7 +77,7 @@ export async function runInVms(ctx, plan) {
   const wait = waiting(), oneByOne = inTurn(), id = layersOf(ctx, repo).id;
   /** @param {{component: string|null, kind: string, command: string}} step @param {number} minutes */
   const who = (step, minutes) => ({ ...owner, work: { run, step: { component: step.component, kind: step.kind, command: step.command }, minutes } });
-  const held = await useLayer(ctx, { repo, config, vm, job: owner.job, task: owner.task, full, log, rank: owner.rank, since: owner.since, signal });
+  const held = await useLayer(ctx, { repo, config, vm, job: owner.job, task: owner.task, full, log, rank: owner.rank, since: owner.since, signal, ...(plan.own ? { own: plan.own } : {}) });
   const about = { place: /** @type {const} */ ("vm"), layer: held.layer.kind, base: held.layer.base, system: held.layer.system, ...(full ? { allSetups: /** @type {const} */ (true) } : {}), queue: null };
   /** @type {Map<string, StepResult>} */
   const results = new Map();
@@ -127,7 +127,7 @@ export async function runInVms(ctx, plan) {
     /** One run, in a VM of its own. @param {string} command @param {Record<string, string>} env */
     const runOnce = (command, env) => inVm(ctx, { id, layer, room, minutes: longest(minutes), vm, code, log: part, files: folders.map((f) => ({ from: f.here, to: f.there })) }, async (name) => {
       const { last: _, ...ended } = await vmRun(ctx, name, command, { log: part, told: log, label: null, vm, limit: { cores: room.cores, minutes, signal },
-        env: Object.fromEntries(Object.entries(env).map(([key, value]) => [key, thereOf(value)])) });
+        env: Object.fromEntries(Object.entries({ ...step.env, ...env }).map(([key, value]) => [key, thereOf(value)])) });
       runs += 1;
       const left = await changedInVm(ctx, name).catch((e) => {
         // Its limit may have left the VM without an answer.

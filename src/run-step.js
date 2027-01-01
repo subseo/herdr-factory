@@ -4,7 +4,7 @@ import { isCut } from "./affected.js";
 import { testsInLog } from "./ui-count.js";
 
 /** @typedef {import("./affected.js").Step} Step */
-/** @typedef {import("./commands/check.js").StepRun} StepRun */
+/** @typedef {import("./run-check.js").StepRun} StepRun */
 /** @typedef {import("./rerun.js").SecondRun} SecondRun */
 /** @typedef {NonNullable<ReturnType<ReturnType<typeof import("./ui-run.js").uiRuns>["of"]>>} UiRun */
 /** @typedef {import("./ram-temp.js").StepTemp} StepTemp */

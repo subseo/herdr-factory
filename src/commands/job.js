@@ -13,6 +13,7 @@ import { codexBlocker } from "../harness.js";
 import { hcList, isShell, ownTerminal } from "../herdr.js";
 import { openLead, reopenLead } from "../lead-start.js";
 import { assertManager } from "../manager.js";
+import { modeNow, stricter } from "../mode.js";
 import { advanceMergeQueue } from "../merge-queue.js";
 import { nextJobId, terminalName } from "../names.js";
 import { activeNight, roomToFill } from "../night.js";
@@ -23,6 +24,7 @@ import { conflictFiles, git, headSha, jobDirs, jobPaths, mainSha, repoRoot, work
 import { isFromBefore, storeStart, pausedJobs, startText } from "../restart.js";
 import { checkTargets } from "../review-target.js";
 import { CLI_RETRY, sendWithRetry } from "../send.js";
+import { isStaging, mergeCheckCommand } from "../staging.js";
 import { readUserSettings } from "../user-settings.js";
 import { startWatch } from "../watch-start.js";
 import { seed } from "../seed.js";
@@ -31,6 +33,9 @@ import { seed } from "../seed.js";
 
 /** Active stages: everything between start and merge, waiting ones too (the job comes back). */
 export const isActive = (/** @type {string} */ stage) => !["queued", "merged", "split"].includes(stage);
+
+/** A repair starts beyond maxParallel, one at a time: the jobs that wait for a green staging hold their slots. @param {import("../board.js").Board} board @param {import("../board.js").Job} job */
+export const repairMayStart = (board, job) => job.repair === true && !board.jobs.some((j) => j.id !== job.id && j.repair && holdsSlot(j.stage));
 
 /** Stages that count against maxParallel: a job waiting for another job or for the human gives its slot
  * back (nobody works on it; merge or approve brings it back above the limit if need be). */
@@ -62,14 +67,15 @@ export async function ensureWorktree(ctx, repo, branch, worktree, from) {
  * `specCheck`: the human checks the spec before the plan, also at size M.
  * `design`: the human picks an artboard before the plan (the key is written only when true).
  * `diagnose`: a bug job, the cause comes before the spec ("only": the human wants just the analysis).
+ * `repair`: it mends the staging branch, so it merges while that is red and starts when all slots are taken.
  * `review`: the checked review targets (checkTargets), or null for a normal job.
  * `night`: the night run it belongs to, unless that ended meanwhile.
  * `fill`: it fills a free slot of that run; refused (exit 3) when the run ended or the slot is gone.
  * @param {string} repo @param {string} feature
- * @param {{capability?: string|null, preset?: string|null, specCheck?: boolean, design?: boolean, review?: string[]|null, diagnose?: "fix"|"only"|null, brief?: string|null, night?: string|null, fill?: boolean}} [opts]
+ * @param {{capability?: string|null, preset?: string|null, specCheck?: boolean, design?: boolean, review?: string[]|null, diagnose?: "fix"|"only"|null, repair?: boolean, mode?: import("../mode.js").Mode, brief?: string|null, night?: string|null, fill?: boolean}} [opts]
  * @returns {Promise<string>} the job id
  */
-export async function createJob(repo, feature, { capability = null, preset = null, specCheck = false, design = false, review = null, diagnose = null, brief = null, night = null, fill = false } = {}) {
+export async function createJob(repo, feature, { capability = null, preset = null, specCheck = false, design = false, review = null, diagnose = null, repair = false, brief = null, night = null, fill = false, mode } = {}) {
   const { maxParallel } = fill ? await loadConfig(repo) : { maxParallel: 0 };
   let id = "";
   const type = fixedType({ review, ...(diagnose ? { diagnose } : {}) });
@@ -79,20 +85,20 @@ export async function createJob(repo, feature, { capability = null, preset = nul
     if (fill && !(inRun && roomToFill(b, maxParallel, holdsSlot))) throw new FactoryError("the night run ended or its slots are taken: nothing started", 3);
     if (inRun) b.night?.jobs.push(id);
     b.jobs.push({ id, feature, branch: `factory/${id}`, stage: "queued", capability, waitingFor: null,
-      lead: null, space: null, preset, specCheck, ...(design ? { design: true } : {}), ...(brief ? { brief } : {}), review, ...(diagnose ? { diagnose } : {}), ...(type ? { type } : {}),
+      lead: null, space: null, preset, specCheck, ...(design ? { design: true } : {}), ...(brief ? { brief } : {}), review, ...(diagnose ? { diagnose } : {}), ...(type ? { type } : {}), ...(mode ? { mode } : {}), ...(repair ? { repair: true } : {}),
       ...(inRun ? { night, specReview: true, ...(fill ? { fill: true } : {}) } : {}) });
     b.queue.push(id);
   });
   return id;
 }
 
-const JOB_NEW_USAGE = 'factory job new [--preset <name>] [--spec-check] [--design] [--diagnose | --diagnose-only | --review <target>…] "<feature>"';
+const JOB_NEW_USAGE = 'factory job new [--preset <name>] [--spec-check] [--design] [--diagnose | --diagnose-only | --review <target>…] [--repair] "<feature>"';
 
 register("job new", {
   summary: "Add a job for a feature to the board's queue, optionally with a preset (else the active one at its first start), a spec check by the human also at size M, a design check (the human picks an artboard before the plan), a diagnosis first (a bug job: the cause is proven before anything is planned), and review targets (a review job: an audit of existing code)",
   usage: JOB_NEW_USAGE,
   options: { preset: { type: "string" }, "spec-check": { type: "boolean" }, design: { type: "boolean" },
-    diagnose: { type: "boolean" }, "diagnose-only": { type: "boolean" }, review: { type: "string", multiple: true } },
+    diagnose: { type: "boolean" }, "diagnose-only": { type: "boolean" }, repair: { type: "boolean" }, review: { type: "string", multiple: true } },
   async run(ctx, { positionals, values }) {
     const feature = positionals.join(" ").trim();
     if (!feature) throw new FactoryError(`usage: ${JOB_NEW_USAGE}`, 2);
@@ -109,10 +115,16 @@ register("job new", {
       if (!preset) throw noPresetError(name, await readPresets(ctx));
       assertPiOn(preset, settings);
     }
-    const repo = await repoRoot(ctx);
+    const repo = await repoRoot(ctx), repair = values.repair === true;
+    if (repair) {
+      if (typed.length || diagnose === "only") throw new FactoryError(`a repair changes code: not with --review or --diagnose-only\nusage: ${JOB_NEW_USAGE}`, 2);
+      const config = await loadConfig(repo);
+      if (!isStaging(config)) throw new FactoryError("--repair is for a project with a staging branch (factory staging on)", 2);
+      await assertManager(ctx, repo, "factory job new --repair");
+    }
     const review = typed.length ? await checkTargets(ctx, repo, (await loadConfig(repo)).mainBranch, typed) : null;
-    const id = await createJob(repo, feature, { preset: name, specCheck, design, diagnose, review });
-    return { data: { id, preset: name, specCheck, design, ...(diagnose ? { diagnose } : {}), review },
+    const id = await createJob(repo, feature, { preset: name, specCheck, design, diagnose, review, repair, night: repair ? activeNight(await readBoard(repo), ctx.now())?.run ?? null : null });
+    return { data: { id, preset: name, specCheck, design, ...(diagnose ? { diagnose } : {}), ...(repair ? { repair } : {}), review },
       text: `queued ${id}${diagnose ? ` (bug: ${diagnose === "only" ? "only the diagnosis" : "diagnosis first"})` : ""}${design ? " (design check)" : specCheck ? " (spec check)" : ""}${review ? ` (review: ${review.join(", ")})` : ""}` };
   },
 });
@@ -150,18 +162,20 @@ export async function startJob(ctx, id) {
     const known = (await ctx.run("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: repo })).code === 0;
     await codexTrustCheck(ctx, repo, await codexBlocker(ctx, repo, known ? branch : config.mainBranch));
   }
-  const oldPreset = job.preset ?? null;
+  const oldPreset = job.preset ?? null, oldMode = job.mode;
   // Take the slot before the slow part, under the board's lock: two starts at once can't both get the last one.
   if (!resumed) await updateBoard(repo, (b) => {
     const j = findJob(b, id);
     if (j.stage !== "queued") throw new FactoryError(`${id} is already starting`, 3);
     const running = b.jobs.filter((o) => o.id !== id && holdsSlot(o.stage)).map((o) => o.id);
-    if (running.length >= config.maxParallel)
+    if (running.length >= config.maxParallel && !repairMayStart(b, j))
       throw new FactoryError(`no free slot (${running.length} of ${config.maxParallel} running: ${running.join(", ")})`, 3);
     // Checked again here: `factory job start` starts a queued fill job too.
     if (j.fill && j.night === activeNight(b, ctx.now())?.run && !roomToFill(b, config.maxParallel, holdsSlot))
       throw new FactoryError("no free slot to fill: one stays free for the night run", 3);
     j.stage = "spec";
+    // The autopilot's last job has the mode already: it has gone off since.
+    j.mode = stricter(j.mode ?? "manual", modeNow(b, ctx.now()));
     j.preset = preset.name;
     if (codexRole(preset, "test-writer")) j.testWriter = true;
     b.queue = b.queue.filter((q) => q !== id);
@@ -174,6 +188,8 @@ export async function startJob(ctx, id) {
       const j = findJob(b, id);
       j.stage = "queued";
       j.preset = oldPreset;
+      if (oldMode) j.mode = oldMode;
+      else delete j.mode;
       delete j.testWriter;
       if (!b.queue.includes(id)) b.queue.unshift(id);
     });
@@ -272,6 +288,23 @@ export async function mergeMainInto(ctx, repo, id) {
   return { changed: head !== before, head, conflicts: [] };
 }
 
+register("job full", {
+  summary: "The human wants everything checked before this job merges into the staging branch, whatever its risk and the mode (only the manager runs it)",
+  usage: "factory job full <job>",
+  async run(ctx, { positionals: [id] }) {
+    if (!id) throw new FactoryError("usage: factory job full <job>", 2);
+    const repo = await repoRoot(ctx);
+    await assertManager(ctx, repo, "factory job full");
+    if (!isStaging(await loadConfig(repo))) throw new FactoryError("without a staging branch every job gets the check of everything before its merge: nothing to set", 2);
+    await updateBoard(repo, (b) => {
+      const job = findJob(b, id);
+      if (["merged", "split"].includes(job.stage)) throw new FactoryError(`${id} is ${job.stage}: factory staging check checks everything there is`, 3);
+      job.fullCheck = true;
+    });
+    return { data: { fullCheck: true }, text: `${id}: its next check and its merge need everything` };
+  },
+});
+
 register("job rebase", {
   summary: "Bring the main branch into a job branch (a merge, so task merges stay intact); says whether anything changed and which check comes next",
   usage: "factory job rebase <job>",
@@ -279,14 +312,15 @@ register("job rebase", {
     if (!id) throw new FactoryError("usage: factory job rebase <job>", 2);
     const repo = await repoRoot(ctx);
     const config = await loadConfig(repo);
-    const { basedOn: based, stage } = findJob(await readBoard(repo), id);
+    const job = findJob(await readBoard(repo), id), { basedOn: based, stage } = job;
     const { changed, head, conflicts } = await mergeMainInto(ctx, repo, id);
     if (conflicts.length) throw new FactoryError(`conflict with ${config.mainBranch} in ${conflicts.join(", ")}: the owning developer runs `
       + `git merge ${config.mainBranch} in the task worktree, resolves and commits, then factory task merge`, 3, { conflicts });
     if (based && await clearBase(ctx, repo, id))
       return { data: { changed, head }, text: `${id} no longer builds on ${based.job}, which is merged: run factory check ${id}, then the review` };
-    // Checks during the job were affected-only: the merge needs a full one at the tip, whether main moved or not. Before that an affected one is enough.
-    const check = `factory check ${id}${["merge-queue", "merging"].includes(stage) ? " --full" : ""}`;
+    // Checks during the job may take over earlier results: the merge needs one of its own at the tip, whether main moved or not. Before that an affected one is enough.
+    const check = ["merge-queue", "merging"].includes(stage)
+      ? mergeCheckCommand(config, job) : `factory check ${id}`;
     return { data: { changed, head },
       text: !changed ? `${id} already has ${config.mainBranch}: run ${check} (green steps are reused)`
         : `${config.mainBranch} merged into ${id}: run ${check}` };

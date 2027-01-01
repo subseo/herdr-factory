@@ -7,6 +7,8 @@ import { loadConfig } from "./config.js";
 import { FactoryError } from "./errors.js";
 import { readText } from "./files.js";
 import { activeNight, endNight, inScope, nightDone } from "./night.js";
+import { wantCheck } from "./staging.js";
+import { startStagingCheck } from "./staging-check.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./board.js").Board} Board */
@@ -67,8 +69,18 @@ export async function closeNight(ctx, repo) {
     why = over(b);
     if (why) endNight(b, ctx.now().toISOString(), why);
   });
-  if (why) ctx.err(`night run over (${why}): factory night report, and show it to the human`);
+  if (why) {
+    ctx.err(`night run over (${why}): factory night report, and show it to the human`);
+    await checkStagingFor(ctx, repo, "the night run has ended");
+  }
   return why;
+}
+
+/** At both ends of a run staging is checked as a whole, unless its code is green already. Nobody waits for it. @param {Ctx} ctx @param {string} repo @param {string} why @returns {Promise<string|null>} a warning */
+export async function checkStagingFor(ctx, repo, why) {
+  try { await wantCheck(ctx, repo, why); }
+  catch (e) { return /** @type {Error} */ (e).message; }
+  return startStagingCheck(ctx, repo);
 }
 
 /** Why the board's run is over, or null; the files are read once. @param {Ctx} ctx @param {string} repo @returns {Promise<(b: Board) => string|null>} */

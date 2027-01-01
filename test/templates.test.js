@@ -32,7 +32,7 @@ const all = rendered("sourdough");
 /** The manager's skill with the setup it reads for /factory setup. */
 const managerSkill = `${all[".claude/skills/factory/SKILL.md"]}\n${all[".claude/skills/factory/setup.md"]}\n${all[".claude/skills/factory/triage.md"]}`;
 /** The files beside SKILL.md the manager reads only when their flow comes up (AC42). */
-const ON_DEMAND = ["setup.md", "intake.md", "capabilities.md", "review-jobs.md", "design-check.md", "triage.md", "pick-job.md", "name.md", "night.md", "bugs.md"];
+const ON_DEMAND = ["setup.md", "intake.md", "capabilities.md", "review-jobs.md", "design-check.md", "triage.md", "pick-job.md", "name.md", "night.md", "bugs.md", "staging.md"];
 
 /** A file beside SKILL.md the manager reads when its flow comes up (capabilities.md, review-jobs.md, …). */
 const skillFile = (/** @type {string} */ name) => all[`.claude/skills/factory/${name}`];
@@ -1374,4 +1374,27 @@ test("fewer UI tests AC1: what gets a UI test stands once, in factory/ui-tests.m
   // What stays: the artboard's viewport, and a whole flow per capability.
   assert.ok(agent("ui-reviewer").includes("no screenshot at the artboard's `Viewport:` is CHANGES"));
   assert.ok(agent("capability-planner").includes("at least one [e2e] or [live] over the whole flow"));
+});
+
+test("staging AC18 in a project with a staging branch no text sends an agent to main, and the texts name the commands there are", () => {
+  const on = validateConfig({ ...structuredClone(EXAMPLE), mainBranch: "staging", releaseBranch: "main" });
+  for (const f of files.filter((x) => x.dest.endsWith(".md"))) {
+    const text = render(readFileSync(f.src, "utf8"), templateVars(on, "0.1.0"));
+    // "the main checkout", "the main things": the word, not the branch.
+    for (const line of text.split("\n")) assert.doesNotMatch(line, /`main`|\b(?:into|onto|on|to|from|of|merge) main\b(?! (?:checkout|thing|way|flow|fork|path|part|column|area|screen))|\bmain'?s? (?:stays|is|has|code|changed)\b/, `${f.dest}: ${line}`);
+  }
+  const flat = (/** @type {string} */ s) => s.replace(/\s+/g, " "), guide = flat(skillFile("staging.md")), lead = flat(all[".claude/agents/factory-lead.md"]);
+  for (const part of ["`factory staging on`", "factory job new --repair --diagnose", "`factory staging check`", "`factory release <version>`", 'factory release stop "<why>"', 'factory release block "<what>"', "Never run `git push` or `gh` yourself", "Only on the human's word"]) assert.ok(guide.includes(part), part);
+  for (const c of ["staging", "staging on", "staging check", "release", "release stop", "release block", "release unblock"]) assert.ok(registry.has(c), c);
+  assert.ok(lead.includes("the check it prints:") && lead.includes("factory check <job-id> --full` (or `--merge`)"));
+  assert.ok(flat(all["factory/README.md"]).includes("with a staging branch `--merge`"));
+});
+
+test("modes AC17 the manager's texts name the modes, the look and the two lists, and no text has the old switch", () => {
+  const flat = (/** @type {string} */ s) => s.replace(/\s+/g, " "), skill = flat(skillFile("SKILL.md")), guide = flat(skillFile("staging.md"));
+  for (const part of ["`factory auto <mode> [--jobs <n>]`", "… changed what the human sees"]) assert.ok(skill.includes(part), part);
+  for (const part of ["`factory job full <id>`", "factory config --critical", "factory config --shared", "`critical`", "`shared`"]) assert.ok(guide.includes(part), part);
+  assert.ok(registry.has("job full"));
+  assert.ok(flat(all[".claude/agents/factory-lead.md"]).includes("`left for the check of staging: …` needs nothing"));
+  for (const [name, text] of Object.entries(all)) assert.doesNotMatch(text, /factory auto on/, name);
 });

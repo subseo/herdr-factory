@@ -248,3 +248,69 @@ test("pick: on unless the file says off; a wrong value is named, and turning it 
   assert.throws(() => at({ test: false }), /components\.ui\.pick\.test: unknown step \(use e2e\)/);
   assert.deepEqual([weakenedChecks(at({}), at({ e2e: false })), weakenedChecks(at({ e2e: false }), at({}))], [[], []]);
 });
+
+test("staging: off without releaseBranch; the settings and what is wrong in them", () => {
+  const of = (/** @type {object} */ raw) => validateConfig({ version: 1, ...raw });
+  const off = of({});
+  assert.deepEqual([off.releaseBranch, off.staging, off.release], [null, { every: 10 }, { steps: [] }]);
+  const on = of({ mainBranch: "staging", releaseBranch: "release/main", staging: { every: 3 }, release: { steps: [{ name: "update", command: "sh u.sh", more: 1 }] } });
+  assert.deepEqual([on.releaseBranch, on.staging, on.release], ["release/main", { every: 3 }, { steps: [{ name: "update", command: "sh u.sh" }] }]);
+  /** @type {[object, RegExp][]} */
+  const wrong = [[{ releaseBranch: "main" }, /releaseBranch: must be another branch than mainBranch/], [{ mainBranch: "s", releaseBranch: "-x" }, /releaseBranch: must be a branch name/],
+    [{ mainBranch: "s", releaseBranch: "a b" }, /releaseBranch: must be a branch name/], [{ mainBranch: "a..b", releaseBranch: "main" }, /mainBranch: must be a branch name/],
+    ...[0, 51, "x", 1.5].map((every) => /** @type {[object, RegExp]} */ ([{ staging: { every } }, /staging\.every: must be an integer from 1 to 50/])),
+    [{ staging: { evry: 1 } }, /staging\.evry: unknown key/], [{ release: [] }, /release: must be an object/], [{ release: { steps: [{ name: "a" }] } }, /release\.steps: must be an array/],
+    [{ release: { steps: [{ name: "a", command: "x" }, { name: "a", command: "y" }] } }, /two steps have the same name/]];
+  for (const [raw, message] of wrong) assert.throws(() => of(raw), message);
+});
+
+test("weakenedChecks: another branch, another number of merges, a release step that is gone, other or new", () => {
+  const step = { name: "update", command: "a" }, of = (/** @type {object} */ raw) => validateConfig({ version: 1, mainBranch: "staging", releaseBranch: "main", ...raw });
+  const main = of({ release: { steps: [step] } });
+  assert.deepEqual(weakenedChecks(main, of({ release: { steps: [step] } })), []);
+  assert.deepEqual(weakenedChecks(main, of({ release: { steps: [{ ...step, command: "true" }] } })), ["release.steps"]);
+  assert.deepEqual(weakenedChecks(main, of({ release: { steps: [step, { name: "new", command: "true" }] } })), ["release.steps"], "a new one runs on the human's machine");
+  assert.deepEqual(weakenedChecks(main, of({ staging: { every: 50 }, release: { steps: [step] } })), ["staging.every"]);
+  assert.deepEqual(weakenedChecks(main, of({ mainBranch: "main", releaseBranch: null })), ["mainBranch", "releaseBranch", "release.steps"]);
+});
+
+test("critical and shared: lists of globs, null when nobody has said", () => {
+  const of = (/** @type {object} */ over, /** @type {object} */ ui = {}) => validateConfig({ version: 1, components: { ui: { paths: ["ui/**", "core/**"], ...ui } }, ...over });
+  assert.deepEqual([of({}).critical, of({}).components.ui.shared], [null, null]);
+  assert.deepEqual([of({ critical: [] }).critical, of({}, { shared: ["core/**"] }).components.ui.shared], [[], ["core/**"]]);
+  assert.throws(() => of({ critical: "a" }), /critical: must be an array of globs/);
+  assert.throws(() => of({}, { shared: [1] }), /components\.ui\.shared: must be an array of globs/);
+});
+
+test("weakenedChecks: fewer critical places, a first list, and more that a component only uses", () => {
+  const of = (/** @type {object} */ over, /** @type {object} */ ui = {}) => validateConfig({ version: 1, components: { ui: { paths: ["ui/**"], ...ui } }, ...over });
+  const two = of({ critical: ["a", "b"] });
+  assert.deepEqual(weakenedChecks(two, of({ critical: ["b", "a", "c"] })), []);
+  for (const job of [of({ critical: ["a"] }), of({ critical: [] }), of({})]) assert.deepEqual(weakenedChecks(two, job), ["critical"]);
+  assert.deepEqual(weakenedChecks(of({}), two), ["critical"], "the security reviewer's paths are mostly more");
+  assert.deepEqual(weakenedChecks(of({}), of({})), []);
+  const shared = (/** @type {string[]|undefined} */ list) => of({}, list ? { shared: list } : {});
+  assert.deepEqual(weakenedChecks(shared(undefined), shared(["a"])), ["components.ui.shared"]);
+  assert.deepEqual(weakenedChecks(shared(["a"]), shared(["a", "b"])), ["components.ui.shared"]);
+  assert.deepEqual(weakenedChecks(shared(["a", "b"]), shared(["a"])), []);
+  assert.deepEqual(weakenedChecks(shared(["a"]), shared(undefined)), []);
+});
+
+test("modes AC4 what a job loosens for the jobs after it needs the human: the budget, inTask, pick, shared of a new component, the security paths", () => {
+  const of = (/** @type {object} */ over = {}, /** @type {object} */ app = {}) => validateConfig({ version: 1, mainBranch: "staging", releaseBranch: "main", components: { app: { paths: ["app/**"], test: "t", e2e: "e", ...app } }, ...over });
+  /** @type {[string, ReturnType<typeof of>, ReturnType<typeof of>][]} */
+  const weaker = [["taskBudget", of({ taskBudget: 0 }), of()], ["components.app.inTask", of({}, { inTask: { test: "always" } }), of({}, { inTask: { test: "never" } })], ["components.app.pick", of({}, { pick: { e2e: false } }), of()],
+    ["reviewers.security", of({ reviewers: { security: { always: true } } }), of({ reviewers: { security: { always: true, paths: ["x/**"] } } })]];
+  for (const [key, main, job] of weaker) {
+    assert.deepEqual(weakenedChecks(main, job), [key]);
+    assert.deepEqual(weakenedChecks(main, main), []);
+    const alone = { mainBranch: "main", releaseBranch: null };
+    assert.deepEqual(weakenedChecks({ ...main, ...alone }, { ...job, ...alone }), [], `${key}: without staging it shortens only the checks of tasks`);
+    if (key !== "reviewers.security") assert.deepEqual(weakenedChecks(job, main), [], `${key} the other way`);
+  }
+  assert.deepEqual(weakenedChecks(of({ taskBudget: 9 }), of({ taskBudget: 2 })), [], "it leaves no more out of a merge than a measured time does");
+  const critical = { critical: ["app/rights/**"] };
+  assert.deepEqual(weakenedChecks(of({ ...critical, reviewers: { security: { always: true } } }), of({ ...critical, reviewers: { security: { always: true, paths: ["x/**"] } } })), [], "critical says it");
+  const bill = (/** @type {object} */ more) => of({ components: { app: { paths: ["app/**"], test: "t", e2e: "e" }, bill: { paths: ["bill/**"], test: "b", ...more } } });
+  assert.deepEqual([weakenedChecks(of(), bill({})), weakenedChecks(of(), bill({ shared: ["bill/**"] }))], [[], ["components.bill.shared"]]);
+});

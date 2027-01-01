@@ -1,6 +1,6 @@
 # Backlog
 
-One line per feature. `/factory next` starts the first unchecked one; `/factory auto on [n]` keeps
+One line per feature. `/factory next` starts the first unchecked one; `/factory auto standard [n]` keeps
 starting them whenever a slot is free.
 
 `/factory capability <text>` cuts a big request into features: `- [~]` lines with a tag like

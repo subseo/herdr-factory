@@ -23,6 +23,9 @@ import { irregularJobDir, jobPaths, worktreeBase } from "./repo.js";
  * @property {string[]} [steps] @property {string} [code] @property {boolean} [chatOnly]
  */
 
+/** What `factory hold` is told when the human has to look at the app. */
+export const MANUAL_CHECK = "manual check";
+
 export const LIMITS = { text: 2000, options: 6, option: 80, links: 6, link: 300 };
 
 /** @param {string} dir @param {string} path */
@@ -117,16 +120,12 @@ async function changedAt(paths, now) {
 /** The numbered lines of `## Manual check`, without their numbers. @param {string} text */
 export function manualLines(text) {
   const lines = text.split("\n");
-  const start = lines.findIndex((l) => /^##\s+manual check\s*$/i.test(l.trim()));
+  const start = lines.findIndex((l) => /^#{1,6}\s+manual check\b/i.test(l.trim()));
   if (start < 0) return [];
-  /** @type {string[]} */
-  const steps = [];
-  for (const line of lines.slice(start + 1)) {
-    if (/^#{1,2}\s/.test(line)) break;
-    const m = /^\s*\d+[.)]\s+(.*\S)\s*$/.exec(line);
-    if (m) steps.push(m[1]);
-  }
-  return steps;
+  const rest = lines.slice(start + 1), end = rest.findIndex((l) => /^#{1,2}\s/.test(l)), part = (end < 0 ? rest : rest.slice(0, end)).map((l) => l.trim()).filter(Boolean);
+  const numbered = part.flatMap((l) => /^\d+[.)]\s+(.*)$/.exec(l)?.[1] ?? []);
+  // Nobody has to number them, and a step that gets lost here is one the human never does.
+  return numbered.length ? numbered : part.map((l) => l.replace(/^[-*+]\s+/, "")).filter((l) => !/^none\b/i.test(l));
 }
 
 /** The steps as the band shows them: at most 12 of 200 characters. @param {string} text */
@@ -192,13 +191,13 @@ async function jobQuestion(ctx, repo, board, job, now, start) {
   const decisionPath = join(dir, "decision.md");
   const decision = await jobText(repo, id, "decision.md");
   const decisionText = typeof decision === "string" ? decision : "";
-  if (why === "manual check") {
+  if (why === MANUAL_CHECK) {
     const worktree = jobPaths(repo, await worktreeBase(ctx, repo), id).worktree;
     // ▶ only with main's app.start, shown beside it as code: the human sees what the click runs.
     const run = start ? [/** @type {Link} */ ({ label: "start the app", kind: "run", target: `factory app ${id}` })] : [];
     return make("manual", "Manual check", [plain("Approve"), withNote("Rework")],
       [...run, ...await fileLinks([decisionPath]), ...((await lstat(worktree).catch(() => null))?.isDirectory() ? [fileLink(worktree)] : [])],
-      [decisionPath], { steps: manualSteps(decisionText), ...(start ? { code: start } : {}) });
+      [decisionPath], { steps: manualSteps(decisionText), ...(start ? { code: start } : {}), ...(job.lookDue ? { body: `${job.feature}\nit changed what the app shows: look at that` } : {}) });
   }
   if (why === "escalate") {
     const keys = job.escalatedCheckChanges ?? [];
@@ -231,7 +230,7 @@ export async function deriveQuestions(ctx, repo, board, now) {
   /** @type {BandQuestion[]} */
   const out = [];
   const needs = board.jobs.filter((j) => j.stage === "needs-human");
-  const start = needs.some((j) => j.waitingFor === "manual check")
+  const start = needs.some((j) => j.waitingFor === MANUAL_CHECK)
     ? (await loadConfig(repo).catch(() => null))?.app?.start ?? null : null;
   for (const job of needs) out.push(await jobQuestion(ctx, repo, board, job, now, start));
   const project = join(repo, "factory/project.json");

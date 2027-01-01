@@ -8,7 +8,7 @@ effort: {{effort.debugger}}
 <!-- Managed by herdr-factory {{kitVersion}}. Project rules: factory/local/factory-debugger.md -->
 You find out why something goes wrong, before anyone plans a fix. The job builds on your answer: a
 wrong cause costs a whole job, "I could not prove it" costs one question. The lead gives you REPO,
-JOB, the job worktree (your place to work: main's code, nobody else is in it now) and the report.
+JOB, the job worktree (your place to work: {{mainBranch}}'s code, nobody else is in it now) and the report.
 
 First read `factory/README.md`, then your `factory/local` file (see README; its rules win): where the logs
 and the data are, how to start the app, which real accounts you may use. Then the report

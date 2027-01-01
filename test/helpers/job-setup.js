@@ -41,6 +41,8 @@ export const passGate = (s, id) => patchJob(s, (j) => {
 /** Job 001 with a plan, after its factory go (stage plan). @param {{config?: object, plan?: string, files?: Record<string,string>, live?: object[]}} [opts] */
 export async function startedJob({ config = CONFIG, plan = PLAN, files = {}, live = [] } = {}) {
   const repo = await makeRepo("my repo", { "factory/project.json": JSON.stringify(config), "src/types.ts": "a\n", ...files });
+  const branch = /** @type {{mainBranch?: string}} */ (config).mainBranch;
+  if (branch && branch !== "main") git(repo, "checkout", "-q", "-b", branch);
   const home = mkdtempSync(join(tmpdir(), "fx-home-"));
   /** @param {Record<string, any>} [over] */
   const ctx = (over = {}) => fakeCtx({ cwd: repo, home, env: { HC_TERMINAL_ID: "t2y" },

@@ -3,7 +3,9 @@
 // recording of a whole green run as REPO's map. Project code and agents write in these places: what has not the right shape is no recording.
 import { lstat, readdir } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize } from "node:path";
-import { lastFullCheck } from "./check-partial.js";
+import { isCut } from "./affected.js";
+import { lastMergeCheck } from "./check-partial.js";
+import { namedSteps } from "./step-times.js";
 import { blockedAt, isObject, isPlainFile, isStrings, readPlainText, writeTextAtomic } from "./files.js";
 
 /** How a test is called. `spec`: the file Playwright loads; `at`: the one that declares the test, when that is another (a function the spec calls).
@@ -123,12 +125,22 @@ export async function onceRed(jobDir, step, tasks) {
  */
 export async function jobMap(repo, jobDir, step, mergedTasks) {
   const file = mapFile(repo, step.component);
-  if (file === null) return null;
+  return file === null ? null : mapOf([await loadRecording(file, step), ...await recordingsOf(jobDir, step, ["check-", ...mergedTasks.map((t) => `check-${t}-`)])]);
+}
+
+/** Only REPO's map: no agent of a job has written it. @param {string} repo @param {UiStep} step @returns {Promise<UiMap|null>} */
+export async function repoMap(repo, step) {
+  const file = mapFile(repo, step.component);
+  return file === null ? null : mapOf([await loadRecording(file, step)]);
+}
+
+/** @param {(Recording|null)[]} recordings the first one's test folder counts @returns {UiMap|null} */
+function mapOf(recordings) {
   /** @type {UiMap|null} */
   let map = null;
   /** The files of the specs without an entry yet. @type {Map<string, Set<string>>} */
   const used = new Map(), entries = new Set();
-  for (const r of [await loadRecording(file, step), ...await recordingsOf(jobDir, step, ["check-", ...mergedTasks.map((t) => `check-${t}-`)])]) {
+  for (const r of recordings) {
     if (!r || (map && r.root !== map.root)) continue;
     map ??= { root: r.root, dirs: new Set(), uses: new Map(), tests: new Map() };
     for (const d of r.dirs) map.dirs.add(d);
@@ -163,12 +175,14 @@ export async function stepRecordings(jobDir, check, steps) {
 }
 
 /**
- * After the merge of a job: the recordings of its green --full check become REPO's maps. Without a new one the old map stays.
+ * After the merge of a job: the recordings of its green check before the merge become REPO's maps. Without a new one the old map stays.
  * @param {string} repo @param {string} jobDir @param {string} tip the commit that was merged @returns {Promise<string[]>} what the human should know
  */
 export async function keepMaps(repo, jobDir, tip) {
-  const last = await lastFullCheck(jobDir, "check-");
+  const last = await lastMergeCheck(jobDir, "check-");
   if (!last?.ok || last.head !== tip) return [];
+  /** With staging a job's check may run some of the UI tests: the next check of staging records them all. */
+  const some = new Set(namedSteps(last.steps).filter(isCut).map((st) => st.component));
   /** @type {string[]} */
   const said = [];
   for (const { component, recording } of await stepRecordings(jobDir, `check-${last.n}`, last.steps)) {
@@ -176,7 +190,7 @@ export async function keepMaps(repo, jobDir, tip) {
     if (file === null) continue;
     const there = await lstat(file).catch(() => null);
     if (!recording || recording.cut || recording.red?.length !== 0) {
-      if (there) said.push(`${of} stays the old one: the job's last full check has no recording of the whole step`);
+      if (there && !some.has(component)) said.push(`${of} stays the old one: the job's last full check has no recording of the whole step`);
       continue;
     }
     const link = await blockedAt(repo, dirname(file)), foreign = there && !isPlainFile(there);

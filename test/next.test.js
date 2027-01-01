@@ -8,7 +8,7 @@ import "../src/commands/index.js";
 import { fakeCtx } from "./helpers/fake-ctx.js";
 import { makeRepo, writeFiles } from "./helpers/git-repo.js";
 import { hcRunOutput } from "./helpers/fixtures.js";
-import { lastJson } from "./helpers/job-setup.js";
+import { lastJson, setManager } from "./helpers/job-setup.js";
 
 const BACKLOG = "# Backlog\n\nIntro text.\n\n- [x] old → 001-old\n- [ ] Export as CSV\n- [ ] Dark mode\n";
 
@@ -17,6 +17,7 @@ async function setup({ maxParallel = 2, backlog = BACKLOG } = {}) {
   const config = { version: 1, maxParallel, components: { app: { paths: ["**"], test: "true" } } };
   const repo = await makeRepo("my repo", { "factory/project.json": JSON.stringify(config), "factory/backlog.md": backlog });
   const home = mkdtempSync(join(tmpdir(), "fx-home-"));
+  setManager(repo);
   const ctx = (/** @type {() => void} */ onRun = () => {}) => fakeCtx({ cwd: repo, home, env: { HC_TERMINAL_ID: "t2y" },
     responses: { hc: { run: (args) => (onRun(), { code: 0, stdout: hcRunOutput(args[args.indexOf("--name") + 1]), stderr: "" }),
       ls: { code: 0, stdout: JSON.stringify({ terminals: [] }), stderr: "" } } } });
@@ -62,19 +63,57 @@ test("next with an empty backlog exits 3 and creates no job", async () => {
 
 test("auto on/off switches the autopilot in the board, with an optional job budget", async () => {
   const { board, run } = await setup();
-  assert.deepEqual((await run("auto")).data, { on: false, left: null });
-  assert.deepEqual((await run("auto", "on", "--jobs", "2")).data, { on: true, left: 2 });
-  assert.deepEqual(board().auto, { on: true, left: 2 });
-  assert.deepEqual((await run("auto", "off")).data, { on: false, left: null });
-  assert.deepEqual((await run("auto", "on")).data, { on: true, left: null });
+  assert.deepEqual((await run("auto")).data, { on: false, left: null, mode: "manual" });
+  assert.deepEqual((await run("auto", "on", "--jobs", "2")).data, { on: true, left: 2, mode: "standard" });
+  assert.deepEqual(board().auto, { on: true, left: 2, mode: "standard" });
+  assert.deepEqual((await run("auto", "off")).data, { on: false, left: null, mode: "manual" });
+  assert.deepEqual((await run("auto", "on")).data, { on: true, left: null, mode: "standard" });
   assert.equal((await run("auto", "on", "--jobs", "0")).code, 2);
   assert.equal((await run("auto", "maybe")).code, 2);
+});
+
+test("auto supervised and standard name the mode; on keeps the last one; only the manager switches it", async () => {
+  const { board, repo, run, runText } = await setup();
+  assert.deepEqual((await run("auto", "supervised", "--jobs", "3")).data, { on: true, left: 3, mode: "supervised" });
+  assert.equal((await runText("auto")).text, "autopilot on, supervised (3 jobs left)");
+  await run("auto", "off");
+  assert.deepEqual(board().auto, { on: false, left: null, mode: "supervised" });
+  assert.equal((await run("auto", "on")).data.mode, "supervised");
+  await run("next", "--auto");
+  assert.equal((await run("auto", "standard")).data.mode, "standard");
+  await run("next", "--auto");
+  assert.deepEqual(board().jobs.map((/** @type {any} */ j) => j.mode), ["supervised", "standard"]);
+  assert.equal((await run("auto", "off", "--jobs", "2")).code, 2);
+  const agent = fakeCtx({ cwd: repo, env: { HC_TERMINAL_ID: "t9" } });
+  assert.equal(await main(["auto", "supervised"], agent), 3);
+  assert.match(agent.errors.join(""), /factory auto is for the manager/);
+  assert.equal(await main(["auto"], agent), 0, "anybody may look");
+});
+
+test("a job started by hand with the autopilot off is manual; a looser mode at the start takes nothing away", async () => {
+  const { board, repo, run } = await setup({ maxParallel: 1 });
+  await run("auto", "standard");
+  await run("next", "--auto");
+  await run("auto", "off");
+  await run("job", "new", "by hand");
+  const b = board();
+  assert.equal(b.jobs[1].mode, undefined);
+  await run("config", "--max-parallel", "2");
+  await run("job", "start", "002-by-hand");
+  assert.equal(board().jobs[1].mode, "manual");
+  await run("job", "new", "strict");
+  const c = board();
+  c.jobs[2].mode = "standard";
+  writeFiles(repo, { "factory/board.json": JSON.stringify(c) });
+  await run("config", "--max-parallel", "3");
+  await run("job", "start", "003-strict");
+  assert.equal(board().jobs[2].mode, "standard");
 });
 
 test("status shows the autopilot", async () => {
   const { run } = await setup();
   await run("auto", "on", "--jobs", "3");
-  assert.deepEqual((await run("status")).data.auto, { on: true, left: 3 });
+  assert.deepEqual((await run("status")).data.auto, { on: true, left: 3, mode: "standard" });
 });
 
 test("next --auto does nothing while the autopilot is off", async () => {
@@ -89,9 +128,10 @@ test("next --auto starts one job, counts the budget down and switches off at 0",
   const { board, run } = await setup({ maxParallel: 3 });
   await run("auto", "on", "--jobs", "2");
   assert.equal((await run("next", "--auto")).data.id, "001-export-as-csv");
-  assert.deepEqual(board().auto, { on: true, left: 1 });
+  assert.deepEqual(board().auto, { on: true, left: 1, mode: "standard" });
   assert.equal((await run("next", "--auto")).data.id, "002-dark-mode");
-  assert.deepEqual(board().auto, { on: false, left: null });
+  assert.deepEqual(board().auto, { on: false, left: null, mode: "standard" });
+  assert.deepEqual(board().jobs.map((/** @type {any} */ j) => j.mode), ["standard", "standard"], "the last one keeps the mode it was started in");
   assert.equal((await run("next", "--auto")).data.reason, "autopilot off");
 });
 
@@ -145,6 +185,7 @@ test("next --auto with an empty backlog reports it and keeps the autopilot on", 
 test("next --auto starts nothing before the walking skeleton gave the repo components", async () => {
   const config = { version: 1, components: {} };
   const repo = await makeRepo("my repo", { "factory/project.json": JSON.stringify(config), "factory/backlog.md": BACKLOG });
+  setManager(repo);
   const c = fakeCtx({ cwd: repo, home: mkdtempSync(join(tmpdir(), "fx-home-")), env: { HC_TERMINAL_ID: "t2y" },
     responses: { hc: { ls: { code: 0, stdout: JSON.stringify({ terminals: [] }), stderr: "" } } } });
   await main(["auto", "on"], c);
@@ -265,6 +306,7 @@ test("the autopilot does not count waiting jobs", async () => {
 test("next with a queued skeleton says to start it; a running one says to wait", async () => {
   const config = { version: 1, components: {} };
   const repo = await makeRepo("my repo", { "factory/project.json": JSON.stringify(config), "factory/backlog.md": BACKLOG });
+  setManager(repo);
   const c = fakeCtx({ cwd: repo, home: mkdtempSync(join(tmpdir(), "fx-home-")), env: { HC_TERMINAL_ID: "t2y" },
     responses: { hc: { ls: { code: 0, stdout: JSON.stringify({ terminals: [] }), stderr: "" } } } });
   await main(["job", "new", "Walking skeleton: first run"], c);

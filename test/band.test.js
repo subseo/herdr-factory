@@ -37,7 +37,7 @@ test("AC9 band in the manager terminal returns summary, now, idle, settings, que
   assert.match(d.now, /^\S.*\.$/);
   assert.match(d.now, /001-export/);
   assert.equal(d.idle === null || typeof d.idle.minutes !== "undefined", true);
-  assert.deepEqual(d.settings.auto, { on: true, left: 2 });
+  assert.deepEqual(d.settings.auto, { on: true, left: 2, mode: "standard" });
   assert.equal(d.settings.maxParallel, 3);
   assert.equal(d.settings.preset, "Claude Code low");
   assert.deepEqual(d.settings.presets, ["Claude Code low", "Claude Code high"]);

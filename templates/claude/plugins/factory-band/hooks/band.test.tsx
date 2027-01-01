@@ -73,7 +73,7 @@ const band = (questions: Question[], over: Record<string, unknown> = {}) => ({
   summary: '015-e needs you · 017-x needs you',
   now: '017-x waits for spec check.',
   idle: null,
-  settings: { auto: { on: true, left: 3 }, maxParallel: 2, preset: 'Mixed', presets: ['Claude Code', 'Mixed', 'DeepSeek'], resume: false },
+  settings: { auto: { on: true, left: 3, mode: 'supervised' }, maxParallel: 2, preset: 'Mixed', presets: ['Claude Code', 'Mixed', 'DeepSeek'], resume: false },
   questions,
   undelivered: [],
   commands: CMDS,
@@ -209,9 +209,9 @@ test('no question: the Open tab, Nothing waits for you.', async ($, on) => {
 
 test('the badge reads the budget on every tab', async ($, on) => {
   const cases: [Record<string, unknown>, RegExp, string][] = [
-    [{ on: true, left: 4 }, /^ auto ● 4 left $/, '#1f3d2a'],
-    [{ on: true, left: 1 }, /^ auto ● 1 left $/, '#45351a'],
-    [{ on: true, left: null }, /^ auto ● ∞ endless $/, '#1f3d2a'],
+    [{ on: true, left: 4, mode: 'supervised' }, /^ auto ● supervised · 4 left $/, '#1f3d2a'],
+    [{ on: true, left: 1 }, /^ auto ● standard · 1 left $/, '#45351a'],
+    [{ on: true, left: null }, /^ auto ● standard · ∞ endless $/, '#1f3d2a'],
     [{ on: false, left: null }, /^ auto ○ off $/, '#36425a'],
     // A night run takes the autopilot's place: it is what the autopilot works on.
     [{ on: true, left: null, night: { merged: 2, total: 5 } }, /^ night ● 2\/5 $/, '#1f3d2a'],
@@ -266,6 +266,15 @@ test('the chosen tab falls back to the first when its asker is gone', async ($, 
   await w.clock.advance(3_000)
   expect(await ui.find({ key: 'tab:lead-015-e' })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /017-x: spec check/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a red staging branch and a release that waits stand under NOW', async ($, on) => {
+  const w = world(on, band([SPEC], { staging: { text: 'staging red: core test – only a repair merges', tone: 'error' } }))
+  await $.session.start({ cwd: REPO, surface: 'terminal', isInteractive: true })
+  await w.clock.settle()
+  const ui = await $.ui.mount({ plugin: 'factory-band', surface: 'terminal', component: 'AbovePrompt', props: PROPS })
+  expect((await ui.find({ type: 'Text', text: /staging red: core test – only a repair merges/ }))?.props.color).toBe('error')
   await ui.unmount()
 })
 
@@ -384,15 +393,16 @@ test('AC12 each settings click runs its command; the status line shows open coun
   const w = world(on, band([SPEC, DESIGN]))
   await $.session.start({ cwd: REPO, surface: 'terminal', isInteractive: true })
   await w.clock.settle()
-  expect(w.statuses.at(-1)).toBe('factory: 2 open · auto 3')
+  expect(w.statuses.at(-1)).toBe('factory: 2 open · supervised 3')
   const ui = await $.ui.mount({ plugin: 'factory-band', surface: 'terminal', component: 'AbovePrompt', props: PROPS })
   await ui.press({ key: 'tab:settings' })
-  for (const key of ['set:auto', 'set:left-', 'set:left+', 'set:left-inf', 'set:par-', 'set:par+', 'set:preset', 'set:resume']) {
+  for (const key of ['set:auto:off', 'set:auto:standard', 'set:left-', 'set:left+', 'set:left-inf', 'set:par-', 'set:par+', 'set:preset', 'set:resume']) {
     await ui.press({ key })
   }
   const settings = w.runs.filter((r) => r[1] !== 'band')
   expect(settings).toEqual([
     ['factory', 'auto', 'off'],
+    ['factory', 'auto', 'standard', '--jobs', '3'],
     ['factory', 'auto', 'on', '--jobs', '2'],
     ['factory', 'auto', 'on', '--jobs', '4'],
     ['factory', 'auto', 'on'],
@@ -572,11 +582,36 @@ test('endless: the budget offers limit to n jobs; off says so', async ($, on) =>
   await ui.unmount()
 })
 
+test('the mode: the one that is on is no button, off keeps no budget, and at night none of them is on', async ($, on) => {
+  let auto: Record<string, unknown> = { on: false, left: null, mode: 'manual' }
+  const w = world(on, () => band([SPEC], { settings: { auto, night: auto.night, maxParallel: 2, preset: 'Mixed', presets: ['Mixed'], resume: false } }))
+  await $.session.start({ cwd: REPO, surface: 'terminal', isInteractive: true })
+  await w.clock.settle()
+  const ui = await $.ui.mount({ plugin: 'factory-band', surface: 'terminal', component: 'AbovePrompt', props: PROPS })
+  await ui.press({ key: 'tab:settings' })
+  const keys = ['off', 'supervised', 'standard']
+  const shown = async () => { const r: string[] = []; for (const k of keys) if (await ui.find({ key: `set:auto:${k}` })) r.push(k); return r }
+  expect(await shown()).toEqual(['supervised', 'standard'])
+  expect(await ui.find({ type: 'Text', text: /^ off $/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^you start each job and look at what it changes$/ })).toBeDefined()
+  await ui.press({ key: 'set:auto:supervised' })
+  expect(w.runs.filter((r) => r[1] !== 'band')).toEqual([['factory', 'auto', 'supervised']])
+  auto = { on: true, left: null, mode: 'supervised' }
+  await w.clock.advance(3_000)
+  expect(await shown()).toEqual(['off', 'standard'])
+  auto = { on: true, left: null, mode: 'autonomous', night: { merged: 1, total: 2 } }
+  await w.clock.advance(3_000)
+  expect(await shown()).toEqual(keys)
+  expect(await ui.find({ type: 'Text', text: /^a night run decides alone$/ })).toBeDefined()
+  await ui.press({ key: 'tab:lead-017-x' })
+  await ui.unmount()
+})
+
 test('AC12 status line: no limit reads ∞, off reads off', async ($, on) => {
   const w = world(on, band([SPEC], { settings: { auto: { on: true, left: null }, maxParallel: 1, preset: 'Mixed', presets: ['Mixed'], resume: true } }))
   await $.session.start({ cwd: REPO, surface: 'terminal', isInteractive: true })
   await w.clock.settle()
-  expect(w.statuses.at(-1)).toBe('factory: 1 open · auto ∞')
+  expect(w.statuses.at(-1)).toBe('factory: 1 open · standard ∞')
 })
 
 test('AC12 a failed poll keeps the last data and shows one error line', async ($, on) => {
@@ -858,7 +893,7 @@ test('settings are chips, not bracketed buttons, one row per setting', async ($,
   await w.clock.settle()
   const ui = await $.ui.mount({ plugin: 'factory-band', surface: 'terminal', component: 'AbovePrompt', props: PROPS })
   await ui.press({ key: 'tab:settings' })
-  for (const key of ['set:auto', 'set:left-', 'set:left+', 'set:left-inf', 'set:par-', 'set:par+', 'set:preset', 'set:resume']) {
+  for (const key of ['set:auto:off', 'set:auto:standard', 'set:left-', 'set:left+', 'set:left-inf', 'set:par-', 'set:par+', 'set:preset', 'set:resume']) {
     const b = await ui.find({ key })
     expect(b?.props.plain).toBe(true)
     const chip = b?.children.find((c) => typeof c === 'object' && c !== null) as { props?: Record<string, unknown> } | undefined

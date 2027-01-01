@@ -9,6 +9,7 @@ import { register, registry } from "../cli.js";
 import { loadConfig } from "../config.js";
 import { DIAGNOSIS_CHECK } from "../diagnosis.js";
 import { FactoryError } from "../errors.js";
+import { goneLine, letLooksGo } from "../look.js";
 import { LATER } from "../later.js";
 import { NOT_A_PLAIN_FILE, exists, isRegularFile, readPlainText, readText, writeTextAtomic } from "../files.js";
 import { hcList } from "../herdr.js";
@@ -16,7 +17,7 @@ import { nightFile } from "../job-meta.js";
 import { assertManager, isManager } from "../manager.js";
 import { jobNames } from "../names.js";
 import { PARKED, activeNight, canFill, endNight, inScope, parseUntil, scopeLines } from "../night.js";
-import { closeNight, nightOver } from "../night-run.js";
+import { checkStagingFor, closeNight, nightOver } from "../night-run.js";
 import { nightReport } from "../night-report.js";
 import { featuresRead, fillAnswers, parseNightQuestions } from "../night-questions.js";
 import { endedJob } from "../questions.js";
@@ -209,6 +210,10 @@ register("night start", {
     const warnings = [];
     const noWatch = await startWatch(ctx, repo);
     if (noWatch) warnings.push(noWatch);
+    const notChecked = await checkStagingFor(ctx, repo, "a night run starts");
+    if (notChecked) warnings.push(notChecked);
+    const looks = await letLooksGo(ctx, repo);
+    warnings.push(...looks.warnings);
     const live = new Set((await hcList(ctx).catch(() => [])).map((t) => t.name));
     const night = /** @type {import("../board.js").Night} */ (after.night);
     for (const j of after.jobs) {
@@ -216,8 +221,8 @@ register("night start", {
       const w = await tellLead(ctx, repo, j.id, `night run: read ${q.path}: the answers bind this job like a brief`);
       if (w) warnings.push(w);
     }
-    return { data: { run, lines: s.lines, jobs: night.jobs, until: night.until, decide, ...(warnings.length ? { warnings } : {}) },
-      text: [`night run ${run} is on: ${s.lines.join(", ") || "the running jobs"}${until ? `, until ${values.until}` : ""} – run factory next --auto now`,
+    return { data: { run, lines: s.lines, jobs: night.jobs, until: night.until, decide, ...(looks.gone.length ? { gone: looks.gone } : {}), ...(warnings.length ? { warnings } : {}) },
+      text: [`night run ${run} is on: ${s.lines.join(", ") || "the running jobs"}${until ? `, until ${values.until}` : ""} – run factory next --auto now`, ...goneLine(looks.gone),
         ...warnings.map((w) => `warning: ${w}`)].join("\n") };
   },
 });
@@ -264,7 +269,8 @@ register("night stop", {
       run = b.night.run;
       endNight(b, ctx.now().toISOString(), "stopped");
     });
-    return { data: { run, auto: b.auto }, text: `night run ${run} ended – factory night report shows what it did` };
+    const warning = await checkStagingFor(ctx, repo, "the night run has ended");
+    return { data: { run, auto: b.auto, ...(warning ? { warnings: [warning] } : {}) }, text: `night run ${run} ended – factory night report shows what it did${warning ? `\nwarning: ${warning}` : ""}` };
   },
 });
 

@@ -6,7 +6,7 @@ import { BIG_GUIDE, biggestSections } from "../guide-brief.js";
 import { register, VERSION } from "../cli.js";
 import { CODEX_TRUST_SHOWN, codexConfigPath, codexTrust } from "../codex-trust.js";
 import { coldTests, isManifest, loadConfig, validateConfig } from "../config.js";
-import { cut, exists, oneLine, readJson, readPlainText, readText } from "../files.js";
+import { cut, exists, oneLine, readJson, readPlainText, readText, someOf } from "../files.js";
 import { gitVersionProblem, MIN_GIT } from "../git-version.js";
 import { codexHookGaps, foreignCodexHooks } from "../kit/codex-hooks.js";
 import { CODEX_HEADER } from "../harness.js";
@@ -16,11 +16,15 @@ import { hasPi, listsPiCode, PI_CODE_SPEC, PI_CODE_VERSION, PI_INSTALL_HINT, piC
 import { BUILTIN, LEAVE_PROJECT_PRESET, newJobPreset, PRESETS_SHOWN, readPresets, readPresetsSafe, usesCodex } from "../presets.js";
 import { CODES_SHOWN, projectCode } from "../project-code.js";
 import { guardBlocker, pushGuardGaps } from "../push-guard.js";
+import { isProtected } from "../gh.js";
+import { remoteOf } from "../git-remote.js";
+import { hookHint, hookState } from "../main-hook.js";
 import { git, hasCommits, isTracked, repoRoot, untrack, worktreeBase, worktrees } from "../repo.js";
 import { shWord } from "../send.js";
 import { duration, measuredSteps, MIN_RUNS, missingQueues } from "../step-queue.js";
 import { measuredSizes, missingSizes } from "../step-size.js";
 import { vmProblem } from "../vm.js";
+import { allLayers } from "../vm-layers.js";
 import { vmOfMachine } from "../vm-pool.js";
 import { tempHint } from "../temp-folder.js";
 import { spentHints } from "../time-spent.js";
@@ -43,6 +47,16 @@ function bigGuideHint(text) {
     + "Ask the manager to move what concerns one component into factory/components/<c>.md"];
 }
 
+/** With staging, how much of a job is checked before its merge goes by these two lists (src/risk.js, src/needs.js). @param {import("../config.js").ProjectConfig} config @returns {string[]} */
+function listHints({ critical, components }) {
+  const all = Object.entries(components), twice = [...new Set(all.flatMap(([, c]) => c.paths))].filter((p) => {
+    const users = all.filter(([, c]) => c.paths.includes(p));
+    return users.length > 1 && users.every(([, c]) => c.shared === null);
+  });
+  return [...critical ? [] : ["hint: factory/project.json has no `critical`, so each change in the security reviewer's paths counts as a high risk: propose the few places where a fault costs most (rights, secrets, deletion, backup) "
+    + 'to the human, then factory config --critical "<glob>, <glob>"'],
+  ...twice.length ? [`hint: ${someOf(twice, 3)} ${twice.length === 1 ? "is" : "are"} in the paths of several components, so each change there tests all of them before a merge: name the ones that only use it with factory config --shared "<component>=<glob>"`] : []];
+}
 const manifestHint = (/** @type {string[]} */ globs) => `hint: hotspots in factory/project.json lists ${globs.join(", ")}: `
   + "jobs wait for each other because of them, and git merges them almost always. Remove them unless your jobs often collide there";
 
@@ -91,6 +105,12 @@ async function stepTimeHints(config, repo, steps) {
 /** Copies of a disk cost nothing on these. */
 const COW = ["btrfs", "xfs", "apfs", "zfs", "bcachefs"];
 
+/** What each VM copies on such a disk: this project's newest base. @param {Ctx} ctx @param {string} repo */
+async function baseSize(ctx, repo) {
+  const base = (await allLayers(ctx, repo).catch(() => [])).findLast((l) => l.kind === "base" && l.ready && !l.old && !l.own && typeof l.diskKb === "number");
+  return base ? `: the base it copies has ${Math.max(1, Math.round(/** @type {number} */ (base.diskKb) / 1024 ** 2))} GB` : "";
+}
+
 /**
  * Can the checks run in microVMs, when the project wants that, and which settings have no effect then?
  * @param {Ctx} ctx @param {import("../config.js").ProjectConfig} config @param {string} repo @param {(name: string, ok: boolean, hint: string) => void} check @param {string[]} hints
@@ -108,7 +128,7 @@ async function vmChecks(ctx, config, repo, check, hints) {
     why ?? (typeof share === "string" ? share : `only ${Math.floor(free ?? 0)} GB are free on the disk: checks in VMs stop below ${share.minFreeDiskGb} (factory cleanup, factory vm clean)`));
   if (why) return;
   const { code, stdout } = await ctx.run("stat", ["-f", "-c", "%T", ctx.home]), disk = stdout.trim();
-  if (code === 0 && disk && !COW.includes(disk)) hints.push(`hint: ${oneLine(disk)} cannot copy a disk without its content (btrfs, XFS and APFS can): each start of a VM takes longer and more space`);
+  if (code === 0 && disk && !COW.includes(disk)) hints.push(`hint: ${oneLine(disk)} cannot copy a disk without its content (btrfs, XFS and APFS can): each start of a VM takes longer and more space${await baseSize(ctx, repo)}`);
   /** @type {Record<string, any>} */
   const raw = await readJson(join(repo, "factory/project.json"), {});
   // Only what somebody has chosen: factory init writes the defaults too.
@@ -166,6 +186,18 @@ async function pushGuardCheck(ctx, repo, gitOk) {
       hints.push(`git push is not blocked in ${w.path} for remote ${remote}: the next factory job start or task start there sets the guard`);
   }
   return [!hints.length, hints.join("; ")];
+}
+
+/**
+ * With staging: does this checkout refuse a push to the release branch, and does GitHub. @param {Ctx} ctx @param {string} repo @param {string} branch
+ * @param {(name: string, ok: boolean, hint: string) => void} check @param {string[]} hints
+ */
+async function releaseBranchChecks(ctx, repo, branch, check, hints) {
+  const { path, state } = await hookState(ctx, repo, branch);
+  check("release branch", state === "on", state === "foreign" ? hookHint(path, branch) : `${path} does not refuse a push to ${branch}: run factory staging on`);
+  const github = (await remoteOf(ctx, repo, branch))?.github;
+  if (github && await isProtected(ctx, repo, github, branch) === false)
+    hints.push(`hint: only this machine keeps pushes away from ${branch}: GitHub does it too when the branch is protected there (for a private repo from the Pro plan on)`);
 }
 
 /**
@@ -308,6 +340,10 @@ register("doctor", {
     const temp = tempHint(ctx.home);
     if (temp) hints.push(temp);
     hints.push(...bigGuideHint(await readPlainText(join(repo, "factory/architecture.md"))));
+    if (config && config.releaseBranch !== null) {
+      await releaseBranchChecks(ctx, repo, config.releaseBranch, check, hints);
+      hints.push(...listHints(config));
+    }
     if (config) {
       await vmChecks(ctx, config, repo, check, hints);
       const steps = await measuredSteps(repo, config);

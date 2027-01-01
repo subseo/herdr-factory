@@ -99,7 +99,7 @@ Each with the assumption you made.
 ## How to cut
 
 - 2–6 features. Each is a vertical slice that gives a user something and can be built,
-  reviewed and merged on its own. After every merge main stays green and nothing half-done is
+  reviewed and merged on its own. After every merge {{mainBranch}} stays green and nothing half-done is
   broken for users: unfinished parts are hidden or clearly marked as coming.
 - Each feature is at least a proper M job. Fewer, larger features beat many small ones. A
   pure-infrastructure feature only when no other feature can start without it.

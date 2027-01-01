@@ -161,7 +161,11 @@ async function twins(why, files = {}, opts = {}) {
 /** The board minus the herdr space (named after the repo path, so it differs between the twins). @param {S} s */
 const boardOf = (s) => {
   const b = s.board();
-  for (const j of b.jobs) delete j.space;
+  for (const j of b.jobs) {
+    delete j.space;
+    // A commit of the twin's own repo.
+    if (j.lookedAt) j.lookedAt = "the tip";
+  }
   return b;
 };
 

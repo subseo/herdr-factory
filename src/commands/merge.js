@@ -7,11 +7,13 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { register } from "../cli.js";
 import { capLines, lockBacklog, parseBacklog } from "../backlog.js";
+import { builtText, settleCaps } from "../cap-done.js";
+import { newDecisions } from "../decisions.js";
 import { capPath, capProgress, parseCap, setStatus } from "../capabilities.js";
 import { FINISH_MERGE, assertBaseMerged, mergeOpen } from "../based-on.js";
 import { findJob, readBoard, updateBoard } from "../board.js";
-import { checkChanges, unapproved } from "../check-changes.js";
-import { lastFullCheck } from "../check-partial.js";
+import { checkChanges, neverText, unapproved } from "../check-changes.js";
+import { lastFullCheck, lastMergeCheck } from "../check-partial.js";
 import { runnerAfterJob } from "../runner.js";
 import { loadConfig } from "../config.js";
 import { NOT_A_FOLDER, designDir, irregularDesignDir } from "../design.js";
@@ -22,7 +24,11 @@ import { DIAGNOSIS_CHECK, NO_FIX } from "../diagnosis.js";
 import { conflictFiles, currentBranch, git, headSha, irregularJobDir, jobFolderIds, jobPaths, mainSha, repoRoot, worktreeBase } from "../repo.js";
 import { jobNames } from "../names.js";
 import { advanceMergeQueue } from "../merge-queue.js";
+import { mergeNeeds, missingSteps } from "../needs.js";
 import { assertNotPaused, pausedJobs, tellLead } from "../restart.js";
+import { addMerge, checkDue, diffFiles, isStaging, keepRed, leftRed, mayMerge, mergeCheckCommand, noteGreen, queueClosed, sameCode, stagingOf, wantCheck } from "../staging.js";
+import { startStagingCheck } from "../staging-check.js";
+import { stepName } from "../time-spent.js";
 import { cleanupJob, cleanupLines } from "./cleanup.js";
 import { cleanedLine, sweepBeside } from "../old-data.js";
 import { releaseBased, releaseWaiters } from "./go.js";
@@ -31,6 +37,8 @@ import { matchesAny } from "../glob.js";
 import { LATER, parseLater, sortFollowUps, trackedFiles, writeLater } from "../later.js";
 import { failureText, runSetups, settlePendingSetups } from "../prepare.js";
 import { ACCEPTANCE, nextAcceptance, testFileProblems } from "../test-tasks.js";
+import { levelLine } from "../level.js";
+import { leftOut } from "../needs.js";
 import { keepMaps } from "../test-map.js";
 import { keepCounts } from "../ui-count.js";
 import { mergeMainInto } from "./job.js";
@@ -210,20 +218,6 @@ async function forbiddenEntryOn(ctx, repo, rev, main) {
 }
 
 /**
- * The `## ` headings the merge added to factory/decisions.md: an architect's `## decisions.md update`
- * is applied by a developer, and the human should see it at the merge.
- * @param {import("../ctx.js").Ctx} ctx @param {string} repo @param {string} before main's sha before the merge
- * @param {string} [after] the merge commit
- * @returns {Promise<string[]>}
- */
-async function newDecisions(ctx, repo, before, after = "HEAD") {
-  const diff = await git(ctx, ["diff", "--unified=0", "--no-ext-diff", "--no-textconv", "--no-color", before, after,
-    "--", "factory/decisions.md"], repo);
-  // Branch text for the manager's context: one short line each.
-  return diff.split("\n").filter((l) => l.startsWith("+## ")).map((l) => l.slice(1).trim().slice(0, 120));
-}
-
-/**
  * The commit that merged `tip` into main: the oldest commit on HEAD's first-parent line that
  * contains it, when its second parent is `tip`. A rerun after a failed board update finds the
  * tip in main already and diffs the decisions from this commit's first parent. Null when the
@@ -253,15 +247,15 @@ export function commitSubject(feature, id) {
 }
 
 /**
- * factory/project.json at two commits differs only in what `factory config` changes: maxParallel, the queues of steps and their `rerun`. How
- * many jobs run, where a step waits and what repeats a red one during a job says nothing about the result of a --full check, and the merge
- * needs one: it repeats a red step always as a whole.
+ * factory/project.json at two commits differs only in what `factory config` changes: maxParallel, the queues of steps and their `rerun`, `critical` and `shared`. How
+ * many jobs run, where a step waits and what repeats a red one during a job says nothing about the result of the check before a merge: it
+ * repeats a red step always as a whole. How much that check has to run is asked anew at the merge, with these lists as they are then.
  * any: the user's JSON, of any shape. @param {import("../ctx.js").Ctx} ctx @param {string} repo @param {string} a @param {string} b
  */
 async function onlySettings(ctx, repo, a, b) {
   /** @param {any} x */
-  const checks = (x) => JSON.stringify({ ...x, maxParallel: null, components: !isObject(x.components) ? x.components
-    : Object.entries(x.components).map(([name, c]) => [name, isObject(c) ? { ...c, queue: undefined, rerun: undefined } : c]) });
+  const checks = (x) => JSON.stringify({ ...x, maxParallel: undefined, critical: undefined, components: !isObject(x.components) ? x.components
+    : Object.entries(x.components).map(([name, c]) => [name, isObject(c) ? { ...c, queue: undefined, rerun: undefined, shared: undefined } : c]) });
   /** @param {string} rev @returns {Promise<any>} */
   const at = async (rev) => {
     const r = await ctx.run("git", ["show", `${rev}:factory/project.json`], { cwd: repo });
@@ -276,14 +270,15 @@ async function onlySettings(ctx, repo, a, b) {
  * settings in factory/project.json (onlySettings). git merges them, and the job's green
  * check still holds, so no rebase is needed.
  * @param {import("../ctx.js").Ctx} ctx @param {string} repo @param {string} tip @param {string} main
+ * @param {boolean} isNoted a capability is done in a commit of its own (src/cap-done.js)
  */
-async function onlyBacklogAhead(ctx, repo, tip, main) {
+async function onlyBacklogAhead(ctx, repo, tip, main, isNoted) {
   // With two of them (branches merged by hand) the diff from one says nothing about what git merge does.
   const [base, another] = (await ctx.run("git", ["merge-base", "--all", tip, main], { cwd: repo })).stdout.trim().split("\n");
   if (!base || another) return false;
   const files = (await git(ctx, ["-c", "core.quotePath=false", "diff", "--name-only", "-z", base, main], repo)).split("\0").filter(Boolean);
   // No file: main changed something and took it back (a queue clicked once around).
-  if (!files.every((f) => ["factory/backlog.md", LATER, "factory/project.json"].includes(f))) return false;
+  if (!files.every((f) => ["factory/backlog.md", LATER, "factory/project.json"].includes(f) || (isNoted && f.startsWith("factory/capabilities/")))) return false;
   return !files.includes("factory/project.json") || onlySettings(ctx, repo, base, main);
 }
 
@@ -366,6 +361,19 @@ register("merge", {
     // The gate saw an empty branch, so nobody has reviewed what came after it. No rebase helps: the human is asked again.
     if (job.fixPick === NO_FIX && !inMain) throw new FactoryError(`${id}: the human wants no fix, but ${job.branch} has commits of its own – factory hold ${id} ${DIAGNOSIS_CHECK}, `
       + "then ask the human again", 3, { noFix: true, head: tip });
+    const closed = addsNothing || mayMerge(board, config, job) ? null : queueClosed(board, config);
+    if (closed) {
+      // Its turn goes back, so a repair does not wait behind it; its lead gets the rebase again when the queue opens.
+      await updateBoard(repo, (b) => {
+        const j = findJob(b, id);
+        if (j.stage === "merging") j.stage = "merge-queue";
+        b.mergeQueue = [id, ...b.mergeQueue.filter((q) => q !== id)];
+      });
+      /** @type {string[]} */
+      const notes = [], next = await advanceMergeQueue(ctx, repo, notes), notStarted = await startStagingCheck(ctx, repo);
+      if (notStarted) notes.push(notStarted);
+      throw new FactoryError([`${id} waits in the merge queue: ${closed.text}${next ? `; ${next} merges next` : ""}`, ...notes.map((n) => `warning: ${n}`)].join("\n"), 3, { closed: closed.why, merging: next });
+    }
     const refuse = async (/** @type {string} */ why, /** @type {Record<string, unknown>} */ data) => {
       const warning = await sendRebase(ctx, repo, job, config.mainBranch);
       return new FactoryError(`${why} (${warning ? `warning: ${warning}` : `rebase sent to ${jobNames(job).lead}`})`, 3,
@@ -374,6 +382,12 @@ register("merge", {
     /** @param {string} folder */
     const notAFolderOnBranch = (folder) => new FactoryError(`${folder} on ${job.branch} ${NOT_A_FOLDER}: the lead makes it a real `
       + "folder on the branch, then reports ready to merge", 3, { folder });
+    /** What a repair leaves red on staging. @type {import("../board.js").Red["steps"]|null} */
+    let left = null;
+    /** The check of a repair says what is green there. @type {string|null} */
+    let healed = null;
+    /** How much its check ran, for staging. @type {Pick<import("../board.js").StagingMerge, "level"|"left">} */
+    let checked = {};
     if (!addsNothing) {
       // A rebase does not fix a link the branch commits: no message to the lead.
       const branchFolder = await irregularTreeOn(ctx, repo, tip);
@@ -387,17 +401,20 @@ register("merge", {
           + "git merge would overwrite or delete REPO's own – the lead removes it from the branch, then reports ready to merge",
         3, { path: forbidden.path });
       // Before the behind check: a rebase does not help, the human decides (hold, then approve records the keys).
-      const open = unapproved((await checkChanges(ctx, repo, tip, main)).weakened, job.approvedCheckChanges).map((c) => c.key);
+      const { weakened } = await checkChanges(ctx, repo, tip, main), never = neverText(weakened);
+      if (never) throw new FactoryError(`${id}: ${never}, then reports ready to merge`, 3, { checkChanges: weakened.filter((c) => c.never).map((c) => c.key) });
+      const open = unapproved(weakened, job.approvedCheckChanges).map((c) => c.key);
       if (open.length) throw new FactoryError(`${id} changes checks the human has not approved (${open.join(", ")}): `
         + `factory hold ${id} escalate, the human decides`, 3, { checkChanges: open });
       const behind = (await ctx.run("git", ["merge-base", "--is-ancestor", main, tip], { cwd: repo })).code !== 0
-        && !(await onlyBacklogAhead(ctx, repo, tip, main));
+        && !(await onlyBacklogAhead(ctx, repo, tip, main, isStaging(config)));
       if (behind) throw await refuse(`${id} is behind ${config.mainBranch}: the lead rebases`, { behind: true });
       // The gate ran before the rebase: a conflict solved in a test file, or main's own change to it, is no
       // version the test-writer has seen.
+      const changed = await diffFiles(ctx, repo, main, tip), command = mergeCheckCommand(config, job), what = isStaging(config) ? "check before the merge" : "full check";
       const tests = await testFileProblems(ctx, repo, tip, main, job);
       if (tests.length) {
-        const text = `${tests.join("; ")} – then factory check ${id} --full and report ready to merge`;
+        const text = `${tests.join("; ")} – then ${command} and report ready to merge`;
         const warning = await tellLead(ctx, repo, id, `acceptance tests – ${text}`);
         throw new FactoryError(`${text} (${warning ? `warning: ${warning}` : `sent to ${jobNames(job).lead}`})`, 3, { tests, sent: !warning });
       }
@@ -406,13 +423,18 @@ register("merge", {
       // file (a link, a FIFO that would block the read) counts as missing.
       const jobFolder = await irregularJobDir(repo, id);
       if (jobFolder) throw new FactoryError(`${jobFolder} ${NOT_A_FOLDER}: factory merge reads no check from it – make it a real folder, `
-        + `then run factory check ${id} --full`, 3, { folder: jobFolder });
+        + `then run ${command}`, 3, { folder: jobFolder });
       // `head` is HEAD even in a dirty worktree: only a clean check ran on exactly the tip.
-      const last = await lastFullCheck(jp.dir, "check-");
-      const fullOk = !!last?.ok && last.head === tip, dirty = fullOk && last?.clean !== true;
-      if (dirty) throw await refuse(`no green full check at ${tip.slice(0, 7)} without uncommitted changes: the lead commits them `
-        + `and runs factory check ${id} --full`, { dirty: true });
-      if (!fullOk) throw await refuse(`no green full check at ${tip.slice(0, 7)}: the lead runs factory check ${id} --full`, {});
+      const last = await (isStaging(config) ? lastMergeCheck : lastFullCheck)(jp.dir, "check-");
+      left = last?.full === true ? leftRed(board, job, last) : null;
+      if (job.repair && last) healed = `${id}/check-${last.n}`;
+      const fullOk = (!!last?.ok || left !== null) && last?.head === tip, dirty = fullOk && last?.clean !== true;
+      if (dirty) throw await refuse(`no green ${what} at ${tip.slice(0, 7)} without uncommitted changes: the lead commits them `
+        + `and runs ${command}`, { dirty: true });
+      if (!fullOk) throw await refuse(`no green ${what} at ${tip.slice(0, 7)}: the lead runs ${command}${job.repair ? " (a step is green only when everything wrong in it is mended)" : ""}`, {});
+      const judged = last && await mergeNeeds(ctx, repo, { config, board, job, jobDir: jp.dir, main, tip, changed }), missing = last && missingSteps(judged, last, { exact: true, left });
+      if (missing) throw await refuse(`check-${last.n} does not cover ${missing}${judged ? ` (${levelLine(judged)})` : ""}: the lead runs ${command}`, { missing });
+      if (judged) checked = { level: judged.level, left: leftOut(judged, last) };
     }
 
     /** The job folder and history file warnings, then the design ones. @type {string[]} */
@@ -472,7 +494,7 @@ register("merge", {
         if (!conflicts.length) throw new FactoryError(`git merge ${job.branch} failed:\n${r.stderr.trim()}`, 3, { conflicts });
         return { conflicts };
       }
-      /** @type {{sha: string, followups: number, later: number, laterBuilt: string[], laterGone: string[], lessons: number, capabilityDone: string|null, capNotProven: string|null, design: string[]}} */
+      /** @type {{sha: string, followups: number, later: number, laterBuilt: string[], laterGone: string[], lessons: number, capabilityDone: string|null, capabilityBuilt?: string, capNotProven: string|null, design: string[]}} */
       let merged;
       try {
         // Checked again after the merge (the tree check above covers the branch's tip), before anything is removed or copied.
@@ -534,6 +556,8 @@ register("merge", {
         // The history folder exists now, so this job counts as merged: was it the capability's last feature?
         /** @type {string|null} */
         let capabilityDone = null;
+        /** With staging it is done after the green check there (src/cap-done.js). @type {string|null} */
+        let capabilityBuilt = null;
         /** @type {string|null} */
         let capNotProven = null;
         if (job.capability && docPath && docBefore !== null) {
@@ -545,6 +569,8 @@ register("merge", {
           const inGit = cap?.done ? await gitFile(ctx, repo, docRel, inMain ? "HEAD" : null) : null;
           const doc = inGit ? parseCap(inGit.text) : null;
           if (inGit && doc && doc.status !== "done") {
+           if (isStaging(config)) capabilityBuilt = job.capability;
+           else {
             const done = setStatus(inGit.text, "done");
             const blob = await ctx.run("git", ["hash-object", "-w", "--stdin"], { cwd: repo, input: done });
             if (blob.code !== 0) throw new FactoryError(`git hash-object failed in ${repo}:\n${blob.stderr.trim()}`);
@@ -559,6 +585,7 @@ register("merge", {
               historyWarnings.push(`${docRel} has uncommitted changes: they are not merged – show them to the human`);
             }
             capabilityDone = job.capability;
+           }
             const last = doc.features.at(-1)?.title;
             if (last && capLines(lines, job.capability).some((l) => l.mark === "-" && l.title.toLowerCase() === last.toLowerCase())) capNotProven = last;
           }
@@ -569,7 +596,7 @@ register("merge", {
         // an audit-only job without a backlog mark) needs no commit.
         const nothingStaged = inMain && (await ctx.run("git", ["diff", "--cached", "--quiet"], { cwd: repo })).code === 0;
         if (!nothingStaged) await git(ctx, ["commit", "-q", "-m", commitSubject(job.feature, id)], repo);
-        merged = { sha: "", followups: sorted.triage.length, later: sorted.added, laterBuilt: sorted.built, laterGone: sorted.gone, lessons: lessons.length, capabilityDone, capNotProven, design: design.kept };
+        merged = { sha: "", followups: sorted.triage.length, later: sorted.added, laterBuilt: sorted.built, laterGone: sorted.gone, lessons: lessons.length, capabilityDone, ...(capabilityBuilt ? { capabilityBuilt } : {}), capNotProven, design: design.kept };
       } catch (e) {
         await abort();
         throw e;
@@ -586,8 +613,16 @@ register("merge", {
     const { merged, mainBefore } = done;
     // Committed: from here on nothing undoes the merge. A rerun finds the tip in main and only sets the board.
     merged.sha = await headSha(ctx, repo);
+    // What came to staging by it; a rerun finds the merge of the first run, a job that changed nothing has none.
+    const cameIn = !isStaging(config) ? null : inMain ? await mergeCommitOf(ctx, repo, tip) : addsNothing ? null : merged.sha;
+    // Cut off after the merge: what its check ran is not looked up again, so all its tests count as left for the check of staging.
+    if (inMain && cameIn) checked = await (async () => {
+      const from = await headSha(ctx, repo, `${cameIn}^1`), judged = await mergeNeeds(ctx, repo, { config, board: await readBoard(repo), job, jobDir: jp.dir, main: from, tip, changed: await diffFiles(ctx, repo, from, tip) });
+      return judged ? { level: judged.level, left: leftOut(judged, {}) } : {};
+    })().catch(() => ({}));
     await updateBoard(repo, (b) => {
       const j = findJob(b, id);
+      if (cameIn && j.stage !== "merged") addMerge(b, id, cameIn, checked);
       j.stage = "merged";
       j.mergedAt ??= ctx.now().toISOString();
       b.mergeQueue = b.mergeQueue.filter((q) => q !== id);
@@ -629,6 +664,18 @@ register("merge", {
     const based = await releaseBased(ctx, repo, id, before);
     const released = [...waiters.released, ...based.released];
     warnings.push(...waiters.warnings, ...based.warnings);
+    // Before the queue: the merge of a repair opens it, the tenth closes it.
+    /** @type {string[]} */
+    const capsDone = [];
+    if (isStaging(config)) await (async () => {
+      const { red } = stagingOf(board);
+      if (healed && red) {
+        if (left) await keepRed(repo, red, merged.sha, left);
+        else if (await sameCode(ctx, repo, tip, merged.sha)) await noteGreen(ctx, repo, { sha: merged.sha, check: healed });
+        else await wantCheck(ctx, repo, `${id} repaired it`, { force: true });
+      }
+      capsDone.push(...(await settleCaps(ctx, repo)).done);
+    })().catch(warn);
     const merging = await advanceMergeQueue(ctx, repo, warnings).catch((e) => { warn(e); return null; });
     // REPO gets the dependencies of what changed (a design render, an app run need them). After the
     // go and rebase messages, which must not wait for an install; before cleanup, which may end this terminal.
@@ -641,18 +688,23 @@ register("merge", {
     warnings.push(...swept.warnings);
     const noRunner = await runnerAfterJob(ctx, repo).catch((e) => { warn(e); return null; });
     if (noRunner) warnings.push(noRunner);
+    const notChecked = await startStagingCheck(ctx, repo);
+    if (notChecked) warnings.push(notChecked);
+    const staging = isStaging(config) ? await readBoard(repo) : null, due = staging && checkDue(staging, config);
 
     const { sha, followups, later, lessons } = merged;
     const text = [`merged ${id} into ${config.mainBranch} (${sha.slice(0, 7)}); ${followups} follow-ups wait for triage`
       + (later ? `, ${later} in ${LATER} for a job that changes its file` : "") + (lessons ? `, ${lessons} lessons added` : ""),
       ...merged.laterBuilt.map((l) => `later.md: built by this job: ${cut(oneLine(l), 200)}`), ...merged.laterGone.map((l) => `later.md: taken out, its file is gone: ${cut(oneLine(l), 200)}`),
       ...(merged.capabilityDone ? [`capability ${merged.capabilityDone} done`] : []),
+      ...capsDone.map((c) => `capability ${c} done`), ...(merged.capabilityBuilt && !capsDone.includes(merged.capabilityBuilt) ? [builtText(merged.capabilityBuilt, config.mainBranch)] : []),
+      ...(left ? [`${config.mainBranch} stays red: ${left.map(stepName).join(", ")}`] : []), ...(due ? [`the check of ${config.mainBranch} is due: ${due}`] : []),
       ...(merged.capNotProven ? [`CAP-ACs not proven: ${merged.capNotProven} dropped`] : []),
       ...uiTests, ...decisions.map((d) => `decisions.md: ${d}`),
       ...(cleanup ? cleanupLines({ ...cleanup, cleaned: [] }) : []), ...cleanedLine([...(cleanup?.cleaned ?? []), ...swept.cleaned]),
       ...prep.notRun.map(notRunLine),
       ...released.map((r) => `${r}: go`), ...(merging ? [`${merging}: merging – rebase sent to its lead`] : []),
       ...warnings.map((w) => `warning: ${w}`)];
-    return { data: { ...merged, ...(uiTests.length ? { uiTests } : {}), decisions, cleanup, cleaned: swept.cleaned, released, merging, prepared: prep.prepared, notRun: prep.notRun, warnings }, text: text.join("\n") };
+    return { data: { ...merged, ...(staging ? { staging: { due, red: stagingOf(staging).red !== null, capsDone } } : {}), ...(uiTests.length ? { uiTests } : {}), decisions, cleanup, cleaned: swept.cleaned, released, merging, prepared: prep.prepared, notRun: prep.notRun, warnings }, text: text.join("\n") };
   },
 });

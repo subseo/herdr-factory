@@ -8,7 +8,7 @@ import { exists, readJson, readText, writeJsonAtomic, writeTextAtomic } from "..
 import { kitFiles, render } from "./render.js";
 import { FactoryError } from "../errors.js";
 
-const LOCK = "factory/kit.lock.json";
+export const LOCK = "factory/kit.lock.json";
 const sha = (/** @type {string} */ s) => createHash("sha256").update(s).digest("hex");
 /** The kit's file names in a repo: a prefix ends in / or -, else the exact path. */
 const KIT_NAMES = [".claude/agents/factory-", ".claude/hooks/factory-", ".claude/skills/factory/", ".claude/plugins/factory-band/", ".agents/skills/factory/",

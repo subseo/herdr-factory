@@ -97,6 +97,12 @@ import { withLock } from "./lock.js";
  *   one now: the job is paused (src/restart.js). Missing: started by an older factory, or the run was not known
  * @property {true} [stateCheck] approve or rework ended the pause, and the lead has not got the restart line yet: its next message begins with it
  * @property {string} [mergedAt] ISO time of factory merge; missing in jobs merged before 0.40.0
+ * @property {import("./mode.js").Mode} [mode] how the human worked when it started (src/mode.js): a looser mode later changes nothing about it. Missing: started by an older factory
+ * @property {true} [fullCheck] the human wants everything checked before its merge: set only by factory job full (manager only)
+ * @property {true} [lookDue] it changed what somebody sees and the human has not looked at it (src/look.js): set by factory gate and factory hold. Still there after the merge: the release names it
+ * @property {string} [lookAt] the commit the job had when factory hold sent the human to look at it: what came after it they have not seen
+ * @property {string} [lookedAt] the commit the human saw in the manual check and approved: set only by factory approve, removed by rework
+ * @property {true} [repair] it repairs the staging branch: it merges while that is red, with a check of everything. Set by factory job new --repair (manager only)
  * @property {string[]} [heldMessages] what other commands wanted to tell the lead while the job was paused; factory job start sends them
  */
 /**
@@ -125,14 +131,50 @@ import { withLock } from "./lock.js";
  * @property {string|null} until ISO time
  * @property {string|null} ended ISO time
  * @property {string|null} why it ended
- * @property {{on: boolean, left: number|null}} autoBefore the autopilot before the run
+ * @property {Board["auto"]} autoBefore the autopilot before the run
  * @property {string[]} linesBefore the backlog's titles at the start: the report names what is new
  * @property {{points: string[], words: string}|null} accepted what night check found and the human accepted (--anyway)
  * @property {{at: string, job: string, check: string, choice: string, why: string}[]} decisions decided for the human
  * @property {boolean} reported factory night report ran after the end
  */
 /**
+ * A release on its way (src/release.js): `check` its check runs, `checked` green and not on GitHub yet, `open` its pull request waits for the human's merge, `merged` what follows
+ * the merge is under way; the rest are ends: `done`, `red`, `stopped`.
+ * @typedef {object} Release
+ * @property {string} version
+ * @property {number} try the branch is release/<version>, from the second try on with -<try>
+ * @property {string} sha the commit of staging it brings out
+ * @property {string} base the release branch's commit on GitHub when it began
+ * @property {"check"|"checked"|"open"|"merged"|"done"|"red"|"stopped"} state
+ * @property {string} at when it began; tells two releases of one version apart
+ * @property {string} github owner/repo: the one the human named it for
+ * @property {string} [check] its result in factory/release/<version>/
+ * @property {{name: string, code: number, seconds?: number}[]} [steps] what the green check ran: for the pull request, a file there can be changed
+ * @property {"vm"|null} [place] where it ran
+ * @property {{number: number, url: string}} [pr]
+ * @property {string} [commit] the merge on GitHub
+ * @property {string} [why] of an end, or why it could not go on
+ * @property {unknown} [running] the program at work (ownId)
+ */
+/**
+ * The staging branch (src/staging.js). Only what a check of everything found at a commit is in green and red.
+ * @typedef {{sha: string, at: string, check: string}} Green `check`: where its result is, for texts
+ * @typedef {{sha: string, at: string, check: string, steps: {component: string|null, kind: string, command: string}[], was?: {component: string|null, kind: string, command: string}[]}} Red
+ */
+/** `level`, `left`: how much its check ran, and the test steps of its components that it did not run whole. Missing: an older factory. @typedef {{job: string, sha: string, level?: import("./level.js").Level, left?: Red["steps"]}} StagingMerge */
+/**
+ * @typedef {object} Staging
+ * @property {StagingMerge[]} merges since the last green check
+ * @property {Green|null} green
+ * @property {Red|null} red
+ * @property {{why: string, n: number}|null} wanted a check somebody asked for, beside the one after so many merges
+ * @property {number} asked counts the wishes: a check answers only the one that was there when it began
+ * @property {{id: unknown, sha: string|null, since: string}|null} running the program that checks (ownId)
+ * @property {{why: string, at: string}|null} failed the last check could not run: nothing starts the next by itself before another merge
+ */
+/**
  * @typedef {object} Board
+ * @property {Staging} [staging] missing: nothing was merged since staging is on, or it is off. Read through stagingOf
  * @property {"claude"|"codex"} [managerHarness] what the manager runs on (factory manager claim --harness);
  *   a codex manager has no band, so factory ask sends it a lead's question
  * @property {string|null} managerAddress the manager's herdr terminal; set by factory manager claim,
@@ -142,10 +184,13 @@ import { withLock } from "./lock.js";
  * @property {string[]} queue
  * @property {string[]} mergeQueue
  * @property {Job[]} jobs
- * @property {{on: boolean, left: number|null}} auto   the autopilot; left = jobs it may still start (null: no limit)
+ * @property {{on: boolean, left: number|null, mode?: import("./mode.js").AutoMode}} auto   the autopilot; left = jobs it may still start (null: no limit); mode: also while it is off, the last one
  * @property {Question[]} questions
  * @property {{component: string, setup: string, job: string, reason: "new"|"changed"}[]} pendingSetups
  * @property {number} nextQuestion the number of the next q<n>
+ * @property {{branch: string, main: string}} [stagingSetup] factory staging on has begun and is not done: the branch it came from and its commit then
+ * @property {Release} [release] the last one, also when it has ended
+ * @property {{n: number, what: string, at: string}[]} [releaseBlocks] what the human wants mended before the next release
  * @property {Night} [night]
  * @property {{pane: string, tab: string}} [panel] the herdr panel factory panel opened last, so a
  *   second /factory does not open another one
@@ -231,3 +276,8 @@ export function roundPicks(job, round) {
   const picks = job.reviewerPicks?.[String(round)];
   return Array.isArray(picks) && picks.every((k) => typeof k === "string") ? picks : null;
 }
+
+/** Stands in for the job in the check of a commit of staging or of a release (src/commit-check.js); it is never on the board. @param {string} id @param {string} branch @returns {Job} */
+export const standIn = (id, branch) => ({ id, feature: id, branch, stage: "check", waitingFor: null, lead: null, space: null });
+/** A job's id begins with its number. @param {string} id */
+export const isStandIn = (id) => id === "staging" || id.startsWith("release-");

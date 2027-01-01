@@ -115,6 +115,6 @@ test("AC4 a command says that it went on with the copy", async () => {
   writeFileSync(join(repo, "factory/board.json"), "{");
   const c = fakeCtx({ cwd: repo });
   assert.equal(await main(["auto", "--json"], c), 0);
-  assert.deepEqual(JSON.parse(c.output[0]), { on: true, left: 3 });
+  assert.deepEqual(JSON.parse(c.output[0]), { on: true, left: 3, mode: "standard" });
   assert.deepEqual(c.errors, ["warning: factory/board.json was broken: went on with the copy of its last write (factory/log/board.last.json)"]);
 });

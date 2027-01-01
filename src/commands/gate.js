@@ -9,7 +9,9 @@ import { join } from "node:path";
 import { assertBaseMerged } from "../based-on.js";
 import { register } from "../cli.js";
 import { findJob, readBoard, roundPicks, updateBoard } from "../board.js";
-import { checkChanges, formatChange, mainConfigAt, unapproved } from "../check-changes.js";
+import { isStaging, leftRed } from "../staging.js";
+import { jobFiles, judge, missingSteps } from "../needs.js";
+import { checkChanges, formatChange, mainConfigAt, neverText, unapproved } from "../check-changes.js";
 import { checkOutputs } from "../check-partial.js";
 import { loadConfig, loadJobConfig, REVIEWER_KEYS } from "../config.js";
 import { designDir, irregularDesignDir } from "../design.js";
@@ -19,6 +21,7 @@ import { FactoryError } from "../errors.js";
 import { exists, readJson, readText, writeTextAtomic } from "../files.js";
 import { jobMeta } from "../job-meta.js";
 import { componentsFor, diffChoice } from "../affected.js";
+import { lookFiles, markLook } from "../look.js";
 import { approvalDrift, closingCheck, invalidDecisions, readFindings } from "../findings.js";
 import { changedFiles, dirtyFiles, git, headSha, jobPaths, mainSha, repoRoot, untrackedFiles, workingChanges, worktreeBase } from "../repo.js";
 import { verdictOf } from "../review-files.js";
@@ -36,12 +39,17 @@ const CODEX_OFF_NOTE = "Codex was switched off for this job: no second opinion";
 /**
  * The gate's result: on the board with HEAD, and as decision.md. gate-decision.md (this file moved aside by
  * factory agent start approver) goes first, so a decision.md beside it is always the approver's.
- * @param {string} repo @param {string} id @param {string} dir the job folder @param {string} head @param {string} decision
+ * @param {import("../ctx.js").Ctx} ctx @param {string} repo @param {string} id @param {string} dir the job folder @param {string} head @param {string} decision
  */
-async function pass(repo, id, dir, head, decision) {
+async function pass(ctx, repo, id, dir, head, decision) {
+  const board = await readBoard(repo), look = await lookFiles(ctx, repo, board, findJob(board, id));
   await rm(join(dir, "gate-decision.md"), { force: true });
   await writeTextAtomic(join(dir, "decision.md"), decision);
-  await updateBoard(repo, (b) => { findJob(b, id).gatePassed = head; });
+  await updateBoard(repo, (b) => {
+    const job = findJob(b, id);
+    job.gatePassed = head;
+    markLook(job, look);
+  });
 }
 
 /** The rounds the board has picks for, ascending (keys "1", "2", …; anything else ignored).
@@ -127,7 +135,7 @@ async function noFixGate(ctx, repo, id, jp, main) {
   ...dirty.length ? [`the job worktree has uncommitted changes: ${dirty.join(", ")}`] : []];
   if (problems.length) return { code: 3, data: { ok: false, noFix: true, problems }, text: [`gate: not yet (${problems.length})`, ...problems.map((p) => `  - ${p}`)].join("\n") };
   const decision = "VERDICT: APPROVE\n\nGate: diagnosis only, the human wants no fix – no change, so no check and no review round.\n";
-  await pass(repo, id, jp.dir, await headSha(ctx, jp.worktree), decision);
+  await pass(ctx, repo, id, jp.dir, await headSha(ctx, jp.worktree), decision);
   return { data: { ok: true, decision, noFix: true }, text: "gate: APPROVE (diagnosis only) – decision.md written" };
 }
 
@@ -149,7 +157,7 @@ async function auditOnlyGate(ctx, repo, id, jp, size, mainBranch, findings, code
   const count = (/** @type {string} */ d) => (findings ?? []).filter((f) => f.decision === d).length;
   const decision = `VERDICT: APPROVE\n\nGate (size ${size}): audit only: ${count("backlog")} to the backlog, ${count("drop")} dropped`
     + ` – no change against ${mainBranch}, so no check and no review round.\n${codexOff ? `\nNote: ${CODEX_OFF_NOTE}.\n` : ""}`;
-  await pass(repo, id, jp.dir, await headSha(ctx, jp.worktree), decision);
+  await pass(ctx, repo, id, jp.dir, await headSha(ctx, jp.worktree), decision);
   return { data: { ok: true, size, decision, auditOnly: true }, text: "gate: APPROVE (audit only) – decision.md written" };
 }
 
@@ -169,7 +177,7 @@ register("gate", {
     const review = !!job.review?.length;
     const findings = review ? await readFindings(jp.dir) : null;
     // REPO's main by its full name: the job's config could name another branch, a tag could shadow it.
-    const { mainBranch } = await loadConfig(repo);
+    const config = await loadConfig(repo), { mainBranch } = config;
     const main = await mainSha(ctx, repo, mainBranch);
     if (job.fixPick === NO_FIX) return noFixGate(ctx, repo, id, jp, main);
     // Whatever way it came here: nothing is approved that was built without a proven cause or the human's answer.
@@ -195,11 +203,13 @@ register("gate", {
       if (c.head === head) { last = { n, ...c }; break; }
     }
     if (!last) problems.push(`no check at HEAD yet: factory check ${id}`);
-    else if (!last.ok) problems.push(`check-${last.n} is red: fix it, then factory check ${id}`);
+    else if (!last.ok && !leftRed(board, job, last)) problems.push(`check-${last.n} is red: fix it, then factory check ${id}`);
     else {
-      const missing = last.full ? [] : componentsFor(jobConfig, await withoutOutputs(ctx, jp.dir, jp.worktree, await workingChanges(ctx, jp.worktree, main)))
-        .filter((c) => !(last?.components ?? []).includes(c));
-      if (missing.length) problems.push(`check-${last.n} does not cover ${missing.join(", ")}: factory check ${id}`);
+      const ran = last.components ?? [], without = async () => last?.full ? null : componentsFor(jobConfig, await withoutOutputs(ctx, jp.dir, jp.worktree, await workingChanges(ctx, jp.worktree, main)))
+        .filter((c) => !ran.includes(c)).join(", ");
+      const missing = !isStaging(config) ? await without()
+        : missingSteps(await judge(ctx, { repo, jobDir: jp.dir, board, job, own: jobConfig, rules: config, ...await jobFiles(ctx, jp.dir, jp.worktree, job, mainBranch) }), last, { exact: false, left: last.ok ? null : leftRed(board, job, last) });
+      if (missing) problems.push(`check-${last.n} does not cover ${missing}: factory check ${id}`);
       else checkLine = `check-${last.n} green at ${head.slice(0, 7)}`;
     }
     // Untracked files the job's checks wrote (a test report git does not ignore) never reach the
@@ -308,7 +318,8 @@ register("gate", {
     problems.push(...await testProblems(ctx, repo, jp, main, job));
     // Committed changes only: an uncommitted edit is a problem of its own below.
     const checks = await checkChanges(ctx, jp.worktree, "HEAD", main);
-    const open = unapproved(checks.weakened, job.approvedCheckChanges);
+    const never = neverText(checks.weakened), open = unapproved(checks.weakened, job.approvedCheckChanges).filter((c) => !c.never);
+    if (never) problems.push(never);
     if (open.length) problems.push(`this job changes ${mainBranch}'s checks (factory/project.json, .gitattributes) without the human's approval `
       + `(${open.map(formatChange).join("; ")}): only the human approves that – write decision.md with VERDICT: ESCALATE and why`);
     if (!(await exists(join(jp.dir, "follow-ups.md")))) problems.push(`follow-ups.md missing: factory followups ${id}`);
@@ -330,7 +341,7 @@ register("gate", {
         + `${left.length ? "it stays out of the merge – " : ""}add it to .gitignore in a later job`] : []];
     const decision = `VERDICT: APPROVE\n\nGate (size ${size}): ${checkLine}, round ${round}: ${verdicts.join(", ")}${fixed}.\n`
       + notes.map((n) => `\nNote: ${n}.\n`).join("");
-    await pass(repo, id, jp.dir, head, decision);
+    await pass(ctx, repo, id, jp.dir, head, decision);
     return { data: { ok: true, size, decision, notes, ...(review ? { closed } : {}) },
       text: [`gate: APPROVE (size ${size}) – decision.md written`, ...notes.map((n) => `  note: ${n}`)].join("\n") };
   },

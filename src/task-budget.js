@@ -13,8 +13,8 @@ import { stillBuilding } from "./ui-waits.js";
 
 /** @typedef {import("./affected.js").Step} Step */
 /** A step the job's check has to run. `usual`: seconds, null when nobody knows; `ran`: the smaller choice of its specs that did run;
- *  `waits`: the tasks that still build its component.
- *  @typedef {{component: string|null, kind: "test"|"e2e", command: string, usual: number|null, waits?: string[], ran?: {specs: number, of: number}}} Later */
+ *  `waits`: the tasks that still build its component; `of`: the job's check left it, for that of this branch.
+ *  @typedef {{component: string|null, kind: "test"|"e2e", command: string, usual: number|null, waits?: string[], ran?: {specs: number, of: number}, of?: string}} Later */
 
 /** `share`: the cores of the pool for one of `maxParallel` tasks; `cores`: those a step gets; `counts`: the runs its usual time comes from.
  *  @typedef {{share: number, cores: (step: Step) => number, counts: import("./step-times.js").Counts}} VmBudget */
@@ -58,7 +58,9 @@ export async function taskBudget({ repo, jobDir, task, config, steps, reusable, 
   const all = { steps, later: [] };
   if (config.taskBudget === 0) return all;
   try {
-    if (parsePlanTasks(await readPlainText(join(jobDir, "plan.md")) ?? "").length < 2) return all;
+    const { length } = parsePlanTasks(await readPlainText(join(jobDir, "plan.md")) ?? "");
+    // With staging the job's own check is no copy of this one: it goes by the job's level.
+    if (length < (config.releaseBranch === null ? 2 : 1)) return all;
   } catch { return all; }
   const red = new Set([...await redSteps(jobDir, "check-"), ...await redInRunner(jobDir)]), ownRed = new Set(await redSteps(jobDir, `check-${task}-`)), usual = await usualTimes(repo, vm?.counts);
   const inTask = (/** @type {Step} */ step) => ruleOf(config, step), builds = await stillBuilding(jobDir, { task, tests: false });
@@ -71,11 +73,25 @@ export async function taskBudget({ repo, jobDir, task, config, steps, reusable, 
     } });
 }
 
+/**
+ * The same for a job's own check in a project with staging: of what its diff does not need before the merge, the quick `test` steps run while they fit, and no UI step.
+ * @param {{repo: string, needs: import("./needs.js").Needed[], config: import("./config.js").ProjectConfig, steps: Step[], reusable: (step: Step) => unknown, vm?: VmBudget}} check `config`: REPO's
+ * @returns {Promise<{steps: Step[], later: Later[]}>}
+ */
+export async function jobBudget({ repo, needs, config, steps, reusable, vm }) {
+  const open = new Set(needs.filter(({ need }) => need === "none").map(({ step }) => stepKey(step)));
+  if (!open.size) return { steps, later: [] };
+  // Without a budget no test step is open (needsOf).
+  const { later, ...rest } = withinBudget(steps, { minutes: (config.taskBudget || 1) * (vm?.share ?? 1), cores: vm?.cores, usual: await usualTimes(repo, vm?.counts),
+    inTask: ({ kind }) => kind === "e2e" ? "never" : undefined, free: (step) => !open.has(stepKey(step)) || !!reusable(step), fewer: () => null });
+  return { ...rest, later: later.map((l) => ({ ...l, of: config.mainBranch })) };
+}
+
 /** What a check says about the steps it left out. @param {Later[]} later @param {import("./config.js").ProjectConfig} config REPO's */
-export const laterLines = (later, config) => later.map(({ component, kind, usual, waits = [], ran }) => {
-  const never = ruleOf(config, { component, kind }) === "never";
+export const laterLines = (later, config) => later.map(({ component, kind, usual, waits = [], ran, of }) => {
+  const never = of === undefined && ruleOf(config, { component, kind }) === "never";
   const about = [...waits.length ? [`${waits.length > 1 ? `${waits.slice(0, -1).join(", ")} and ` : ""}${waits.at(-1)} still build${waits.length > 1 ? "" : "s"} it`] : [], ...usual === null ? [] : [`usually ${duration(usual)}`], ...never ? ["inTask: never"] : []].join(", ");
-  return `  left for the job's check: ${oneLine(component ?? "repo")} ${kind}${about ? ` (${about})` : ""}${ran ? `, but for ${ran.specs} of ${ran.of} specs` : ""}`;
+  return `  left for ${of === undefined ? "the job's check" : `the check of ${oneLine(of)}`}: ${oneLine(component ?? "repo")} ${kind}${about ? ` (${about})` : ""}${ran ? `, but for ${ran.specs} of ${ran.of} specs` : ""}`;
 });
 
 /**

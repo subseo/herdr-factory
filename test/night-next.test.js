@@ -22,7 +22,7 @@ test("next --auto starts scope lines and what they wait for; other lines and cap
 
 test("the run ends when its lines are merged; next --auto starts nothing in that call and the old autopilot is back", async () => {
   const s = await nightRepo({ lines: `${DONE}- [ ] Side job\n` });
-  s.setBoard((b) => { b.auto = { on: true, left: 1 }; b.jobs = [job("001-one")]; });
+  s.setBoard((b) => { b.auto = { on: true, left: 1, mode: "supervised" }; b.jobs = [job("001-one")]; });
   await s.start("cap-a");
   assert.match((await auto(s)).data.reason, /no line of the night run can start/);
   s.files({ "factory/history/001-one/spec.md": "x" });
@@ -30,7 +30,7 @@ test("the run ends when its lines are merged; next --auto starts nothing in that
   const r = await auto(s);
   assert.equal(r.data.started, false);
   assert.match(r.data.reason, /^night run over \(every line is merged or parked\): factory night report/);
-  assert.deepEqual([s.board().auto, s.board().night.ended], [{ on: true, left: 1 }, s.now.toISOString()]);
+  assert.deepEqual([s.board().auto, s.board().night.ended], [{ on: true, left: 1, mode: "supervised" }, s.now.toISOString()]);
   assert.equal((await auto(s)).data.id, "002-side-job", "then the autopilot of before the run goes on");
 });
 

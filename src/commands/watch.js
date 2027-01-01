@@ -1,16 +1,16 @@
 // factory watch: tells the manager about a job, or a step of the autopilot, that stands still. In project-a a lead ended its turn
 // while a reviewer ran and a report got lost in a dialog: 3.5 hours passed until the human looked.
 // A running check counts as work, so it also tells of a step that is slow, a check that waits long for a slot, and what an ended run left running.
-// It runs without a model in its own terminal (src/watch-start.js), only sends messages, and never
-// restarts an agent, ends a process, answers a dialog or changes the board.
+// It runs without a model in its own terminal (src/watch-start.js), only sends messages, and never restarts an agent, ends a process or answers a dialog. On the board
+// it changes one thing: once nothing has been at work for a while it asks for the check of staging that runs what the merges left out.
 import { realpath } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename } from "node:path";
 import { register } from "../cli.js";
 import { findJob, readBoard, takeBoardNotes } from "../board.js";
 import { deadWait } from "../based-on.js";
 import { caseKeys, checkLines } from "../check-watch.js";
 import { loadConfig } from "../config.js";
-import { isActive } from "./job.js";
+import { holdsSlot, isActive } from "./job.js";
 import { hcList } from "../herdr.js";
 import { isFromBefore } from "../restart.js";
 import { repoLeftovers } from "../leftovers.js";
@@ -18,13 +18,20 @@ import { isJobTerminal, jobNames } from "../names.js";
 import { repoRoot } from "../repo.js";
 import { activeNight, inScope } from "../night.js";
 import { machineChecks } from "../running-checks.js";
-import { CLI_RETRY, sendWithRetry } from "../send.js";
+import { isOpen } from "../release-state.js";
+import { startRelease } from "../release.js";
+import { goOn, startStagingCheck } from "../staging-check.js";
 import { autopilotStall, EVERY_MS, stallStep, withOwnTurn } from "../stall.js";
 import { findWatch } from "../watch-start.js";
+import { checkDue, queueClosed, waitsForQuiet, wantCheck } from "../staging.js";
+import { tellManager } from "../tell-manager.js";
 import { autopilotStep } from "./next.js";
 import { readJobs } from "./status.js";
 
 /** @typedef {import("../ctx.js").Ctx} Ctx */
+
+/** So long nothing may be at work before staging is checked for what its merges left out: who builds one job after the other gets no check of everything after each. */
+const QUIET_MS = 30 * 60_000;
 
 /** The active jobs as src/stall.js wants them, without those a restart paused (readJobs): they wait for the human. @param {Ctx} ctx @param {string} repo @param {import("../board.js").Board} board @param {Awaited<ReturnType<typeof hcList>>} live @param {string} mainBranch @returns {Promise<import("../stall.js").WatchJob[]>} */
 async function watchJobs(ctx, repo, board, live, mainBranch) {
@@ -63,14 +70,6 @@ async function checksDue(ctx, repo, board, cases) {
   return checkLines(cases.told, checks, { repo: await realpath(repo), leadOf });
 }
 
-/** Sends the text to the manager; true when it started on it. @param {Ctx} ctx @param {string} repo @param {string} text */
-async function tell(ctx, repo, text) {
-  const r = await sendWithRetry(ctx, { text, plan: CLI_RETRY, noAddress: "no managerAddress in factory/board.json",
-    address: async () => (await readBoard(repo)).managerAddress ?? null });
-  if (!r.sent) ctx.err(`message not delivered: ${r.error}`);
-  return r.sent;
-}
-
 register("watch", {
   summary: "Tells the manager about a job or an autopilot step that stands still for 15 minutes, a slow check step, a long wait for a slot and leftover processes; job start and auto on run it in its own terminal",
   usage: "factory watch",
@@ -87,19 +86,33 @@ register("watch", {
     const notified = new Map();
     /** @type {Cases} */
     const cases = { told: new Set(), notified: new Set() };
+    /** Since when nothing is at work, queued or ready to start. @type {number|null} */
+    let quiet = null;
     for (;;) {
       try {
         const board = await readBoard(repo);
         for (const note of takeBoardNotes()) ctx.err(`factory watch: ${note}`);
         const report = board.night && !board.night.reported; // the run's end and its report are steps too
-        if (!board.auto.on && !report && !board.jobs.some((j) => isActive(j.stage))) return { data: { ended: true }, text: "no active job: factory watch ends" };
-        const live = await hcList(ctx);
         const config = await loadConfig(repo);
-        const step = stallStep(state, await watchJobs(ctx, repo, board, live, config.mainBranch), ctx.now().getTime(), board.jobs.some((j) => j.stage === "merging"));
+        if (!board.auto.on && !report && !checkDue(board, config) && !waitsForQuiet(board, config) && !isOpen(board.release) && !board.jobs.some((j) => isActive(j.stage))) return { data: { ended: true }, text: "no active job: factory watch ends" };
+        // One that a reboot cut off comes back.
+        for (const w of await goOn(ctx, repo)) ctx.err(`factory watch: ${w}`);
+        const notReleased = board.release?.why ? null : await startRelease(ctx, repo);
+        if (notReleased) ctx.err(`factory watch: ${notReleased}`);
+        const live = await hcList(ctx);
+        const step = stallStep(state, await watchJobs(ctx, repo, board, live, config.mainBranch), ctx.now().getTime(), board.jobs.some((j) => j.stage === "merging") || queueClosed(board, config) !== null);
         state = step.state;
         const manager = live.find((t) => t.address === board.managerAddress);
         // Its own catch: a backlog that cannot be read must not hide a stalled job.
-        const next = await autopilotStep(ctx, repo, board, config).catch((e) => { ctx.err(`factory watch: ${e.message}`); return null; });
+        let unread = false;
+        const next = await autopilotStep(ctx, repo, board, config).catch((e) => { ctx.err(`factory watch: ${e.message}`); unread = true; return null; });
+        const atWork = unread || next !== null || board.queue.length > 0 || isOpen(board.release) || board.jobs.some((j) => holdsSlot(j.stage));
+        quiet = atWork || !waitsForQuiet(board, config) ? null : quiet ?? ctx.now().getTime();
+        if (quiet !== null && ctx.now().getTime() - quiet >= QUIET_MS) {
+          await wantCheck(ctx, repo, "nothing has been at work for 30 minutes, and merges left steps to it");
+          const notStarted = await startStagingCheck(ctx, repo);
+          if (notStarted) ctx.err(`factory watch: ${notStarted}`);
+        }
         const own = autopilotStall(auto, next,
           { working: manager?.status === "working", turn: Number(manager?.turn) || 0 }, ctx.now().getTime());
         auto = own.state;
@@ -107,7 +120,7 @@ register("watch", {
         // Its own catch, as above: whatever cannot be read about the checks must not hide a stalled job.
         const checks = await checksDue(ctx, repo, board, cases).catch((e) => { ctx.err(`factory watch: ${e.message}`); return []; });
         const lines = [...stalled, ...checks];
-        if (!lines.length || await tell(ctx, repo, lines.map((l) => l.text).join("\n"))) {
+        if (!lines.length || await tellManager(ctx, repo, lines.map((l) => l.text).join("\n"))) {
           for (const { key } of checks) cases.told.add(key);
           if (checks.length && !stalled.length) auto = withOwnTurn(auto);
         } else {

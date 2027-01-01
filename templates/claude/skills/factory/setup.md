@@ -38,7 +38,7 @@ the template): a new tool.
      e2e smoke and design.render if UI, and the real components in factory/project.json"`, then
      `factory job start <id>`. "Project setup" in `factory/README.md` is the walking skeleton's
      work. The autopilot starts no backlog job before the skeleton is merged.
-   - Suggest `/factory auto on <n>` for the backlog.
+   - Suggest `/factory auto supervised <n>` for the backlog, `standard` when they do not want to look at each job.
 
 **A repo with code** (`architecture.md` still the template):
 1. Run 2–3 `factory-recon` subagents in parallel before the first question, one focus each:
@@ -58,6 +58,8 @@ the template): a new tool.
    - do "Project setup" in `factory/README.md` for the existing code: `project.json`, the
      component files, the UI test setup and `design.render` if there is a web UI. Checks in microVMs, when the human wants them:
      `factory vm init`, `factory vm try` until every step is green, `factory vm on`;
+   - a repo with a remote: ask once whether jobs should merge into a branch `staging`, with releases by pull request (`factory staging on`, after
+     the commit; `staging.md`);
    - ask the human to read the new files like code, and suggest the commit (`.claude/` and
      `factory/`, and the UI test setup); after the commit, `factory doctor`. Worktrees only see
      what is committed on `{{mainBranch}}`.

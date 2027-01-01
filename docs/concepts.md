@@ -104,7 +104,7 @@ With several jobs the machine runs out before the models do. What helped:
 - **Three queues by measured time** (short, mid, long). A formatter never waits behind a ten-minute test suite.
 - **Reuse.** A step that was green for exactly this code does not run again.
 - **A task's check runs only the UI tests it can concern.** Which source files each test uses is measured in the browser, not guessed
-  from names. That can miss something, so the job's own check and the one before the merge run every test. In doubt the task's check does too, as far as its budget allows.
+  from names. That can miss something, so a later check runs every test: the job's own and the one before its merge, or with a staging branch the check of that branch. In doubt the task's check does too, as far as its budget allows.
 - **A budget for a task's check.** It has five minutes for tests. A longer step runs once in the job's own check instead of once per task, and a red one there
   comes with the names of the tasks that changed its files. The price: some faults show only after the tasks are merged.
 - **Repeat only what failed** (by itself for Playwright, elsewhere with a command you name), but never before the merge: there the whole step runs.

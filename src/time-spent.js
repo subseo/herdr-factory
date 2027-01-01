@@ -42,14 +42,15 @@ function filesOf(result, step) {
 export async function spentTime(repo, { days, now }) {
   const all = [];
   for await (const { at, path, result } of results(repo, { partial: true })) for (const [left, step] of [
-    ...namedSteps(result.steps).map((st) => /** @type {const} */ ([false, st])), ...namedSteps(result.later).map((st) => /** @type {const} */ ([true, st]))]) {
+    ...namedSteps(result.steps).map((st) => /** @type {const} */ ([false, st])), // What a job's own check leaves is for the check of staging: it says nothing about the budget of a task.
+    ...(OWN.test(basename(path)) ? [] : namedSteps(result.later)).map((st) => /** @type {const} */ ([true, st]))]) {
     const { component, kind, command, code } = step, seconds = left ? 0 : step.seconds;
     if (typeof seconds !== "number" || !(seconds >= 0 && seconds < ABSURD)) continue;
     all.push({ name: { component, kind, command }, key: stepKey(step), path, age: (now - at) / DAY_MS, seconds, green: code === 0, left,
       own: OWN.test(basename(path)), ended: step.timedOut === true || step.tooMuch === true,
       // Not one that got green by repeating only what failed (as in check-reuse.js).
       all: code === 0 && !step.reused && !isCut(step) && (step.rerun === undefined || step.whole === true), reused: Boolean(step.reused), cut: isCut(step),
-      whole: wholeRun(step), full: result.full === true, files: filesOf(result, step), tests: isCount(step.tests) ? step.tests : null });
+      whole: wholeRun(step), full: result.full === true || result.merge === true, files: filesOf(result, step), tests: isCount(step.tests) ? step.tests : null });
   }
   /** @type {Map<string, {name: StepName, seconds: number, runs: number, red: number, reused: number, picked: number, later: number, redLater: number, again: number, full: number, whole: number[], tests: number|null}>} */
   const steps = new Map();

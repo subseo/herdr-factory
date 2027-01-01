@@ -4,6 +4,8 @@
 import { join } from "node:path";
 import { parseBacklog } from "./backlog.js";
 import { baseLine } from "./based-on.js";
+import { builtCaps, builtText } from "./cap-done.js";
+import { loadConfig } from "./config.js";
 import { NOT_A_FOLDER } from "./design.js";
 import { DIAGNOSIS_CHECK } from "./diagnosis.js";
 import { exists, localTime, oneLine, readPlainText, readText } from "./files.js";
@@ -15,6 +17,7 @@ import { irregularJobDir } from "./repo.js";
 import { section } from "./review-files.js";
 import { machineChecks } from "./running-checks.js";
 import { parseSpecReview } from "./spec-review.js";
+import { isChecking, isStaging, stagingLines, stagingOf } from "./staging.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./board.js").Job} Job */
@@ -118,9 +121,12 @@ export async function nightReport(ctx, repo, board, night) {
 
   /** @param {string} head @param {string[]} items */
   const part = (head, items) => [`## ${head}`, ...(items.length ? items.map((i) => `- ${i}`) : ["None."]), ""];
+  // A broken project.json costs this part, not the report.
+  const config = await loadConfig(repo).catch(() => null);
+  const staging = config && isStaging(config) ? part("Staging", [...stagingLines(board, config, isChecking(stagingOf(board))), ...(await builtCaps(repo)).map((c) => builtText(c, config.mainBranch))]) : [];
   return [`# Night run ${night.run}`, "",
     `Scope: ${night.cap ?? night.titles.join(", ")}. Started ${localTime(night.started)}, ${night.ended ? `ended ${localTime(night.ended)} (${night.why})` : "still on"}.`, "",
-    ...part("Merged", merged), ...part("Also done", also), ...part("Not merged", open), ...part("Waits for you", waits), ...part("Still running", await stillRunning(ctx, repo)),
+    ...part("Merged", merged), ...part("Also done", also), ...part("Not merged", open), ...part("Waits for you", waits), ...staging, ...part("Still running", await stillRunning(ctx, repo)),
     ...part("Decided for you", [...decided, ...accepted]),
     ...part("Assumptions you can still change", reversible), ...part("Check by hand", byHand), ...part("Not proven for real", notProven),
     ...part("New in the backlog", fresh)].join("\n").trimEnd() + "\n";

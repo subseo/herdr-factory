@@ -143,14 +143,14 @@ function vmsOf(x: unknown): BandVms {
 /** `factory band --json` checked field by field: anything off is dropped, never drawn raw. */
 function checkData(raw: unknown): BandData {
   const r = rec(raw)
-  const empty: BandData = { manager: false, summary: '', now: '', idle: null, settings: null, vms: null, questions: [], undelivered: [], commands: [] }
+  const empty: BandData = { manager: false, summary: '', now: '', idle: null, staging: null, settings: null, vms: null, questions: [], undelivered: [], commands: [] }
   if (r.manager !== true) return empty
   if (typeof r.error === 'string') return { ...empty, manager: true, error: r.error }
   const s = rec(r.settings)
   const auto = rec(s.auto)
   const night = rec(s.night)
   const settings: BandSettings | null = r.settings === undefined ? null : {
-    auto: { on: auto.on === true, left: typeof auto.left === 'number' ? auto.left : null },
+    auto: { on: auto.on === true, left: typeof auto.left === 'number' ? auto.left : null, mode: auto.mode === 'supervised' || auto.mode === 'autonomous' ? auto.mode : 'standard' },
     night: typeof night.merged === 'number' && typeof night.total === 'number' ? { merged: night.merged, total: night.total } : null,
     maxParallel: typeof s.maxParallel === 'number' ? s.maxParallel : 1,
     preset: str(s.preset),
@@ -161,6 +161,7 @@ function checkData(raw: unknown): BandData {
     reruns: rerunsOf(s.reruns),
   }
   const idle = rec(r.idle)
+  const staging = rec(r.staging)
   const questions: BandQuestion[] = list(r.questions).slice(0, 50).map((x) => {
     const q = rec(x)
     const options = list(q.options).map(rec).map((o) => ({
@@ -184,6 +185,7 @@ function checkData(raw: unknown): BandData {
   return {
     manager: true, summary: str(r.summary), now: str(r.now),
     idle: r.idle ? { minutes: typeof idle.minutes === 'number' ? idle.minutes : null, reasons: list(idle.reasons).map(str) } : null,
+    staging: str(staging.text) ? { text: str(staging.text), tone: staging.tone === 'error' || staging.tone === 'warning' ? staging.tone : 'info' } : null,
     settings, vms: r.vms === undefined ? null : vmsOf(r.vms), questions, undelivered: list(r.undelivered).map(str).filter(Boolean),
     commands: list(r.commands).slice(0, 30).map(rec)
       .filter((c) => typeof c.name === 'string' && typeof c.args === 'string' && typeof c.text === 'string')
@@ -193,19 +195,23 @@ function checkData(raw: unknown): BandData {
 }
 
 const autoText = (s: BandSettings | null): string =>
-  !s ? 'auto ?' : s.night ? `night ${s.night.merged}/${s.night.total}` : !s.auto.on ? 'auto off' : s.auto.left === null ? 'auto ∞' : `auto ${s.auto.left}`
+  !s ? 'auto ?' : s.night ? `night ${s.night.merged}/${s.night.total}` : !s.auto.on ? 'auto off' : `${s.auto.mode} ${s.auto.left === null ? '∞' : s.auto.left}`
 
-/** The status line: `factory: <n> open · auto <left|∞|off>` or `… · night <merged>/<all>`, also while the band is collapsed. */
+/** The status line: `factory: <n> open · <mode> <left|∞>`, `… · auto off` or `… · night <merged>/<all>`, also while the band is collapsed. */
 const statusOf = (d: BandData | null): string | undefined =>
   !d || !d.manager ? undefined : d.error ? 'factory: board broken' : `factory: ${d.questions.length} open · ${autoText(d.settings)}`
 
-/** The header's autopilot badge: the night run's progress, else the budget left, endless, or off; amber on the last job. */
+/** The header's autopilot badge: the night run's progress, else the mode with the budget left, endless, or off; amber on the last job. */
 const badgeOf = (s: BandSettings | null): { text: string; tone: Tone } | null =>
   !s ? null
     : s.night ? { text: `night ● ${s.night.merged}/${s.night.total}`, tone: 'success' }
     : !s.auto.on ? { text: 'auto ○ off', tone: 'subtle' }
-      : s.auto.left === null ? { text: 'auto ● ∞ endless', tone: 'success' }
-        : { text: `auto ● ${s.auto.left} left`, tone: s.auto.left === 1 ? 'warning' : 'success' }
+      : s.auto.left === null ? { text: `auto ● ${s.auto.mode} · ∞ endless`, tone: 'success' }
+        : { text: `auto ● ${s.auto.mode} · ${s.auto.left} left`, tone: s.auto.left === 1 ? 'warning' : 'success' }
+
+/** What the switch stands at; at night at none of its three. */
+const modeOf = (s: BandSettings): 'off' | 'supervised' | 'standard' | 'night' => s.night ? 'night' : !s.auto.on ? 'off' : s.auto.mode === 'supervised' ? 'supervised' : 'standard'
+const MODE_TEXT = { off: 'you start each job and look at what it changes', supervised: 'jobs start alone, you look at what they change', standard: 'jobs start and merge alone', night: 'a night run decides alone' }
 
 // ---- the footer's completion
 
@@ -758,9 +764,11 @@ export const register: Register = (on) => {
     ]
     const settingsBody = s ? [
       row('row:autopilot', 'autopilot',
-        chip('set:auto', s.auto.on ? '● on' : '○ off',
-          () => runCommand($, s.auto.on ? ['factory', 'auto', 'off'] : ['factory', 'auto', 'on']), s.auto.on ? 'success' : undefined),
-        <Text dimColor>starts backlog lines without you</Text>),
+        ...(['off', 'supervised', 'standard'] as const).map((m) => m === modeOf(s)
+          ? <Text bold color={ON_FILL} backgroundColor={m === 'off' ? TONE_FILL.subtle : TONE_FILL.success}>{` ${m} `}</Text>
+          // The jobs that are left stay: only how they are worked on changes.
+          : chip(`set:auto:${m}`, m, () => runCommand($, ['factory', 'auto', m, ...(m !== 'off' && s.auto.on && s.auto.left !== null ? ['--jobs', String(s.auto.left)] : [])]))),
+        <Text dimColor>{MODE_TEXT[modeOf(s)]}</Text>),
       row('row:budget', 'budget', ...budget(s)),
       row('row:parallel', 'parallel',
         s.maxParallel > 1 ? chip('set:par-', '−', () => runCommand($, ['factory', 'config', '--max-parallel', String(s.maxParallel - 1)])) : null,
@@ -1023,6 +1031,9 @@ export const register: Register = (on) => {
             <Text bold color="warning" backgroundColor={TONE_BG.warning}>{` idle${data.idle.minutes === null ? '' : ` ${data.idle.minutes} min`} `}</Text>
             <Text dimColor wrap="truncate-end">{clip(`no job works – ${data.idle.reasons.join(', ')}`, width - 30)}</Text>
           </Box>
+        ) : null,
+        data.staging ? (
+          <Text {...(data.staging.tone === 'info' ? { dimColor: true } : { color: data.staging.tone })} wrap="truncate-end">{clip(data.staging.text, inner - LABEL_W)}</Text>
         ) : null,
         data.undelivered.length ? (
           <Text color="warning" wrap="truncate-end">

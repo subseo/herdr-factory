@@ -16,7 +16,7 @@ import { isCount } from "./ui-count.js";
  * counts with the `rerun` it would have now, because only the old command turned it green. The code says nothing about that: the key need
  * not cover project.json, and a check reads its commands at its start, so a later step can run on a tree that has others. A step with
  * `rerun` that does not say `whole` (0.33 to 0.35 wrote those) may be such a step.
- * A step that ran only a part of its tests counts for a check of the same task that would run the same part, for no other.
+ * A step that ran only a part of its tests counts for a check of the same task, or of the job, that would run the same part, for no other.
  * A step that came in by key (also one reused by treeId from such a step) never ran on this exact
  * code: it stays marked byKey, and --full and the repo gate never take it. A step keeps the code it
  * really ran on, however often it is reused: what later steps write is not code it saw. Steps that ran on this
@@ -38,7 +38,7 @@ export async function reusableSteps(jobDir, check) {
     if (inVm !== (check.system !== undefined) || (inVm && (st.system !== check.system || st.kind === "setup" || (full && !(st.layer === "base" && st.allSetups))))) continue;
     if ((st.kind === "setup" && ranIn !== dir) || (!whole && (full || st.rerun !== rerunNow.get(stepKey(st))))) continue;
     const cut = isCut(st), now = cutNow.get(stepKey(st));
-    if (cut && (full || !now || now.task !== check.task || st.cut?.task !== now.task || st.cut.key !== now.key)) continue;
+    if (cut && (!now || now.task !== check.task || st.cut?.task !== now.task || st.cut?.key !== now.key)) continue;
     const byKey = code.treeId !== check.treeId || !!st.byKey;
     if (byKey && (full || !st.component || !keys[st.component] || code.componentKeys[st.component] !== keys[st.component])) continue;
     if (green.has(stepKey(st)) && (byKey || !green.get(stepKey(st))?.byKey)) continue;

@@ -51,6 +51,21 @@ export function specsOf({ dirs, uses }) {
   return (f) => uses.has(f) || (inOne([...dirs], f) && endings.has(ending(f)));
 }
 
+/** A test by its name. */
+const TEST_NAME = /\.(?:spec|test|e2e)\.[cm]?[jt]sx?$/;
+/** Playwright's config says which folders and names are tests. */
+const PLAYWRIGHT_CONFIG = /(?:^|\/)playwright[^/]*\.config\.\w+$/;
+
+/**
+ * Changed tests the recording says nothing of: with a new kind of name beside the known specs, or in a new folder, which takes a change of Playwright's config. A choice would
+ * leave them out without a word, so a job's check runs the whole step then.
+ * @param {UiMap} map @param {string[]} changed of the whole diff @returns {(file: string) => boolean}
+ */
+export function strangeSpecs(map, changed) {
+  const isSpec = specsOf(map), homes = [...new Set([...map.uses.keys()].map((s) => posix.dirname(s)))].filter((d) => d !== "."), isNewFolder = changed.some((f) => PLAYWRIGHT_CONFIG.test(f));
+  return (f) => !isSpec(f) && TEST_NAME.test(f) && (inOne(homes, f) || (isNewFolder && !inOne([...map.dirs], f)));
+}
+
 /** The specs of the map that are there, the files of the test folders nobody knows, and how many specs that makes.
  *  @param {UiMap} map @param {string[]} onDisk @param {Map<string, Set<string>>} users */
 function specsThere(map, onDisk, users) {
@@ -69,29 +84,29 @@ const declaredIn = ({ tests }, users, specs) => [...new Set([...[...users].filte
 /**
  * The smaller choice for a UI step over the budget of a task's check (task-budget.js): the specs the task changed, then those its plan line names,
  * up to `share` (0 to 1) of all specs. null: there is none, or one has a name no list can hold. The job's check runs all.
- * @param {{map: UiMap, changed: string[], planFiles: string[], onDisk: string[], users: Map<string, Set<string>>, share: number}} task as for pickSpecs
+ * @param {{map: UiMap, changed: string[], planFiles: string[], onDisk: string[], users: Map<string, Set<string>>, share: number, must?: string[]}} task as for pickSpecs
  * @returns {{specs: string[], also: string[], picked: number, of: number}|null}
  */
-export function fewSpecs({ map, changed, planFiles, onDisk, users, share }) {
-  const { there, isSpec, of } = specsThere(map, onDisk, users), own = changed.filter((f) => isSpec(f) && there.has(f));
+export function fewSpecs({ map, changed, planFiles, onDisk, users, share, must = [] }) {
+  const { there, isSpec, of } = specsThere(map, onDisk, users), own = [...new Set([...changed.filter(isSpec), ...must])].filter((f) => there.has(f));
   const named = onDisk.filter((f) => isSpec(f) && !own.includes(f) && matchesAny(f, planFiles)).sort();
   const specs = [...new Set([...own, ...named.slice(0, Math.max(0, Math.floor(share * of) - own.length))])].sort(), also = declaredIn(map, users, specs);
   return specs.length && [...specs, ...also].every((s) => listLine(map.root, s) !== null) ? { specs, also, picked: specs.length, of } : null;
 }
 
 /**
- * @param {{map: UiMap, changed: string[], added: Set<string>, planFiles: string[], onDisk: string[], users: Map<string, Set<string>>, unsure: Set<string>, ignore: string[]}} task
+ * @param {{map: UiMap, changed: string[], added: Set<string>, planFiles: string[], onDisk: string[], users: Map<string, Set<string>>, unsure: Set<string>, ignore: string[], must?: string[]}} task
  *   `changed`: the files of this component the task changed, `added`: those of them the job branch does not have; `planFiles`: paths and globs of its
- *   line in plan.md; `onDisk`: the component's files; `users`, `unsure`: specImports
+ *   line in plan.md; `onDisk`: the component's files; `users`, `unsure`: specImports; `must`: specs that run in any case
  * @returns {Pick}
  */
-export function pickSpecs({ map, changed, added, planFiles, onDisk, users, unsure, ignore }) {
+export function pickSpecs({ map, changed, added, planFiles, onDisk, users, unsure, ignore, must = [] }) {
   const { root, uses, tests } = map, { there, isSpec, entries, unknown, of } = specsThere(map, onDisk, users);
   if (!entries.length) return { whole: "of no spec all files are known: has the tested build source maps?", of };
   if (!changed.length) return { whole: "no file of the component has changed", of };
 
   const homes = testFolders(map, there);
-  const picked = new Set([...unknown, ...[...entries, ...unknown].filter((s) => unsure.has(s) || (isSpec(s) && matchesAny(s, planFiles)))]);
+  const picked = new Set([...unknown, ...must.filter((s) => there.has(s)), ...[...entries, ...unknown].filter((s) => unsure.has(s) || (isSpec(s) && matchesAny(s, planFiles)))]);
   /** @type {string[]} */
   const others = [];
   for (const f of changed) {

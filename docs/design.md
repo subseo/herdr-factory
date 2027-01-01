@@ -2332,10 +2332,45 @@ Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Verglei
   Runner muss warten, und den startet kein Agent.
 - **Gelesen werden dafür `plan.md` und `lead.json`, die Agents schreiben.** Das ist hier erlaubt: Es kürzt nur den Check eines Tasks, nie einen, den Gate oder Merge lesen. Ist eine Datei nicht lesbar, wartet nichts.
 - **Keine Obergrenze für die Zahl der Tests.** Sonst packen Agents zwanzig Fälle in einen Test. `factory merge` nennt die Zahl und den Unterschied. Zeiten vergleicht es nicht: Die hängen auch an der Last des Rechners.
-- **Ein Job mit nur einem Task bekommt kein Budget.** Der Check des Jobs übernimmt sein grünes Ergebnis, Auslassen würde denselben Lauf nur verschieben.
+- **Ein Job mit nur einem Task bekommt kein Budget** (mit Staging seit 0.52.0 doch, siehe unten)**.** Der Check des Jobs übernimmt sein grünes Ergebnis, Auslassen würde denselben Lauf nur verschieben.
 
 ## Ein kleiner Job, der beim Bauen wächst (0.49.2, 2027-01-01)
 
 - **Wo ein Task gebaut wird, entscheidet sein Start.** Beginnt er in einem Job der Größe S, bleibt er im Job-Worktree, auch wenn der Job danach auf M oder L wächst. Vorher ging die CLI nach der Größe von jetzt und suchte einen Branch, den es nie gab.
 - **Das steht im Board (`inJobWorktree`, `taskMerges`), nicht in `lead.json` oder in den Merge-Betreffs.** Davon hängt ab, für welche Dateien der Task geradestehen muss. `JOB/` und Commit-Texte kann jeder Agent schreiben.
 - **Eine Datei gilt nur dann als die eines anderen Tasks, wenn dessen Merge sie gebracht hat** und seither kein eigener Commit des Jobs sie geändert hat. Was main oder der Basis-Job dort ändert, zählt nicht als Änderung des Tasks.
+
+## Ein Staging-Branch und Releases (0.51.0, 2027-01-01)
+
+- **Alles wird einmal auf Staging geprüft, nicht in jedem Job.** Vorher lief vor jedem Merge das ganze Projekt. Zwei Jobs, die einzeln grün sind, können zusammen trotzdem rot sein. Deshalb prüft die Factory den Commit, der auf Staging wirklich liegt.
+- **Vor dem Merge laufen die berührten Komponenten ganz, nicht nur ausgewählte Tests** (seit 0.52.0 nach Risiko und Modus, siehe unten)**.** So wird Staging selten rot, und ein roter Schritt hat wenige mögliche Ursachen.
+- **Nach 10 Merges ohne grünen Check wartet der nächste.** Läuft der Check aus einem anderen Grund (Ende einer Capability, Nacht), mergen die Jobs solange weiter. So ist ein Fehler nie mehr als 10 Merges alt, wenn er auffällt.
+- **Ist Staging rot, merged nur eine Reparatur, und die braucht einen Check von allem.** Sonst baut jeder weitere Merge auf einem kaputten Stand auf. Die Factory nimmt keinen Merge selbst zurück: Andere Jobs können schon darauf bauen.
+- **Der Check läuft als Programm, nicht als Job.** Er braucht kein Modell. Sein Zustand steht im Board, das nur die CLI schreibt. Die Ergebnisse in `factory/staging/` sind Belege, aus ihnen wird nichts entschieden.
+- **Ein Release prüft ganz von vorn.** Kein altes Ergebnis, kein warmer Build, in VMs eine eigene Grundlage: Sonst würde es nur bestätigen, was die Jobs schon gesagt haben. Ist es rot, gilt Staging deshalb nicht als rot. Die Ursache kann auch in den eigenen
+  Schritten des Releases liegen, und das sagt erst der Check von Staging.
+- **Den Merge macht der Mensch auf GitHub.** Die Factory pusht genau zwei Dinge: den Branch `release/<version>` und den Tag. Beide mit vollem Namen, als fester Commit und nie mit Gewalt. Vor dem Tag vergleicht sie die Dateien auf `main` mit den geprüften.
+- **Der Merge kommt nach Staging zurück, ohne eine Datei zu ändern.** Der neue Commit hat genau die Dateien von Staging und beide Vorgänger. Das geht ohne Checkout, stört also keine offenen Änderungen, und es funktioniert auch nach einem Squash-Merge.
+- **Jeder Schritt schaut zuerst, ob er schon getan ist.** Ein Release dauert Stunden, dazwischen liegen Neustarts. Nach einem Abbruch geht derselbe Befehl weiter.
+- **Der Hook gegen Pushes schützt vor Versehen.** Wirklich sperren kann nur GitHub, und das geht in privaten Repos nicht mit jedem Tarif. `factory doctor` sagt, was fehlt.
+- **Ist Staging nachts rot, läuft die Nacht weiter, solange eine Reparatur helfen kann.** Sie endet, wenn zwei Reparaturen nicht geholfen haben, eine auf den Menschen wartet oder der Check gar nicht laufen kann. Der Bericht sagt es. Danach wird Staging noch einmal geprüft.
+- **Was der Mensch aus Staging herausnimmt, vergisst die Factory.** Ein roter Commit, den es im Branch nicht mehr gibt, würde sonst für immer blockieren: Kein späterer Commit enthält ihn je.
+- **Ein Release gehört zu dem Repo, für das es begonnen wurde.** Die Adresse steht in einer Datei, die alle Worktrees teilen. Ein falsches `git remote set-url` eines Agents darf kein Ziel für einen Push werden.
+- **Einen Pull Request aus einem Fork hält die Factory nie für ihren eigenen.** Jeder kann dort einen Branch mit demselben Namen haben. Es zählt nur der aus dem Repo selbst mit genau dem geprüften Commit.
+
+## Modus und Risiko (0.52.0, 2027-01-01)
+
+- **Der Modus sagt auch, wie viel geprüft wird.** Wer selbst auf jeden Job schaut, sieht mehr als ein UI-Test. Deshalb prüfen `manual` und `supervised` vor dem Merge am wenigsten, und die Nacht prüft am meisten, weil niemand hinschaut.
+- **Das Risiko rechnet die CLI aus den Dateien des Diffs, kein Agent schätzt es.** Jeder Agent könnte sich sonst einen kürzeren Check geben. Die Regeln kommen aus dem Haupt-Checkout, nie aus dem Branch. Eine gelernte Zahl gibt es nicht: Der Mensch soll an einer
+  Zeile sehen, warum ein Check so groß ist.
+- **Was im Zweifel ist, wird ganz geprüft.** Eine Datei ohne Komponente, eine geänderte `project.json`, ein Job ohne lesbaren Modus: immer das Strengere.
+- **Eine Funktion sagt, was ein Diff braucht** (`src/needs.js`). Check, Gate und Merge fragen dieselbe. Vorher hätte jeder eine eigene Regel gehabt, und ein Job, den der Check durchlässt und der Merge ablehnt, hängt für immer.
+- **Was erlaubt ist, hängt nie an einer gemessenen Zeit.** Zeiten ändern sich mit jedem Lauf. Sonst wäre ein Check, der gereicht hat, eine Stunde später zu wenig.
+- **Was in einem Job rot war, läuft immer, bis es grün ist.** Sonst könnte ein Check einen bekannten Fehler für Staging liegen lassen.
+- **`critical` ersetzt die Pfade des Security-Reviewers.** Der bekommt ab `factory init` fast den ganzen Code, dann wäre fast jeder Job ein hohes Risiko. Solange die Liste fehlt, zählen seine Pfade weiter: Nichts wird von allein lockerer.
+- **`shared` trennt „gehört mir“ von „benutze ich“.** Ein Kern-Ordner in den Pfaden von drei Komponenten ließ bei jeder Änderung alle Tests aller drei laufen. Was nur benutzt wird, bekommt im Job die schnellen Tests, den Rest macht Staging.
+- **Mit Staging hat auch der einzige Task eines Jobs ein Budget.** Der Check des Jobs ist dort keine Kopie mehr, er richtet sich nach Risiko und Modus. Ohne Budget liefe im Task alles, was der Job gerade Staging überlässt.
+- **Der Blick des Menschen kommt vor dem Merge, nicht danach.** Der Lead kennt den Job dann noch. Ein Wunsch ist ein Rework und kein neuer Job. `factory approve` prüft das selbst am Branch, damit kein Agent es vergisst.
+- **Wer auf `standard` schaltet, gibt frei, was nur auf seinen Blick wartet.** Was der Approver von Hand geprüft haben will, wartet weiter. Der Text des nächsten Releases nennt, was niemand angesehen hat.
+- **Ein strengerer Modus gilt sofort, ein lockerer nur für neue Jobs.** Sonst könnte ein kurzer Wechsel einen Job durchlassen, der in der Nacht gebaut wurde.
+- **Staging wird auch geprüft, wenn es still ist.** Nach 30 Minuten ohne Arbeit und mit ausgelassenen Schritten läuft der Check. Dann stört er niemanden, und ein Fehler liegt nicht bis zum zehnten Merge.

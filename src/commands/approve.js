@@ -29,14 +29,16 @@ import { NOT_A_FOLDER, designDir, irregularDesignDir } from "../design.js";
 import { DESIGN_CHECK, assertPickable, designValue, noPickError, writePick } from "../design-pick.js";
 import { DIAGNOSIS_CHECK, NO_FIX, assertDiagnosed, fixValue, readDiagnosis, soundDiagnosis, wayLines, waysSeen } from "../diagnosis.js";
 import { FactoryError } from "../errors.js";
-import { cut, exists, oneLine, readPlainText } from "../files.js";
+import { cut, exists, oneLine, readPlainText, someOf } from "../files.js";
 import { FINDINGS_CHECK, fixIds, invalidDecisions, parseDecisionArgs, readFindings, setDecisions, setSummary, withApproved }
   from "../findings.js";
 import { assertManager } from "../manager.js";
-import { advanceMergeQueue } from "../merge-queue.js";
+import { lookFiles, markLook, tipOf } from "../look.js";
+import { advanceMergeQueue, enqueueMerge } from "../merge-queue.js";
 import { jobNames } from "../names.js";
+import { MANUAL_CHECK } from "../questions.js";
 import { irregularJobDir, jobPaths, mainSha, repoRoot, worktreeBase } from "../repo.js";
-import { PARKED, goesBefore } from "../night.js";
+import { PARKED } from "../night.js";
 import { WHO, WHO_USAGE, answerAs, closeNight, nightReason, parkHint, recordDecision } from "../night-run.js";
 import { failureText, runSetups, withSetup } from "../prepare.js";
 import { assertNightMayDecide, assertNotPaused, endPause, keepMark, tellLead } from "../restart.js";
@@ -51,7 +53,6 @@ import { releaseWaiters } from "./go.js";
 const SPEC_CHECK = "spec check";
 /** The hold reason of an ESCALATE (SKILL.md: `factory hold <id> escalate`). */
 const ESCALATE = "escalate";
-const MANUAL_CHECK = "manual check";
 /** Times the manager may send a job back after an ESCALATE in one night. */
 const NIGHT_REWORKS = 2;
 
@@ -299,6 +300,9 @@ function assertGatePassed(job, tip, manager) {
     + `(hc send ${jobNames(job).lead} 'run factory gate ${job.id}, then report')`, 3);
 }
 
+/** @param {string[]} files of lookFiles */
+const lookText = (files) => `look at what changed in ${someOf(files.map(oneLine), 5)}`;
+
 const APPROVE_USAGE = `factory approve <job> [--design <v|none> | --fix <n|none>] ${WHO_USAGE}`;
 
 register("approve", {
@@ -353,6 +357,10 @@ register("approve", {
     const weakNow = held.waitingFor === ESCALATE && held.escalatedCheckChanges?.length
       ? (await branchChecks(ctx, repo, held.branch)).weakened.map((c) => c.key) : [];
     const tip = (await ctx.run("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${held.branch}`], { cwd: repo })).stdout.trim() || null;
+    // What came after they were sent to look: their yes is not about that.
+    const unseen = held.waitingFor === MANUAL_CHECK && held.lookAt && reason === null ? await lookFiles(ctx, repo, boardNow, { ...held, lookedAt: held.lookAt }) : [];
+    if (unseen.length) throw new FactoryError(`${id} changed again what the human sees (${someOf(unseen.map(oneLine), 3)}) since they were asked to look: run factory hold ${id} ${MANUAL_CHECK} again, then they look once more`, 3, { look: unseen });
+    const look = held.waitingFor === SPEC_CHECK || held.waitingFor === MANUAL_CHECK ? [] : await lookFiles(ctx, repo, boardNow, held), toLook = held.waitingFor === ESCALATE && look.length > 0;
     let specCheck = false;
     /** @type {string[]} */
     let escalateChecks = [];
@@ -381,6 +389,8 @@ register("approve", {
         assertCanQueue(job);
         assertBaseMerged(b, job);
         assertGatePassed(job, tip, manager);
+        if (look.length && !toLook) throw new FactoryError(`${id} changed what the human sees (${someOf(look.map(oneLine), 3)}), and they look at it before the merge: run factory hold ${id} ${MANUAL_CHECK}, `
+          + "they answer with approve or rework", 3, { look });
         if (job.waitingFor === ESCALATE) {
           const shown = job.escalatedCheckChanges ?? [];
           const before = job.approvedCheckChanges ?? [];
@@ -388,14 +398,25 @@ register("approve", {
           if (added.length) job.approvedCheckChanges = [...before, ...added];
           escalateChecks = job.approvedCheckChanges ?? [];
         }
-        job.stage = "merge-queue";
-        enqueueMerge(b, job);
+        if (job.waitingFor === MANUAL_CHECK && !manager) {
+          job.lookedAt = tip ?? "";
+          delete job.lookDue;
+          delete job.lookAt;
+        }
+        if (toLook) {
+          job.stage = "needs-human";
+          markLook(job, look);
+          if (tip) job.lookAt = tip;
+        } else {
+          job.stage = "merge-queue";
+          enqueueMerge(b, job);
+        }
       }
       if (manager) recordDecision(b, id, job.waitingFor ?? "merge", "approve", values, ctx);
       delete job.escalatedCheckChanges;
       delete job.specCheckChanges;
       delete job.parked;
-      job.waitingFor = null;
+      job.waitingFor = toLook ? MANUAL_CHECK : null;
     });
     /** @type {string[]} */
     const warnings = [];
@@ -409,9 +430,14 @@ register("approve", {
       const checks = approvedChecks(specChecks);
       return { data: { go: true, merging: null, ...checks.data, ...out.data }, text: [`${id}: go`, ...checks.lines, ...out.lines].join("\n") };
     }
+    const checks = approvedChecks(escalateChecks);
+    // The human said yes to what the approver asked, and has not seen the job yet: the same question as any other look.
+    if (toLook) {
+      const prepared = await prepareJob(ctx, repo, id, warnings), out = warned(warnings);
+      return { data: { queued: false, merging: null, waitingFor: MANUAL_CHECK, look, prepared, ...checks.data, ...out.data }, text: [`${id}: waits for the human (${MANUAL_CHECK}): ${lookText(look)}`, ...checks.lines, ...out.lines].join("\n") };
+    }
     const merging = await advanceMergeQueue(ctx, repo, warnings);
     const out = warned(warnings);
-    const checks = approvedChecks(escalateChecks);
     const text = [`${id}: in the merge queue`, ...(merging ? [`${merging}: merging – rebase sent to its lead`] : []), ...checks.lines, ...out.lines];
     return { data: { queued: true, merging, ...checks.data, ...out.data }, text: text.join("\n") };
   },
@@ -480,6 +506,7 @@ register("hold", {
         if (d.problems.length) warnings.push(`JOB/diagnosis.md: ${d.problems.join("; ")}`);
       }
     }
+    const before = await readBoard(repo), look = reason === MANUAL_CHECK ? await lookFiles(ctx, repo, before, findJob(before, id)).catch(() => []) : [], lookAt = reason === MANUAL_CHECK ? await tipOf(ctx, repo, findJob(before, id)) : null;
     let wasMerging = false, specReview = false;
     await updateBoard(repo, (b) => {
       const job = findJob(b, id);
@@ -488,6 +515,8 @@ register("hold", {
       wasMerging = job.stage === "merging";
       job.stage = "needs-human";
       job.waitingFor = reason;
+      if (reason === MANUAL_CHECK) markLook(job, look);
+      if (lookAt) job.lookAt = lookAt;
       // The lead of a parked job may report on: its question to the human stays until they answer.
       if (job.parked) job.parked.waitingFor = reason;
       // A new spec or design check needs a new answer.
@@ -517,20 +546,13 @@ register("hold", {
     const open = specReview ? await openReviewPoints(join(repo, "factory/jobs", id)) : [];
     const out = warned(warnings);
     const shown = escalated ? escalated.map(formatChange) : (specChecks ?? []).map((e) => e.why ? `${e.key} – ${e.why}` : e.key);
-    const text = [`${id}: waits for the human (${reason})`, ...found, ...shown.map((l) => `check changes for the human: ${l}`), ...open.map((l) => `spec review for the human: ${l}`),
+    const text = [`${id}: waits for the human (${reason})${look.length ? `: ${lookText(look)}` : ""}`, ...found, ...shown.map((l) => `check changes for the human: ${l}`), ...open.map((l) => `spec review for the human: ${l}`),
       ...(merging ? [`${merging}: merging – rebase sent to its lead`] : []), ...released.map((r) => `${r}: go`), ...out.lines];
-    return { data: { waitingFor: reason, merging, released, ...(prepared ? { prepared } : {}), ...(found.length ? { diagnosis: found } : {}), ...(shown.length ? { checkChanges: shown } : {}), ...(open.length ? { specReview: open } : {}), ...out.data }, text: text.join("\n") };
+    return { data: { waitingFor: reason, ...(look.length ? { look } : {}), merging, released, ...(prepared ? { prepared } : {}), ...(found.length ? { diagnosis: found } : {}), ...(shown.length ? { checkChanges: shown } : {}), ...(open.length ? { specReview: open } : {}), ...out.data }, text: text.join("\n") };
   },
 });
 
 const REWORK_USAGE = "factory rework <job> <note-file> [F<n>=fix|backlog|drop …] [--design <v|none> | --again] " + WHO_USAGE;
-
-/** Each merge costs the next job a rebase and a full check, so jobs that only fill a slot of a night run merge last. @param {import("../board.js").Board} b @param {Job} job */
-function enqueueMerge(b, job) {
-  if (b.mergeQueue.includes(job.id)) return;
-  const at = b.mergeQueue.findIndex((q) => b.jobs.some((j) => j.id === q && goesBefore(job, j) && j.stage === "merge-queue"));
-  b.mergeQueue.splice(at < 0 ? b.mergeQueue.length : at, 0, job.id);
-}
 
 /** @param {Job} job */
 function assertSpecOrDesignCheck(job) {
@@ -659,6 +681,10 @@ register("rework", {
         if (!isActive(job.stage)) throw new FactoryError(`${id} is ${job.stage}: nothing to rework`, 3);
         wasMerging = job.stage === "merging";
         job.stage = "review";
+        // What comes back is something else than what they saw.
+        delete job.lookedAt;
+        delete job.lookAt;
+        delete job.lookDue;
         b.mergeQueue = b.mergeQueue.filter((q) => q !== id);
       }
       if (Array.isArray(job.approvedFix)) job.approvedFix = withApproved(job.approvedFix, sets);

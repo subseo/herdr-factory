@@ -2,6 +2,7 @@
 // away. This module only answers questions about the board and the backlog; the commands change them.
 
 import { capState } from "./capabilities.js";
+import { stagingOf } from "./staging.js";
 
 /** @typedef {import("./board.js").Board} Board */
 /** @typedef {import("./board.js").Job} Job */
@@ -85,6 +86,22 @@ function behindParked(board, job, seen = new Set()) {
   return !!other && (!!other.parked || behindParked(board, other, seen.add(job.id)));
 }
 
+/** So many repairs of one red staging may be merged in a run; then the fault is one for the human. */
+const REPAIRS = 2;
+
+/**
+ * Why staging keeps the run from merging anything more, or null. Until then the jobs in the merge queue wait for a repair, and the run with them.
+ * @param {Board} board @returns {string|null}
+ */
+function stagingStuck(board) {
+  const { red, failed, running } = stagingOf(board), night = board.night;
+  if (failed && !running) return "the check of staging could not run";
+  if (!red || !night) return null;
+  const repairs = board.jobs.filter((j) => j.repair && inScope(night, j)), parked = repairs.find((j) => j.parked), merged = repairs.filter((j) => j.stage === "merged" && (j.mergedAt ?? "") > red.at).length;
+  if (parked) return `staging is red and its repair ${parked.id} waits for the human`;
+  return merged >= REPAIRS ? `staging is still red after ${merged} repairs` : null;
+}
+
 /**
  * Why nothing is left to do in the run, or null. A line behind a parked or dropped one cannot start tonight.
  * @param {Board} board @param {BacklogLine[]} lines @param {(jobId: string) => boolean} merged @param {number} maxParallel
@@ -93,6 +110,8 @@ function behindParked(board, job, seen = new Set()) {
 export function nightDone(board, lines, merged, maxParallel) {
   const night = board.night;
   if (!night) return null;
+  const blocked = stagingStuck(board);
+  if (blocked) return blocked;
   const scope = scopeLines(night, lines);
   // A fill job is the run's own once a line of the run comes after its line.
   const jobs = board.jobs.filter((j) => inScope(night, j) && (!j.fill || scope.some((l) => l.jobId === j.id)));

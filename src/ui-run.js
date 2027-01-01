@@ -1,20 +1,20 @@
 // The UI steps of a check that are one Playwright run (last-failed.js knows which). Before the check: which of its tests a task's check runs
-// (chooseTests). While it runs: Playwright's lists, the recorder's file and the list of the red tests, and what is kept of them (uiRuns). A
-// job's own check and a --full check always run the whole step; they and factory task merge keep the list of the tests that are red.
+// (chooseTests), and with staging the job's own. While it runs: Playwright's lists, the recorder's file and the list of the red tests, and what is kept of them (uiRuns). A
+// --full check always runs the whole step; it, the job's own check and factory task merge keep the list of the tests that are red.
 import { createHash } from "node:crypto";
 import { lstat, mkdir, rm, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { componentsFor, stepKey } from "./affected.js";
-import { oneLine, readPlainText, someOf, writeTextAtomic } from "./files.js";
+import { exists, oneLine, readPlainText, someOf, writeTextAtomic } from "./files.js";
 import { redOnly, TRACE } from "./last-failed.js";
-import { fewSpecs, pickSpecs, skipLines, specsOf } from "./pick-tests.js";
+import { fewSpecs, pickSpecs, skipLines, specsOf, strangeSpecs } from "./pick-tests.js";
 import { leftOut, nextRed, readRed, RED_TESTS, updateRed } from "./red-tests.js";
 import { git } from "./repo.js";
 import { specImports } from "./spec-imports.js";
 import { readLeadTasks } from "./status-file.js";
 import { mergedTask } from "./task-changes.js";
 import { numbers, readResult } from "./check-partial.js";
-import { jobMap, makeRecording, onceRed, recordingFile, stepRecordings } from "./test-map.js";
+import { jobMap, makeRecording, onceRed, recordingFile, repoMap, stepRecordings } from "./test-map.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./affected.js").Step} Step */
@@ -30,15 +30,16 @@ const listOptions = ({ list, skip }) => [list ? LIST : "", skip.length ? SKIP : 
 const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
 /**
- * The steps of a task's check, those of its UI steps that run only a part with `picked`, `leftOut`, `cut` and a `rerun` for that part.
+ * The steps of a task's check, or of a job's with `needs`, those of its UI steps that run only a part with `picked`, `leftOut`, `cut` and a `rerun` for that part.
  * @param {Ctx} ctx
  * @param {{repo: string, dir: string, jobDir: string, config: import("./config.js").ProjectConfig, steps: Step[], players: Map<string, Player>,
- *   changed: string[], base: () => Promise<string>, task: {id: string, files: () => Promise<string[]>}}} check `base`: the commit the task's work starts from;
- *   `files`: those of its line in plan.md
+ *   changed: string[], base: () => Promise<string>, needs?: Map<string, import("./needs.js").Needed>,
+ *   task: {id: string, files: () => Promise<string[]>}|null}} check `base`: the commit the task's work starts from;
+ *   `files`: those of its line in plan.md; `needs`: of a job's check, by stepKey. That one goes only by REPO's recording, which no agent of the job has written, and leaves no red test out
  * @returns {Promise<{steps: Step[], choices: Map<string, Choice>, fewer: Map<string, (share: number, why?: string) => Step|null>}>} by stepKey: `choices`, and in `fewer`
  *   what makes the choice of a step smaller when it does not fit the check's budget: up to this share of its specs (fewSpecs), null when there is no such choice
  */
-export async function chooseTests(ctx, { repo, dir, jobDir, config, steps, players, changed, base, task }) {
+export async function chooseTests(ctx, { repo, dir, jobDir, config, steps, players, changed, base, needs, task }) {
   /** @type {Map<string, Choice>} */
   const choices = new Map();
   /** @type {Map<string, (share: number, why?: string) => Step|null>} */
@@ -46,17 +47,18 @@ export async function chooseTests(ctx, { repo, dir, jobDir, config, steps, playe
   /** @type {Step[]} */
   const out = [];
   for (const step of steps) {
-    const { component } = step, player = players.get(stepKey(step)), merged = await mergedTasks(jobDir);
-    const map = player && component !== null && config.components[component].pick.e2e
-      ? await jobMap(repo, jobDir, { component, command: step.command }, merged) : null;
+    const { component } = step, player = players.get(stepKey(step)), merged = task ? await mergedTasks(jobDir) : [], of = needs?.get(stepKey(step));
+    const level = of?.need === "smoke" || of?.need === "targeted" ? of.need : null, must = [...of?.red?.specs ?? []];
+    const ui = { component: component ?? "", command: step.command }, wanted = player && component !== null && (task ? config.components[component].pick.e2e : level);
+    const map = !wanted ? null : task ? await jobMap(repo, jobDir, ui, merged) : await repoMap(repo, ui);
     if (!map || !player || component === null) {
       out.push(step);
       continue;
     }
     const name = `${oneLine(component)} ${step.kind}`;
     /** @type {string[]} */
-    let planFiles;
-    try { planFiles = await task.files(); } catch (e) {
+    let planFiles = [];
+    try { planFiles = await task?.files() ?? []; } catch (e) {
       // Another task's line may be the broken one: that is the lead's to repair, and no reason to check less.
       choices.set(stepKey(step), { list: null, skip: [], skipSpecs: [], expects: false, lines: [`${name}: all specs (${oneLine(e instanceof Error ? e.message : String(e))})`] });
       out.push(step);
@@ -69,8 +71,12 @@ export async function chooseTests(ctx, { repo, dir, jobDir, config, steps, playe
       .filter((f) => !gone.has(f) && (map.uses.has(f) || [...map.dirs].some((d) => d === "." || f.startsWith(`${d}/`))));
     const before = new Set(await files("ls-tree", "-r", "--name-only", "--full-tree", await base()));
     const { users, unsure } = await specImports(dir, onDisk.filter(specsOf(map)), player.packages);
-    const pick = pickSpecs({ map, changed: own, added: new Set(own.filter((f) => !before.has(f))), planFiles, onDisk, users, unsure, ignore: config.ignore });
-    const left = skipLines(map.root, leftOut((await readRed(jobDir)).get(component) ?? [], { task: task.id, planFiles, changed: own, merged }), map.tests);
+    // A job's check is the last one before staging: what the recording cannot name is no reason to leave it out.
+    const unnamed = task ? [] : [...new Set([...own.filter(strangeSpecs(map, changed)), ...must.filter((f) => !onDisk.includes(f))])];
+    const strange = (await Promise.all(unnamed.map(async (f) => await exists(join(dir, f)) ? f : null))).filter((f) => f !== null);
+    const pick = strange.length ? { whole: `the recording does not know ${someOf(strange.map(oneLine), 2)}`, of: map.uses.size } : level === "smoke" ? fewSpecs({ map, changed: own, planFiles, onDisk, users, share: 0, must }) ?? { whole: "the changed specs cannot be written into Playwright's list", of: map.uses.size }
+      : pickSpecs({ map, changed: own, added: new Set(own.filter((f) => !before.has(f))), planFiles, onDisk, users, unsure, ignore: config.ignore, must });
+    const left = !task ? [] : skipLines(map.root, leftOut((await readRed(jobDir)).get(component) ?? [], { task: task.id, planFiles, changed: own, merged }), map.tests);
     const skipped = new Set(left.map((l) => l.test.id));
     /** Notes the choice and gives its step. @param {import("./pick-tests.js").Pick} pick @param {string} why */
     const chosen = (pick, why) => {
@@ -83,10 +89,10 @@ export async function chooseTests(ctx, { repo, dir, jobDir, config, steps, playe
       return !choice.list && !left.length ? step : { ...step, ...(step.rerun === redOnly(player) ? { rerun: redOnly(player, listOptions(choice)) } : {}),
         ...(pick.specs ? { picked: { specs: pick.picked, of: pick.of, why } } : {}),
         ...(left.length ? { leftOut: left.map(({ test, line: name }) => ({ test: name, since: test.since })) } : {}),
-        cut: { task: task.id, key: createHash("sha256").update(JSON.stringify([choice.list, choice.skip])).digest("hex") } };
+        cut: { ...(task ? { task: task.id } : { level: /** @type {"smoke"|"targeted"} */ (level) }), key: createHash("sha256").update(JSON.stringify([choice.list, choice.skip])).digest("hex") } };
     };
-    out.push(chosen(pick, pick.specs ? count(own.length, "changed file") : oneLine(pick.whole)));
-    fewer.set(stepKey(step), (share, why = "over the budget: only specs this task changed or names") => {
+    out.push(chosen(pick, !pick.specs ? oneLine(pick.whole) : level === "smoke" ? "only the changed ones" : count(own.length, "changed file")));
+    if (task) fewer.set(stepKey(step), (share, why = "over the budget: only specs this task changed or names") => {
       const few = fewSpecs({ map, changed: own, planFiles, onDisk, users, share });
       return few && chosen(few, why);
     });
@@ -168,9 +174,10 @@ async function redTests({ code, timedOut, tooMuch }, file) {
 export function uiRuns({ repo, jobDir, check, head, players, choices, ofJob }) {
   /** @type {string[]} */
   const folders = [];
-  /** After a run of the whole step the list of red tests is what this run says. @param {string} component @param {string[]|null} red @param {Map<string, import("./test-map.js").TestName>} names */
-  const keepRed = async (component, red, names) => {
-    if (ofJob) await updateRed(jobDir, component, (old) => nextRed(old, { whole: true, ran: [], red, names }, check));
+  /** After a run of the job's check the list of red tests is what this run says, of the tests it `ran` (null: all of them).
+   *  @param {string} component @param {string[]|null} red @param {Map<string, import("./test-map.js").TestName>} names @param {string[]|null} [ran] */
+  const keepRed = async (component, red, names, ran = null) => {
+    if (ofJob) await updateRed(jobDir, component, (old) => nextRed(old, { whole: ran === null, ran: ran ?? [], red, names }, check));
   };
   return {
     /** @param {Step} step @param {string} [ownList] where a step with `rerun` has the list of its red tests @returns the parts of its run; undefined: no Playwright step */
@@ -230,7 +237,7 @@ export function uiRuns({ repo, jobDir, check, head, players, choices, ofJob }) {
             { component, command: step.command, head, cut, red, leftOut: chosen?.skipSpecs ?? [] }, names);
           if (recording && file) await writeTextAtomic(file, `${JSON.stringify(recording)}\n`);
           for (const [id, name] of Object.entries(recording?.tests ?? {})) names.set(id, name);
-          if (!cut) await keepRed(component, red, names);
+          await keepRed(component, red, names, cut ? Object.keys(recording?.tests ?? {}) : null);
         },
       };
     },

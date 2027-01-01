@@ -94,3 +94,21 @@ test("AC2 edits during the check change nothing about it", async () => {
   assert.match(log(), /\[core test\]\nb\n/);
   assert.equal(readFileSync(join(s.jobWt, "src/types.ts"), "utf8"), "later\n");
 });
+
+test("with staging a job's check in VMs goes by its level too, and says what it left out", async () => {
+  const s = await vmJob({ ...CONFIG, vm: VM, mainBranch: "staging", releaseBranch: "main", critical: [], components: { core: { paths: ["src/**"], test: "true" }, app: { paths: ["app/**", "src/**"], shared: ["src/**"], test: "echo slow" } } },
+    { files: { "factory/.gitignore": "jobs/\nboard.json\nlog/\n*.lock\n" } });
+  const first = (await s.check(["--full"])).r;
+  first.steps.find((/** @type {any} */ x) => x.component === "app").seconds = 8400;
+  for (let n = 1; n <= 9; n++) writeFiles(s.repo, { [`factory/jobs/000-old/check-${n}.json`]: JSON.stringify(first) });
+  commit(s.jobWt, { "src/types.ts": "c\n" });
+  const { r } = await s.check(["--merge"]);
+  assert.deepEqual([r.steps.map((/** @type {any} */ x) => x.component), r.later.map((/** @type {any} */ x) => [x.component, x.of]), r.level, r.merge], [["core"], [["app", "staging"]], "smoke", true]);
+  assert.match(await s.text(["--merge"]), /already checked/);
+  // Not enough any more: the same commit is checked again, and what is green there counts.
+  const file = join(s.repo, "factory/board.json"), board = JSON.parse(readFileSync(file, "utf8"));
+  board.jobs[0].fullCheck = true;
+  writeFileSync(file, JSON.stringify(board));
+  const full = (await s.check(["--merge"])).r;
+  assert.deepEqual([full.full, full.steps.map((/** @type {any} */ x) => x.component)], [true, ["core", "app"]]);
+});

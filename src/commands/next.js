@@ -8,15 +8,18 @@ import { register } from "../cli.js";
 import { readBoard, updateBoard } from "../board.js";
 import { loadConfig } from "../config.js";
 import { FactoryError } from "../errors.js";
+import { goneLine, letLooksGo } from "../look.js";
 import { cut, readCommittedText, readText, writeTextAtomic } from "../files.js";
 import { LATER, addLater, isFlaky, itemFiles, parseLater, toLater, trackedFiles, writeLater } from "../later.js";
 import { assertManager } from "../manager.js";
+import { AUTO_MODES, autoMode, autoState, modeNow } from "../mode.js";
 import { activeNight, nextNightLine, scopeLines, waitingForHuman } from "../night.js";
 import { closeNight, nightOver } from "../night-run.js";
 import { repoRoot } from "../repo.js";
 import { pausedJobs, pausedText } from "../restart.js";
+import { stagingOf } from "../staging.js";
 import { startWatch } from "../watch-start.js";
-import { createJob, holdsSlot, startJob } from "./job.js";
+import { createJob, holdsSlot, isActive, repairMayStart, startJob } from "./job.js";
 
 /** @typedef {import("../board.js").Board} Board */
 
@@ -27,9 +30,9 @@ const UNTRIAGED = /^- \[\?\] (.+?)[ \t\r]*$/gm;
 /** Follow-ups that wait for the manager's triage. @param {string} text */
 export const untriaged = (text) => [...text.matchAll(UNTRIAGED)].map((m) => m[1]);
 
-/** @param {Board["auto"]} auto */
+/** @param {ReturnType<typeof autoState>} auto */
 export const autoText = (auto) => !auto.on ? "autopilot off"
-  : `autopilot on (${auto.left === null ? "until the backlog is empty" : `${auto.left} job${auto.left === 1 ? "" : "s"} left`})`;
+  : `autopilot on, ${auto.mode} (${auto.left === null ? "until the backlog is empty" : `${auto.left} job${auto.left === 1 ? "" : "s"} left`})`;
 
 /** The walking skeleton job on its way, if any. @param {Board} board */
 export const skeletonJob = (board) => board.jobs.find((j) => /^walking skeleton/i.test(j.feature) && !["merged", "split"].includes(j.stage));
@@ -72,6 +75,11 @@ export async function autopilotStep(ctx, repo, board, config) {
   if (board.night?.ended && !board.night.reported) return { why: "the night run ended and nobody made its report", run: report };
   if (!board.auto.on || board.questions.some((q) => q.job === null && q.answer === null)) return null;
   const night = activeNight(board, ctx.now());
+  // While staging is red nothing else merges: its repair takes no slot of theirs.
+  const repair = board.jobs.find((j) => j.repair && j.stage === "queued" && repairMayStart(board, j));
+  if (repair) return { why: `${repair.id} repairs the staging branch`, run: `factory job start ${repair.id}` };
+  const { red } = stagingOf(board);
+  if (red && !board.jobs.some((j) => j.repair && isActive(j.stage))) return { why: `staging is red (${red.check}) and no job repairs it`, run: 'factory job new --repair --diagnose "<what is red>", then factory job start <id>' };
   const human = waitingForHuman(board, night).length;
   if (Math.max(human, board.jobs.filter((j) => holdsSlot(j.stage)).length) >= config.maxParallel) return null;
   const text = (await readText(join(repo, "factory/backlog.md"))) ?? "";
@@ -160,12 +168,12 @@ register("next", {
       if (line.brief) await readBrief(repo, line.brief).catch((e) => {
         throw e instanceof FactoryError ? new FactoryError(`${line.title}: ${e.message}`, 3) : e; });
       const id = await createJob(repo, feature, { capability: line.cap, design: line.design, brief: line.brief, specCheck: line.specCheck, diagnose: line.diagnose ? "fix" : null,
-        night: fill || scope?.includes(line) ? night?.run : null, fill });
+        night: fill || scope?.includes(line) ? night?.run : null, fill, ...(auto ? { mode: modeNow(await readBoard(repo), ctx.now()) } : {}) });
       await writeTextAtomic(path, `${text.slice(0, line.start)}${text.slice(line.start, line.end).trimEnd().replace("- [ ]", "- [x]")} → ${id}${text.slice(line.end)}`);
       if (auto) await updateBoard(repo, (b) => {
         if (b.auto.left === null) return;
         b.auto.left -= 1;
-        if (b.auto.left <= 0) b.auto = { on: false, left: null };
+        if (b.auto.left <= 0) b.auto = { ...b.auto, on: false, left: null };
       });
       return { id, fill, blockedText: r.blockedText, queued: false };
     });
@@ -182,30 +190,38 @@ register("next", {
   },
 });
 
+const AUTO_USAGE = "factory auto [supervised | standard | on] [--jobs <n>] | off";
+
 register("auto", {
-  summary: "Show or switch the autopilot: the manager starts the next backlog line whenever a slot is free",
-  usage: "factory auto [on [--jobs <n>] | off]",
+  summary: "Show or switch the autopilot: the manager starts the next backlog line whenever a slot is free. supervised: the human looks at what is built, so less is tested before a merge into staging; standard: nobody does; on: the last of them",
+  usage: AUTO_USAGE,
   options: { jobs: { type: "string" } },
   async run(ctx, { positionals: [mode], values }) {
     const repo = await repoRoot(ctx);
-    const usage = "usage: factory auto [on [--jobs <n>] | off]";
+    const usage = `usage: ${AUTO_USAGE}`, named = AUTO_MODES.find((m) => m === mode);
     if (mode === undefined) {
-      const { auto } = await readBoard(repo);
-      return { data: auto, text: autoText(auto) };
+      const b = await readBoard(repo);
+      const state = autoState(b, ctx.now());
+      return { data: state, text: autoText(state) };
     }
-    if (mode !== "on" && mode !== "off") throw new FactoryError(usage, 2);
+    if (!named && mode !== "on" && mode !== "off") throw new FactoryError(usage, 2);
     if (values.jobs !== undefined && (mode === "off" || !/^[1-9]\d*$/.test(values.jobs)))
-      throw new FactoryError(`--jobs takes a whole number from 1 (with on)\n${usage}`, 2);
+      throw new FactoryError(`--jobs takes a whole number from 1 (not with off)\n${usage}`, 2);
+    // It says how much is checked: the human's decision.
+    await assertManager(ctx, repo, "factory auto");
     const left = values.jobs === undefined ? null : Number(values.jobs);
     // The human's word outlives a night run: its end gives back what they said last.
     await closeNight(ctx, repo);
     const b = await updateBoard(repo, (b) => {
-      b.auto = mode === "on" ? { on: true, left } : { on: false, left: null };
+      const last = b.night && !b.night.ended ? b.night.autoBefore : b.auto;
+      b.auto = mode === "off" ? { ...last, on: false, left: null } : { on: true, left, mode: named ?? autoMode(last) };
       if (b.night && !b.night.ended) b.night.autoBefore = b.auto;
     });
     // It also reminds the manager of the autopilot's next step, so it must run before the first job does.
-    const noWatch = b.auto.on ? await startWatch(ctx, repo) : null;
-    return { data: { ...b.auto, ...(noWatch ? { warnings: [noWatch] } : {}) }, text: [autoText(b.auto), ...(noWatch ? [noWatch] : [])].join("\n") };
+    const noWatch = b.auto.on ? await startWatch(ctx, repo) : null, { gone, warnings } = await letLooksGo(ctx, repo);
+    if (noWatch) warnings.unshift(noWatch);
+    const state = autoState(b, ctx.now());
+    return { data: { ...state, ...(gone.length ? { gone } : {}), ...(warnings.length ? { warnings } : {}) }, text: [autoText(state), ...goneLine(gone), ...warnings].join("\n") };
   },
 });
 
