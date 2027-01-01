@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeCtx } from "./helpers/fake-ctx.js";
 import { createVm, sweepVms, vmHome } from "../src/vm.js";
+import { withLock } from "../src/lock.js";
 import { installMsb } from "./helpers/vm-setup.js";
 import { machineShare, poolState, roomFor, sizeOf, takeRoom } from "../src/vm-pool.js";
 import { validateConfig } from "../src/config.js";
@@ -28,6 +29,12 @@ function setup({ cores = 24, memoryGb = 62, freeGb, vm } = {}) {
   const take = (job, size, more = {}) => takeRoom(ctx, { size, owner: { project: "/p", job, task: null, rank: 2, since: 1, ...more } });
   return { home, ctx, take };
 }
+/** Changes every holder, under the lock: who waits writes the same file. @param {ReturnType<typeof fakeCtx>} ctx @param {(holder: any) => void} change */
+const editPool = (ctx, change) => withLock(join(vmHome(ctx), "pool.json.lock"), async () => {
+  const file = join(vmHome(ctx), "pool.json"), pool = JSON.parse(readFileSync(file, "utf8"));
+  pool.holders.forEach(change);
+  writeFileSync(file, JSON.stringify(pool));
+}, "locked");
 /** Has it its room by now? @param {Promise<any>} wait */
 async function state(wait) {
   let got = false;
@@ -222,12 +229,8 @@ test("AC6 pool: the room of a killed command stays taken while msb cannot remove
   await createVm(s.ctx, { name, room: room.token, from: { image: "x", diskGb: 10 }, cores: 1, memoryGb: 1, minutes: 5, network: "off", src, objects: src });
   // Of another command that ended at the same time: its VM is gone, so its room is free.
   await s.take("3", "small");
-  const edit = (/** @type {object} */ more) => {
-    const state = JSON.parse(readFileSync(pool, "utf8"));
-    for (const h of state.holders) Object.assign(h, { id: dead }, more);
-    writeFileSync(pool, JSON.stringify(state));
-  };
-  edit({});
+  const edit = (/** @type {object} */ more) => editPool(s.ctx, (h) => Object.assign(h, { id: dead }, more));
+  await edit({});
   writeFileSync(join(vmHome(s.ctx), "vms", `${name}.json`), JSON.stringify({ ...dead, room: room.token }));
   msb.fail("^rm");
   const next = s.take("2", "large");
@@ -235,7 +238,7 @@ test("AC6 pool: the room of a killed command stays taken while msb cannot remove
   assert.equal(s.ctx.errors.filter((e) => e.includes(`msb rm -f ${name}`)).length, 1);
   assert.deepEqual(JSON.parse(readFileSync(pool, "utf8")).holders.map((/** @type {any} */ h) => h.job), ["1"]);
   // At the end of its longest life the VM is gone by itself.
-  edit({ until: 1 });
+  await edit({ until: 1 });
   await (await next).release();
   msb.fail("");
   await room.release();
