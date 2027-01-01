@@ -1,7 +1,7 @@
 // src/vm.js: the only module that calls msb.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeCtx } from "./helpers/fake-ctx.js";
@@ -63,7 +63,7 @@ test("vm: a layer holds the disk, a VM starts from it, and it goes", async () =>
   assert.equal((await runInVm(ctx, two, "cat built")).stdout, "warm\n");
   assert.deepEqual(await listLayers(ctx), ["fx-abcd1234-l0123456789"]);
   assert.equal(await removeLayer(ctx, "fx-abcd1234-l0123456789"), true);
-  assert.equal(await removeLayer(ctx, "fx-abcd1234-l0123456789"), false);
+  assert.equal(await removeLayer(ctx, "fx-abcd1234-l0123456789"), true, "gone is gone");
   await removeVm(ctx, two);
 });
 
@@ -96,7 +96,7 @@ test("vm: a VM that cannot start says why, and leaves nothing", async () => {
   const { ctx, home, opts } = setup();
   await assert.rejects(createVm(ctx, { name: newVmName("abcd1234"), from: { layer: "fx-gone" }, ...opts }), /snapshot not found: fx-gone/);
   assert.deepEqual(msb.vms(), []);
-  assert.equal(existsSync(join(home, ".cache/factory/vm/vms")) && (await sweepVms(ctx)).length, 0);
+  assert.equal(existsSync(join(home, ".cache/factory/vm/vms")) && (await sweepVms(ctx)).gone.length, 0);
 });
 
 test("vm: the sweep removes the VMs of a factory that has ended, no other", async () => {
@@ -104,9 +104,33 @@ test("vm: the sweep removes the VMs of a factory that has ended, no other", asyn
   for (const name of [mine, dead]) await createVm(ctx, { name, from: image, ...opts });
   await ctx.run("msb", ["create", "-q", "--name", foreign, "alpine"]);
   writeFileSync(join(home, ".cache/factory/vm/vms", `${dead}.json`), JSON.stringify({ pid: 1, boot: "another boot", ns: null, start: null }));
-  assert.deepEqual(await sweepVms(ctx), [dead]);
+  assert.deepEqual(await sweepVms(ctx), { gone: [dead], isDone: true });
   assert.deepEqual(msb.vms().sort(), [mine, foreign].sort());
   await removeVm(ctx, mine);
+});
+
+test("vm: a sweep msb does not answer forgets no VM, and says that it is not done", async () => {
+  const { ctx, home, opts } = setup(), name = newVmName("abcd1234"), owner = join(home, ".cache/factory/vm/vms", `${name}.json`);
+  await createVm(ctx, { name, from: image, ...opts });
+  writeFileSync(owner, JSON.stringify({ pid: 1, boot: "another boot", ns: null, start: null }));
+  for (const call of ["^ls", "^rm"]) {
+    msb.fail(call);
+    assert.deepEqual(await sweepVms(ctx), { gone: [], isDone: false }, call);
+    assert.ok(existsSync(owner), call);
+  }
+  msb.fail("");
+  assert.equal(await listLayers(ctx).then(Array.isArray), true);
+  assert.deepEqual([await sweepVms(ctx), existsSync(owner), msb.vms().includes(name)], [{ gone: [name], isDone: true }, false, false]);
+});
+
+test("vm: a VM whose command was killed while it started is not forgotten", async () => {
+  const { ctx, home } = setup(), dir = join(home, ".cache/factory/vm/vms"), dead = JSON.stringify({ pid: 1, boot: "another boot", ns: null, start: null });
+  mkdirSync(dir, { recursive: true });
+  const [young, old] = ["a", "b"].map((c) => join(dir, `fx-abcd1234-${c.repeat(10)}.json`));
+  for (const file of [young, old]) writeFileSync(file, dead);
+  utimesSync(old, 1, 1);
+  await sweepVms(ctx);
+  assert.deepEqual([existsSync(young), existsSync(old)], [true, false], "its VM may still come");
 });
 
 test("vm: the sweep and the list know only names the factory gives", async () => {
@@ -116,7 +140,7 @@ test("vm: the sweep and the list know only names the factory gives", async () =>
   rmSync(join(vmHome(ctx), "vms/fx-demo.json"));
   const meta = join(msb.state, "vms/fx-demo/meta.json");
   writeFileSync(meta, JSON.stringify({ ...JSON.parse(readFileSync(meta, "utf8")), at: "2026-01-01T00:00:00Z" }));
-  assert.deepEqual([await listLayers(ctx), await sweepVms(ctx), msb.vms().includes("fx-demo")], [[], [], true]);
+  assert.deepEqual([await listLayers(ctx), (await sweepVms(ctx)).gone, msb.vms().includes("fx-demo")], [[], [], true]);
   await removeVm(ctx, "fx-demo");
   await removeLayer(ctx, "fx-mine");
 });

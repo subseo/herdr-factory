@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeCtx } from "./helpers/fake-ctx.js";
-import { createVm, vmHome } from "../src/vm.js";
+import { createVm, sweepVms, vmHome } from "../src/vm.js";
 import { installMsb } from "./helpers/vm-setup.js";
 import { machineShare, poolState, roomFor, sizeOf, takeRoom } from "../src/vm-pool.js";
 import { validateConfig } from "../src/config.js";
@@ -213,4 +213,28 @@ test("AC6 pool: the room of a killed command is given only when its VM is gone t
   assert.deepEqual(msb.vms(), []);
   await next.release();
   await room.release();
+});
+
+test("AC6 pool: the room of a killed command stays taken while msb cannot remove its VM, and the waiter says so once", async () => {
+  const s = setup({ cores: 12, memoryGb: 32 }), dead = { pid: 1, boot: "another boot", ns: null, start: null }, name = "fx-abcd1234-0123456789", src = join(s.home, "src");
+  mkdirSync(src);
+  const room = await s.take("1", "large"), pool = join(vmHome(s.ctx), "pool.json");
+  await createVm(s.ctx, { name, from: { image: "x", diskGb: 10 }, cores: 1, memoryGb: 1, minutes: 5, network: "off", src, objects: src });
+  const edit = (/** @type {object} */ more) => {
+    const state = JSON.parse(readFileSync(pool, "utf8"));
+    for (const h of state.holders) Object.assign(h, { id: dead }, more);
+    writeFileSync(pool, JSON.stringify(state));
+  };
+  edit({});
+  writeFileSync(join(vmHome(s.ctx), "vms", `${name}.json`), JSON.stringify(dead));
+  msb.fail("^rm");
+  const next = s.take("2", "large");
+  assert.equal(await state(next), false);
+  assert.equal(s.ctx.errors.filter((e) => /could not be removed/.test(e)).length, 1);
+  // At the end of its longest life the VM is gone by itself.
+  edit({ until: 1 });
+  await (await next).release();
+  msb.fail("");
+  await room.release();
+  await sweepVms(s.ctx);
 });

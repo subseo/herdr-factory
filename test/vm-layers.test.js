@@ -9,7 +9,7 @@ import { FactoryError } from "../src/errors.js";
 import { fakeCtx } from "./helpers/fake-ctx.js";
 import { commit, git, makeRepo } from "./helpers/git-repo.js";
 import { installMsb } from "./helpers/vm-setup.js";
-import { layersOf, dropLayers, keepLayer, sweepLayers, useLayer } from "../src/vm-layers.js";
+import { allLayers, layersOf, dropLayers, keepLayer, sweepLayers, useLayer } from "../src/vm-layers.js";
 import { createVm, newVmName, removeVm, runInVm } from "../src/vm.js";
 
 const msb = installMsb();
@@ -84,9 +84,11 @@ test("AC16 layers: a layer goes when a newer one of the same task is there and n
   const two = await s.check("1", "t1", "two");
   assert.ok(s.layers().includes(one.layer.name), "somebody still starts VMs from it");
   await one.release();
-  assert.ok(!s.layers().includes(one.layer.name));
   await two.release();
   assert.ok(s.layers().includes(two.layer.name), "the newest stays");
+  const next = await s.use({ task: "t1" });
+  assert.equal(next.layer.name, two.layer.name);
+  await next.release();
   assert.equal(s.inLayer(two.layer.name, "work/built.log"), "one\ntwo\n");
   await dropLayers(s.ctx, s.repo, { job: "1", task: "t1" });
   assert.deepEqual(s.layers(), [two.layer.base]);
@@ -120,17 +122,37 @@ test("layers: a base whose setup is red says so and leaves nothing; a red build 
   assert.equal((await build.use()).layer.kind, "base");
 });
 
-test("AC16 layers: a layer that has grown by more than the base starts anew", async () => {
+test("AC16 layers: a layer that takes twice the base's space of this disk starts anew, whatever its own disk says", async () => {
   const s = await setup();
-  msb.used(1000);
+  msb.onDisk(1000);
   await (await s.use()).release();
-  msb.used(1900);
+  msb.onDisk(1900);
   const one = await s.check("1", "t1", "x");
   assert.equal((await s.use({ task: "t1" })).layer.name, one.layer.name);
-  msb.used(2100);
+  msb.onDisk(2100);
   await s.check("1", "t1", "x");
   assert.equal((await s.use({ task: "t1" })).layer.kind, "base");
-  msb.used(1000);
+});
+
+test("layers: those a layer stands on go with it, and stay on the list until they are gone", async () => {
+  const s = await setup(), held = [];
+  for (const text of ["one", "two", "three"]) held.push(await s.check("1", "t1", text));
+  const listed = async () => (await allLayers(s.ctx, s.repo)).map((l) => l.name).sort();
+  await held[0].release();
+  await held[1].release();
+  assert.equal(s.layers().length, 4, "msb keeps them: the third stands on both");
+  assert.deepEqual(await listed(), s.layers(), "nothing on the disk is forgotten");
+  await held[2].release();
+  await dropLayers(s.ctx, s.repo, { job: "1" });
+  assert.deepEqual([s.layers(), await listed()], [[held[0].layer.base], [held[0].layer.base]], "all at once, the newest first");
+});
+
+test("layers: a list msb cannot give removes nothing", async () => {
+  const s = await setup(), one = await s.check("1", "t1", "x");
+  await one.release();
+  msb.fail("^(snapshot )?ls");
+  try { await sweepLayers(s.ctx, s.repo); } finally { msb.fail(""); }
+  assert.equal((await s.use({ task: "t1" })).layer.name, one.layer.name);
 });
 
 test("AC16 layers: a full disk first takes the layers nobody uses, then stops with exit 3", async () => {

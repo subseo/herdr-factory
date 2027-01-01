@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeCtx } from "./helpers/fake-ctx.js";
-import { createVm, listLayers, newVmName, removeLayer, removeVm, runInVm, saveLayer, vmReady } from "../src/vm.js";
+import { createVm, layerKb, listLayers, newVmName, removeLayer, removeVm, runInVm, saveLayer, vmReady } from "../src/vm.js";
 
 test("vm, for real: an image, a command, a layer, a VM from it, and nothing left", { skip: process.env.FACTORY_REAL_MSB !== "1" }, async () => {
   const home = mkdtempSync(join(tmpdir(), "fx-home-")), src = join(home, "src"), objects = join(home, "objects");
@@ -14,7 +14,7 @@ test("vm, for real: an image, a command, a layer, a VM from it, and nothing left
   process.env.FAKE_MSB = "the real one";
   const ctx = fakeCtx({ cwd: home, home });
   const opts = { cores: 2, memoryGb: 2, minutes: 5, network: /** @type {const} */ ("off"), src, objects };
-  const one = newVmName("realtest"), two = newVmName("realtest"), layer = `${one}-layer`;
+  const id = "0000beef", one = newVmName(id), two = newVmName(id), [layer, upper] = ["1", "2"].map((n) => `fx-${id}-l${n.repeat(10)}`);
   await vmReady(ctx);
   try {
     await createVm(ctx, { name: one, from: { image: "debian:trixie", diskGb: 4 }, ...opts });
@@ -31,9 +31,16 @@ test("vm, for real: an image, a command, a layer, a VM from it, and nothing left
     const start = Date.now();
     assert.equal((await runInVm(ctx, two, "sleep 60", { timeoutMs: 1500 })).timedOut, true);
     assert.ok(Date.now() - start < 15_000);
+    assert.equal((await runInVm(ctx, two, "for p in /proc/[0-9]*/cmdline; do tr '\\0' ' ' < $p; echo; done 2>/dev/null | grep -c '^sleep 60'")).stdout, "0\n", "what ran in the VM has ended too");
+    await runInVm(ctx, two, "head -c 30000000 /dev/urandom > big");
+    await saveLayer(ctx, two, upper);
+    const [low, high] = [await layerKb(ctx, layer), await layerKb(ctx, upper)];
+    assert.ok(low && high && high - low > 25_000, `a layer counts those it stands on: ${low} and ${high} kB`);
+    assert.deepEqual((await listLayers(ctx))?.filter((l) => l.startsWith(`fx-${id}`)).sort(), [layer, upper]);
+    assert.equal(await removeLayer(ctx, layer), false, "another layer stands on it");
   } finally {
     for (const name of [one, two]) await removeVm(ctx, name);
-    await removeLayer(ctx, layer);
+    for (const name of [upper, layer]) assert.equal(await removeLayer(ctx, name), true);
   }
-  assert.ok(!(await listLayers(ctx)).includes(layer));
+  assert.deepEqual((await listLayers(ctx))?.filter((l) => l.startsWith(`fx-${id}`)), []);
 });

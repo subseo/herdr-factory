@@ -7,6 +7,22 @@ not written down (0.9.0 is everything up to 2026-12-15).
 After 0.44.0 every section has the same form, and the notes of the GitHub release are made from it: a
 summary, then what applies of Before you update, New, Changed, Fixed and Security.
 
+## 0.48.1 – 2027-01-01
+
+For projects whose checks run in microVMs: a check before the merge no longer misses a broken setup, and the VMs' layers take much less of your disk.
+
+### Before you update
+
+- Nothing to do. Layers that are on the disk already go by themselves with the next checks.
+
+### Fixed
+
+- `factory check --full` runs the `setup` of every component. Before, it took the one of the main branch when no lockfile had changed: a job that broke a setup script, or a file the setup reads, could be green and get merged.
+- The other checks run a setup again also when a script it names has changed, and for `Gemfile.lock` and `composer.lock`.
+- A task's layer that takes more than twice the space of the base is made anew from the base. Before, each build added to the one before without an end: one task of a large Rust project filled about 300 GB in 75 minutes.
+- Layers are removed in the right order, all at once. Before, `factory vm clean` and a check on a full disk called layers removed that were still there, and a check could stop for want of space although it could have made some.
+- When microsandbox does not answer, the factory no longer forgets a VM that still runs, and no longer gives its cores to another one. It says so and waits.
+
 ## 0.48.0 – 2026-12-31
 
 Checks and tests can run in microVMs: nothing of them stays on your machine, each step has fixed cores and memory, and long tests run in the background. The check of a task has a budget now, in every project, so a job waits much less for its checks.

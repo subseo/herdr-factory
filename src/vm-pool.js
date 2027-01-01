@@ -129,12 +129,18 @@ export async function takeRoom(ctx, { size, owner, minutes = 24 * 60, quick = fa
   const { project, job, task, rank, since, work = null } = owner;
   const me = { token, id: ownId(), project, job, task, rank, since, work };
   await mkdir(vmHome(ctx), { recursive: true });
-  let told = false;
+  let told = false, warned = false;
   try {
     for (;;) {
       if (signal?.aborted) throw new GaveWay();
       const { dead } = await readPool(ctx), free = await ctx.freeGb();
-      if (dead.length) await sweepVms(ctx).catch(() => {});
+      const isSwept = !dead.length || await sweepVms(ctx).then((s) => s.isDone, () => false);
+      // At the end of its longest life a VM is gone by itself.
+      const swept = dead.filter((h) => isSwept || !(h.until > Date.now()));
+      if (swept.length < dead.length && !warned) {
+        ctx.err("the VM of a command that has ended could not be removed: its cores and memory stay taken until msb removes it (run factory doctor)");
+        warned = true;
+      }
       const got = await inPool(ctx, (pool) => {
         const at = pool.waiters.find((w) => w.token === token);
         if (at) at.seen = Date.now();
@@ -146,7 +152,7 @@ export async function takeRoom(ctx, { size, owner, minutes = 24 * 60, quick = fa
         pool.waiters = pool.waiters.filter((w) => w.token !== token);
         pool.holders.push({ ...me, ...room, began: Date.now(), until: Date.now() + minutes * 60_000 });
         return room;
-      }, dead.map((h) => h.token));
+      }, swept.map((h) => h.token));
       if (got && !Array.isArray(got)) return { ...got, waitedMs: told ? Date.now() - queued : 0, nextRun: () => inPool(ctx, (pool) => { for (const h of pool.holders) if (h.token === token) h.began = Date.now(); }), release: () => leave(ctx, token) };
       if (!told) onWait?.(got ?? (await readPool(ctx)).holders);
       told = true;

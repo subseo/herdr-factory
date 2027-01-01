@@ -9,7 +9,7 @@ export function installMsb() {
   const state = mkdtempSync(join(tmpdir(), "fx-msb-")), bin = join(state, "bin");
   for (const d of ["bin", "vms", "layers"]) mkdirSync(join(state, d));
   const fake = fileURLToPath(new URL("fake-msb.mjs", import.meta.url));
-  for (const name of ["msb", "systemd-run", "systemctl", "useradd", "chown", "df", "sync"]) {
+  for (const name of ["msb", "systemd-run", "systemctl", "useradd", "chown", "df", "du", "sync"]) {
     writeFileSync(join(bin, name), `#!/bin/sh\nexec "${process.execPath}" "${fake}" "$0" "$@"\n`);
     chmodSync(join(bin, name), 0o755);
   }
@@ -27,6 +27,8 @@ export function installMsb() {
     usage: (usage) => writeFileSync(join(state, "usage.json"), JSON.stringify(usage)),
     /** How full the disk of every VM is, kB. @param {number} kb */
     used: (kb) => writeFileSync(join(state, "df"), String(kb)),
+    /** How much every layer takes of this machine's disk, with those it stands on, kB. @param {number} kb */
+    onDisk: (kb) => writeFileSync(join(state, "du"), String(kb)),
     /** How much of the disk of a VM is free. @param {number} kb */
     free: (kb) => writeFileSync(join(state, "df-free"), String(kb)),
     /** Calls that match fail from now on; "" ends that. @param {string} pattern */

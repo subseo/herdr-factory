@@ -1368,8 +1368,9 @@ machine instead, because green would mean something else there.
 | `factory check` with all its steps, `factory test`, `factory design render`, the [runner](#the-runner) | `factory live` (its scripts need the real app and your login; `"live": {"vm": true}` moves it), `factory app`, `factory prepare` and the agents |
 
 **What is in a VM.** The first check builds the *base*: the image, `vm.setup`, the repo at `main`, each component's `setup` and its tests compiled. A task starts from its own last state (else its job's, else the base),
-so it compiles only what changed. A `--full` check always starts from the base. These states are called layers; they lie in `~/.microsandbox`, share most of their space, and go with their task, their job, or when a
-newer base replaces them. `factory vm` lists them, `factory vm build` makes a new base, `factory vm clean` removes them all but those in use.
+so it compiles only what changed. A `--full` check always starts from the base and runs every `setup`; the other checks run one again when its command, a lockfile or manifest of its component, or a file the command names has changed.
+These states are called layers; they lie in `~/.microsandbox`, share most of their space, and go with their task, their job, or when a
+newer base replaces them. Each stands on the one before and keeps what was written there, so a layer that takes more than twice the space of the base is not built on: the next check starts from the base. `factory vm` lists them, `factory vm build` makes a new base, `factory vm clean` removes them all but those in use.
 
 **One check**
 - It takes the state of the worktree at its start, with uncommitted and new files. Editing goes on meanwhile. Files git ignores are not in the VM, and neither are the content of submodules and of Git LFS files.

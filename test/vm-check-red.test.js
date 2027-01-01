@@ -141,3 +141,22 @@ test("a red step on a full disk says which setting to raise", async () => {
   const s = await vmJob(core({ test: `echo 10 > ${msb.state}/df-free; exit 1` }));
   try { assert.match(await s.text([], 1), /disk full: .* \[core test\]: raise `vm\.diskGb`/); } finally { msb.free(9_000_000); }
 });
+
+test("AC15b --full runs every setup, and a check also one whose own script has changed: none is green for what it no longer makes", async () => {
+  const s = await vmJob(core({ paths: ["src/**", "schema.txt"], setup: "sh src/setup.sh", test: "! grep -q broken built/client.txt" }),
+    { files: { "src/setup.sh": "mkdir -p built; cp schema.txt built/client.txt\n", "schema.txt": "fine\n" } });
+  assert.equal(step((await s.check()).r, "setup").reused, "the layer");
+  commit(s.jobWt, { "schema.txt": "broken\n" });
+  const full = (await s.check(["--full"], 1)).r;
+  assert.deepEqual([step(full, "setup").reused, step(full, "setup").code, step(full, "test").code], [undefined, 0, 1]);
+  commit(s.jobWt, { "schema.txt": "fine\n", "src/setup.sh": "exit 9\n" });
+  assert.equal(step((await s.check([], 1)).r, "setup").code, 9);
+});
+
+test("AC4 the lockfile of every package manager the base knows starts the setup again", async () => {
+  for (const lock of ["Gemfile.lock", "composer.lock"]) {
+    const s = await vmJob(core({ paths: ["src/**", lock], setup: `mkdir -p built; cat *.lock > built/gems`, test: "! grep -q 2.0 built/gems" }), { files: { [lock]: "1.0\n" } });
+    commit(s.jobWt, { [lock]: "2.0\n" });
+    assert.equal(step((await s.check([], 1)).r, "test").code, 1, lock);
+  }
+});

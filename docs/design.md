@@ -2292,7 +2292,10 @@ Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Verglei
 - **`network`, `user` und `env` zählen nur aus main.** Kein Branch öffnet das Netz oder holt eine Variable des Rechners in eine VM. Image, Setup und Start kommen mit dem Code des Jobs. Jede Änderung an `vm` braucht vor dem Merge die
   Freigabe des Menschen, auch solange `vm` aus ist: Danach gilt sie für alle.
 - **Ein Worktree kann `vm` nicht selbst abschalten.** Sonst liefe Code auf dem Rechner, der für eine VM gedacht war. Ein Branch, der älter ist als `vm` in main, läuft noch auf dem Rechner und sagt das.
-- **`--full` beginnt immer bei der Basis,** nie beim Stand eines Tasks. Vor dem Merge steckt so nichts aus einem früheren Lauf in der VM.
+- **`--full` beginnt immer bei der Basis,** nie beim Stand eines Tasks. Vor dem Merge steckt so nichts aus einem früheren Lauf in der VM. Seit 0.48.1 läuft dort auch jedes `setup`: Was ein Setup liest, kann die CLI nicht wissen
+  (ein Schema, ein eigenes Skript). Die anderen Checks sparen es, solange Kommando, Manifeste und die im Kommando genannten Dateien gleich sind.
+- **Ein Stand, der mehr als doppelt so viel Platte braucht wie die Basis, wird nicht weitergebaut (0.48.1).** Jeder Stand liegt auf dem vorigen und behält alles, was dort je geschrieben wurde. Gemessen wird auf dem Rechner, denn in der VM
+  sieht die Platte immer gleich voll aus. Gemessen an einem großen Rust-Projekt: 8 Stände, 297 GB in 75 Minuten.
 - **Tests laufen nie in der VM, aus der ein Stand gespeichert wird.** Sonst sähe ein Test, was ein anderer hinterlassen hat.
 - **Ein Schritt, der versionierte Dateien schreibt, ist rot.** Spätere Schritte wären sonst grün für Code, den das Worktree nicht hat.
 - **Drei feste Größen statt freier Zahlen.** Gleiche Größe heißt vergleichbare Zeit. Eine Größe steigt von selbst nur wegen Speicher, nie wegen Tempo.

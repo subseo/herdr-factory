@@ -12,7 +12,7 @@ import { isObject, oneLine, readJson, writeJsonAtomic } from "./files.js";
 import { withLock } from "./lock.js";
 import { isGone, ownId } from "./process-id.js";
 import { mainSha } from "./repo.js";
-import { VM_PREFIX, createVm, listLayers, newVmName, removeLayer, removeVm, runInVm, saveLayer, sweepVms, vmHome } from "./vm.js";
+import { VM_PREFIX, createVm, layerKb, listLayers, newVmName, removeLayer, removeVm, runInVm, saveLayer, sweepVms, vmHome } from "./vm.js";
 import { changedInVm, bringIn, snapshotCode, sweepCode } from "./vm-code.js";
 import { diskOf, fullText, installTools, setupKeys, vmRun } from "./vm-guest.js";
 import { GaveWay, takeRoom } from "./vm-pool.js";
@@ -23,9 +23,9 @@ import { GaveWay, takeRoom } from "./vm-pool.js";
 /**
  * `base`: the base it goes back to (its own name for a base); `system`: names the image and `vm.setup`; `locks`: only of a base, names main's lockfiles;
  * `main`: the commit of main a base has; `setups`: a key per component whose setup it has (setupKeys); `usedKb`: how full its disk is;
- * `tree`: the code it was built for; `made`: when, epoch ms.
+ * `diskKb`: what it takes of this machine's disk with those it stands on, null: nobody can say; `tree`: the code it was built for; `made`: when, epoch ms.
  * @typedef {{name: string, kind: "base"|"job"|"task", base: string, system: string, locks?: string, main?: string, job?: string, task?: string|null, tree?: string,
- *   setups: Record<string, string>, usedKb: number, made?: number}} Layer
+ *   setups: Record<string, string>, usedKb: number, diskKb?: number|null, made?: number}} Layer
  */
 /** `ready`: its snapshot is whole; `old`: there is a newer one. @typedef {Layer & {ready: boolean, old?: true, usedAt: number, users: {token: string, id: any, at: number}[]}} Item */
 /** @typedef {{repo: string, items: Item[], building: {key: string, id: any, at: number}|null}} State */
@@ -85,17 +85,26 @@ function isOver(item, all) {
     ? !all.some((o) => o !== item && o.base === item.name) : Date.now() - item.usedAt > IDLE_MS;
 }
 
+/** Removes layers, the newest first: msb keeps one as long as another stands on it. @param {Ctx} ctx @param {string[]} names in the order they were made @returns {Promise<string[]>} those that are gone */
+async function removeLayers(ctx, names) {
+  /** @type {string[]} */
+  const gone = [];
+  for (const name of names.toReversed()) if (await removeLayer(ctx, name)) gone.push(name);
+  return gone;
+}
+
 /** Removes the layers that are over, and those `also` names when nobody uses them. @param {Ctx} ctx @param {string} repo @param {(item: Item) => boolean} [also] */
 async function collect(ctx, repo, also = () => false) {
-  const gone = await inState(ctx, repo, (state) => {
+  const over = await inState(ctx, repo, (state) => {
     const over = state.items.filter((i) => !i.users.length && (isOver(i, state.items) || also(i)));
     // From here on nobody takes them; one that is killed now leaves them to the next look.
     for (const i of over) i.old = true;
     return over.map((i) => i.name);
   });
-  if (!gone.length) return;
-  for (const name of gone) await removeLayer(ctx, name);
-  await inState(ctx, repo, (state) => { state.items = state.items.filter((i) => !gone.includes(i.name) || i.users.length); });
+  if (!over.length) return;
+  // One that is still there stays on the list, and the next look tries again.
+  const gone = await removeLayers(ctx, over);
+  if (gone.length) await inState(ctx, repo, (state) => { state.items = state.items.filter((i) => !gone.includes(i.name) || i.users.length); });
 }
 
 /** @param {Ctx} ctx @param {string} repo @param {Item} item part of the state that is written now @returns {Held} */
@@ -130,9 +139,10 @@ async function save(ctx, repo, vmName, vm, about, passing = false) {
     await held.release();
     throw e;
   }
+  held.layer.diskKb = await layerKb(ctx, name);
   await inState(ctx, repo, (state) => {
     for (const i of state.items) {
-      if (i.name === name) Object.assign(i, { ready: true }, passing ? { old: true } : {});
+      if (i.name === name) Object.assign(i, { ready: true, diskKb: held.layer.diskKb }, passing ? { old: true } : {});
       else if (!passing && about.kind !== "base" && i.kind === about.kind && i.job === about.job && (i.task ?? null) === (about.task ?? null)) i.old = true;
     }
   });
@@ -159,7 +169,8 @@ async function assertDisk(ctx, repo) {
 
 /**
  * The layer a check starts from, held until its `release`: the task's own, else its job's, else the base; with `full` always the base. A layer with
- * another system in it (the image or the setup has changed), or one that has grown by more than the base, is not taken.
+ * another system in it (the image or the setup has changed) is not taken, and neither is one that takes over twice the base's space of this disk: each
+ * stands on the one before, with all that was ever written there.
  * @param {Ctx} ctx @param {Wish} wish @returns {Promise<Held>}
  */
 export async function useLayer(ctx, wish) {
@@ -169,7 +180,7 @@ export async function useLayer(ctx, wish) {
     const usable = items.filter((i) => i.ready && !i.old && i.system === system && i.job === job);
     const item = usable.find((i) => i.kind === "task" && i.task === task) ?? usable.find((i) => i.kind === "job");
     const base = items.find((i) => i.name === item?.base);
-    return item && !(base && item.usedKb > 2 * base.usedKb) ? hold(ctx, repo, item) : null;
+    return item && !(base?.diskKb && item.diskKb && item.diskKb > 2 * base.diskKb) ? hold(ctx, repo, item) : null;
   });
   return own ?? useBase(ctx, wish);
 }
@@ -291,12 +302,17 @@ export async function sweepLayers(ctx, repo) {
   await sweepCode(ctx);
   const { id } = layersOf(ctx, repo);
   // The snapshots first: one that comes meanwhile is in the list before it is there.
-  const there = (await listLayers(ctx)).filter((name) => name.startsWith(`${VM_PREFIX}${id}-l`));
+  const there = (await listLayers(ctx) ?? []).filter((name) => name.startsWith(`${VM_PREFIX}${id}-l`));
   const known = await inState(ctx, repo, (state) => {
     if (state.building && !isUsing(state.building)) state.building = null;
     return new Set(state.items.map((i) => i.name));
   });
-  for (const name of there) if (!known.has(name)) await removeLayer(ctx, name);
+  // Nobody knows which stands on which: again as long as one goes.
+  for (let left = there.filter((name) => !known.has(name)), before = Infinity; left.length && left.length < before;) {
+    const gone = await removeLayers(ctx, left);
+    before = left.length;
+    left = left.filter((name) => !gone.includes(name));
+  }
   await collect(ctx, repo);
 }
 

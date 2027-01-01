@@ -1,6 +1,7 @@
 // What a VM gets before the steps run in it: the user, the tools (`vm.setup`), the services (`vm.start`) and each component's setup.
 import { createHash } from "node:crypto";
 import { appendFile } from "node:fs/promises";
+import { posix } from "node:path";
 import { componentsFor } from "./affected.js";
 import { isManifest } from "./config.js";
 import { FactoryError } from "./errors.js";
@@ -17,7 +18,7 @@ import { limitText, withLimits } from "./vm-limits.js";
 /** A setup may load a whole browser. */
 const SETUP_MS = 60 * 60_000;
 /** Files beside the manifests that say what a setup installs. */
-const TOOL_FILES = /(^|\/)(requirements[\w.-]*\.txt|rust-toolchain(\.toml)?|\.nvmrc|\.node-version|\.python-version|\.tool-versions|mise\.toml|pnpm-workspace\.yaml|\.npmrc|gradle\.lockfile)$/;
+const TOOL_FILES = /(^|\/)(requirements[\w.-]*\.txt|Gemfile(\.lock)?|composer\.(json|lock)|rust-toolchain(\.toml)?|\.nvmrc|\.node-version|\.python-version|\.tool-versions|mise\.toml|pnpm-workspace\.yaml|\.npmrc|gradle\.lockfile)$/;
 
 /** The user, the folders and git's settings. The image has perhaps a user with this id: then that one it is. */
 const PREPARE = `set -e
@@ -92,11 +93,15 @@ export async function installTools(ctx, name, vm, log) {
 }
 
 /**
- * A key per component with a setup: its command and the files that say what it installs. Equal: what it installed is still right.
+ * A key per component with a setup: its command and the files that say what it installs: manifests, and those the command names, such as its script.
+ * Equal: what it installed is most likely still right. It may read others too, so a --full check runs every setup.
  * @param {ProjectConfig} config @param {Map<string, string>} files of the code @returns {Record<string, string>}
  */
 export function setupKeys(config, files) {
-  const told = [...files].filter(([path]) => isManifest(path) || TOOL_FILES.test(path)).sort(([a], [b]) => a < b ? -1 : 1);
+  const all = [...files].sort(([a], [b]) => a < b ? -1 : 1), told = all.filter(([path]) => isManifest(path) || TOOL_FILES.test(path));
+  const words = (/** @type {string} */ command) => new Set(command.split(/[\s"'`=;|&()<>]+/).map((word) => posix.basename(word)).filter((name) => name.includes(".")));
+  // Wherever it lies: a script may belong to no component.
+  const named = (/** @type {string} */ setup) => { const names = words(setup); return all.filter(([path]) => names.has(posix.basename(path))); };
   return Object.fromEntries(Object.entries(config.components).flatMap(([name, { setup }]) => setup === null ? []
-    : [[name, createHash("sha256").update(JSON.stringify([setup, told.filter(([path]) => componentsFor(config, [path]).includes(name))])).digest("hex")]]));
+    : [[name, createHash("sha256").update(JSON.stringify([setup, told.filter(([path]) => componentsFor(config, [path]).includes(name)), named(setup)])).digest("hex")]]));
 }
