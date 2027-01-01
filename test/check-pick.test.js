@@ -13,10 +13,10 @@ import { callsFile, E2E, installUi, setUi, specFile, UI_FILES, uiRan } from "./h
 const PLAN = `## Tasks\n${["t1-a | ui | after: - | ui/src/a.ts, ui/src/new.ts", "t2-b | ui | after: - | ui/src/b.ts, ui/src/app.ts, ui/src/unused.ts", "t3-c | ui | after: - | ui/src/c.ts, ui/e2e/a.spec.ts"].map((l) => `- ${l}\n`).join("")}`;
 const ALL = ["a1", "a2", "b1", "c1", "c2"], TRACE = ["--trace", "retain-on-failure"], LIST = "--test-list", SKIP = "--test-list-invert";
 
-/** A job of three UI tasks; its own check has run once, so there is a map. @param {{ui?: object, files?: Record<string, string>, map?: boolean, more?: object}} [opts] */
+/** A job of three UI tasks; its own check has run once, so there is a map. `always`: these tests are about the choice, not about waiting for the other tasks. @param {{ui?: object, files?: Record<string, string>, map?: boolean, more?: object}} [opts] */
 async function uiJob({ ui = {}, files = {}, map = true, more = {} } = {}) {
   const s = await startedJob({ plan: PLAN, files: { ...UI_FILES, ...files },
-    config: { version: 1, components: { ui: { paths: ["ui/**"], e2e: E2E, ...ui }, core: { paths: ["src/**"] } }, ...more } });
+    config: { version: 1, components: { ui: { paths: ["ui/**"], e2e: E2E, inTask: { e2e: "always" }, ...ui }, core: { paths: ["src/**"] } }, ...more } });
   const j = { ...s,
     /** @param {...string} args */
     async run(...args) {

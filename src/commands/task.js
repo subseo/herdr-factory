@@ -305,7 +305,8 @@ register("task merge", {
       if (foreign.length)
         throw new FactoryError(`${task.id} changed files outside its task line (${task.files.join(", ")}): ${foreign.join(", ")}. If they belong to the task, add them to its line in plan.md and run factory task merge again`, 3, { foreign });
       await setLeadTask(ctx, jp.dir, task.id, "merged");
-      const warning = await clearPendingReport(ctx, jp.dir, `developer-${task.id}`);
+      // In a job that grew, a step the other tasks left out may have waited for this one.
+      const warning = [await clearPendingReport(ctx, jp.dir, `developer-${task.id}`), await runnerAfterTask(ctx, repo, job, jp.dir)].filter(Boolean).join("; ");
       const sha = await headSha(ctx, jp.worktree);
       return { data: { merged: true, sha, files, accepted, ...(warning ? { warning } : {}) },
         text: [`${task.id} is on ${job.branch} (${sha.slice(0, 7)}): marked merged`, ...acceptedLines(accepted), ...(warning ? [`warning: ${warning}`] : [])].join("\n") };
@@ -346,7 +347,7 @@ register("task merge", {
     // Last: the task is merged, whatever happens to its old files.
     const { cleaned, kept, failed } = await cleanTask(ctx, repo, job, task.id, { worktree: tp.worktree, seed: config.seed })
       .then((r) => ({ ...r, failed: null }), (e) => ({ cleaned: [], kept: [], failed: `${task.id} not cleaned: ${e instanceof Error ? e.message : String(e)}` }));
-    const warning = [undelivered, failed, await runnerAfterTask(ctx, repo, jp.dir)].filter(Boolean).join("; ");
+    const warning = [undelivered, failed, await runnerAfterTask(ctx, repo, job, jp.dir)].filter(Boolean).join("; ");
     return { data: { merged: true, sha, files: changed, accepted, ...(cleaned.length ? { cleaned } : {}), ...(kept.length ? { kept } : {}), ...(uiTests.length ? { uiTests } : {}), ...(warning ? { warning } : {}) },
       text: [`merged ${task.id} into ${job.branch} (${sha.slice(0, 7)})`, ...acceptedLines(accepted), ...uiTests, ...cleanedLine(cleaned), ...keptLines(kept),
         ...(warning ? [`warning: ${warning}`] : [])].join("\n") };

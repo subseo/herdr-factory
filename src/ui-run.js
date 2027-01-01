@@ -35,13 +35,13 @@ const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
  * @param {{repo: string, dir: string, jobDir: string, config: import("./config.js").ProjectConfig, steps: Step[], players: Map<string, Player>,
  *   changed: string[], base: () => Promise<string>, task: {id: string, files: () => Promise<string[]>}}} check `base`: the commit the task's work starts from;
  *   `files`: those of its line in plan.md
- * @returns {Promise<{steps: Step[], choices: Map<string, Choice>, fewer: Map<string, (share: number) => Step|null>}>} by stepKey: `choices`, and in `fewer`
+ * @returns {Promise<{steps: Step[], choices: Map<string, Choice>, fewer: Map<string, (share: number, why?: string) => Step|null>}>} by stepKey: `choices`, and in `fewer`
  *   what makes the choice of a step smaller when it does not fit the check's budget: up to this share of its specs (fewSpecs), null when there is no such choice
  */
 export async function chooseTests(ctx, { repo, dir, jobDir, config, steps, players, changed, base, task }) {
   /** @type {Map<string, Choice>} */
   const choices = new Map();
-  /** @type {Map<string, (share: number) => Step|null>} */
+  /** @type {Map<string, (share: number, why?: string) => Step|null>} */
   const fewer = new Map();
   /** @type {Step[]} */
   const out = [];
@@ -86,9 +86,9 @@ export async function chooseTests(ctx, { repo, dir, jobDir, config, steps, playe
         cut: { task: task.id, key: createHash("sha256").update(JSON.stringify([choice.list, choice.skip])).digest("hex") } };
     };
     out.push(chosen(pick, pick.specs ? count(own.length, "changed file") : oneLine(pick.whole)));
-    fewer.set(stepKey(step), (share) => {
+    fewer.set(stepKey(step), (share, why = "over the budget: only specs this task changed or names") => {
       const few = fewSpecs({ map, changed: own, planFiles, onDisk, users, share });
-      return few && chosen(few, "over the budget: only specs this task changed or names");
+      return few && chosen(few, why);
     });
   }
   return { steps: out, choices, fewer };
