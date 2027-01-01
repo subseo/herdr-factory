@@ -32,6 +32,7 @@ import { LATER, parseLater, sortFollowUps, trackedFiles, writeLater } from "../l
 import { failureText, runSetups, settlePendingSetups } from "../prepare.js";
 import { ACCEPTANCE, nextAcceptance, testFileProblems } from "../test-tasks.js";
 import { keepMaps } from "../test-map.js";
+import { keepCounts } from "../ui-count.js";
 import { mergeMainInto } from "./job.js";
 
 const HISTORY = ["diagnosis.md", "spec.md", "spec-review.md", "plan.md", "findings.md", "decision.md", "follow-ups.md", "built.md", "lessons.md"];
@@ -606,6 +607,7 @@ register("merge", {
     })().catch((e) => { warn(e); return []; });
     // Before the clean-up, which may take JOB's files, and before other jobs go on with it.
     if (!await irregularJobDir(repo, id)) warnings.push(...await keepMaps(repo, jp.dir, tip).catch((e) => { warn(e); return []; }));
+    const uiTests = await irregularJobDir(repo, id) ? [] : await keepCounts(repo, jp.dir, tip).catch((e) => { warn(e); return []; });
     // The jobs that waited for this one go on. Their branch gets main first, so the conflict does
     // not move to their own merge. A job without a worktree has nothing to merge into; a conflict
     // goes to the lead as a note, and a failed merge never keeps the job waiting.
@@ -646,11 +648,11 @@ register("merge", {
       ...merged.laterBuilt.map((l) => `later.md: built by this job: ${cut(oneLine(l), 200)}`), ...merged.laterGone.map((l) => `later.md: taken out, its file is gone: ${cut(oneLine(l), 200)}`),
       ...(merged.capabilityDone ? [`capability ${merged.capabilityDone} done`] : []),
       ...(merged.capNotProven ? [`CAP-ACs not proven: ${merged.capNotProven} dropped`] : []),
-      ...decisions.map((d) => `decisions.md: ${d}`),
+      ...uiTests, ...decisions.map((d) => `decisions.md: ${d}`),
       ...(cleanup ? cleanupLines({ ...cleanup, cleaned: [] }) : []), ...cleanedLine([...(cleanup?.cleaned ?? []), ...swept.cleaned]),
       ...prep.notRun.map(notRunLine),
       ...released.map((r) => `${r}: go`), ...(merging ? [`${merging}: merging – rebase sent to its lead`] : []),
       ...warnings.map((w) => `warning: ${w}`)];
-    return { data: { ...merged, decisions, cleanup, cleaned: swept.cleaned, released, merging, prepared: prep.prepared, notRun: prep.notRun, warnings }, text: text.join("\n") };
+    return { data: { ...merged, ...(uiTests.length ? { uiTests } : {}), decisions, cleanup, cleaned: swept.cleaned, released, merging, prepared: prep.prepared, notRun: prep.notRun, warnings }, text: text.join("\n") };
   },
 });

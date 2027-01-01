@@ -189,3 +189,14 @@ test("spent AC15 factory doctor names what ran again unchanged, but not when it 
   assert.deepEqual(await hints((r) => again(r, true)), []);
   assert.deepEqual(await hints((r) => { for (const at of [2, 1]) result(r, at, [step(1500)], { key: "a" }); }), [], "25 min");
 });
+
+test("count AC11 a UI step shows the number of tests of its newest whole run; a made-up number shows nothing", async () => {
+  const e2e = { component: "ui", kind: "e2e", command: "pnpm e2e" }, repo = await makeRepo("counted", { "a.txt": "a\n" });
+  result(repo, 3, [step(1200, { ...e2e, tests: 2000 })]);
+  result(repo, 2, [step(1200, { ...e2e, tests: 2908 })]);
+  result(repo, 1, [step(0, { ...e2e, cut: { task: "t1-a", key: "k" } }), step(60, { tests: -4 })]);
+  assert.deepEqual((await spent(repo)).steps.map((s) => s.tests), [2908, undefined]);
+  const c = fakeCtx({ cwd: repo });
+  assert.equal(await main(["checks", "--spent"], c), 0);
+  assert.match(c.output.join("\n"), /^ui e2e .* median 20 min, 2908 tests +pnpm e2e$/m);
+});

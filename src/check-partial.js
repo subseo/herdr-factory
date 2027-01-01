@@ -12,7 +12,7 @@ import { isRegularFile, readJson, writeJsonAtomic } from "./files.js";
 /**
  * A step that passed, with the code it ran on. `name`: the check that ran it; `dir`: the worktree.
  * @typedef {Code & {name: string, dir: string|null, shots: string|null,
- *   step: Step & {code: 0, place?: unknown, system?: unknown, layer?: unknown, allSetups?: unknown, reused?: unknown, byKey?: unknown, whole?: unknown, flaky?: {code?: unknown}|null}}} GreenStep
+ *   step: Step & {code: 0, place?: unknown, system?: unknown, layer?: unknown, allSetups?: unknown, reused?: unknown, byKey?: unknown, whole?: unknown, tests?: unknown, flaky?: {code?: unknown}|null}}} GreenStep
  */
 
 /** @param {unknown} v @returns {string|null} */

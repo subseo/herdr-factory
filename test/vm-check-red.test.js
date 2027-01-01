@@ -8,6 +8,7 @@ import { layersOf } from "../src/vm-layers.js";
 import { commit, writeFiles } from "./helpers/git-repo.js";
 import { CONFIG, lastJson, startedJob, patchJob } from "./helpers/job-setup.js";
 import { VM, assertClean, core, msb, starts, step, vmJob } from "./helpers/vm-job.js";
+import { E2E, PLAYWRIGHT, UI_FILES } from "./helpers/ui-specs.js";
 
 test("AC1 a green, a red and a check over its limit leave no VM, no folder and no room", async () => {
   const s = await vmJob(core({ test: "[ ! -e src/slow.ts ] || sleep 30; [ ! -e src/red.ts ] || exit 3" }));
@@ -237,4 +238,12 @@ test("a run ends at half of the disk that is to stay free; one that fails on a d
   const said = await ask(19, 3), [, log] = /only 19 GB are free on this machine's disk .*failed \(exit 1\), and that may be why, its output is in (.+\.log)\. Make room/.exec(said) ?? [];
   assert.match(readFileSync(String(log), "utf8"), /Input\/output error/, said);
   assert.doesNotMatch(await ask(21, 1), /GB are free/);
+});
+
+test("count AC9 a UI step in a VM says how many tests it has, also when a later check reuses it", async () => {
+  const s = await vmJob({ version: 1, vm: VM, components: { ui: { paths: ["ui/**"], e2e: E2E,
+    setup: "cd ui && mkdir -p node_modules/.bin state && cp pw.cjs node_modules/.bin/playwright && chmod +x node_modules/.bin/playwright && touch state/ran" } } }, { files: { ...UI_FILES, "ui/pw.cjs": PLAYWRIGHT } });
+  commit(s.jobWt, { "ui/src/a.ts": "a2\n" });
+  const first = (await s.check()).r, again = (await s.check()).r;
+  assert.deepEqual([first, again].map((r) => [step(r, "e2e").code, step(r, "e2e").reused, step(r, "e2e").tests]), [[0, undefined, 5], [0, "check-1", 5]]);
 });
