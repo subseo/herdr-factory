@@ -11,7 +11,7 @@ import { hasPi, listsPiCode, PI_CODE_SPEC, PI_CODE_VERSION, PI_INSTALL_HINT, piC
 import { activePresetName, assertPiOn, BUILTIN, LEAVE_PROJECT_PRESET, noPresetError, piOffError, presetName, readPresetsSafe } from "../presets.js";
 import { repoRoot } from "../repo.js";
 import { readUserSettings, SETTINGS_SHOWN, userSettingsPath, writeUserSettings } from "../user-settings.js";
-import { LEAST, vmOfMachine } from "../vm-pool.js";
+import { boundsOf, vmOfMachine } from "../vm-pool.js";
 
 /** @typedef {import("../ctx.js").Ctx} Ctx */
 /** @typedef {import("../user-settings.js").UserSettings} UserSettings */
@@ -23,8 +23,6 @@ const USAGE = "factory settings [--pi on|off] [--preset <name> [--project]] [--r
 /** What each flag sets in `vm` of settings.json. */
 const VM_FLAGS = /** @type {const} */ ({ "vm-cores": "cores", "vm-memory": "memoryGb", "vm-free-disk": "minFreeDiskGb" });
 /** @typedef {keyof typeof VM_FLAGS} VmFlag */
-/** Below this a run in a VM is soon ended for want of disk (src/vm-limits.js). */
-const LEAST_FREE_DISK_GB = 10;
 
 /** @param {Ctx} ctx @param {Awaited<ReturnType<typeof vmOfMachine>>} vm */
 const vmLine = (ctx, vm) => `VMs of this machine: ${vm.cores} of ${ctx.machine().cores} cores, ${vm.memoryGb} of ${Math.floor(ctx.machine().memoryGb)} GB for all together; checks start only with ${vm.minFreeDiskGb} GB of free disk`;
@@ -217,8 +215,7 @@ async function setResume(ctx, p, before, on) {
  * @param {Ctx} ctx @param {Presets} p @param {VmFlag} flag @param {string} value
  */
 async function setVm(ctx, p, flag, value) {
-  const key = VM_FLAGS[flag], there = ctx.machine(), n = Number(value);
-  const [least, most] = { cores: [LEAST.cores, there.cores], memoryGb: [LEAST.memoryGb, Math.floor(there.memoryGb)], minFreeDiskGb: [LEAST_FREE_DISK_GB, Infinity] }[key];
+  const key = VM_FLAGS[flag], n = Number(value), [least, most] = boundsOf(ctx)[key];
   if (value !== "default" && !(/^\d{1,6}$/.test(value) && n >= least && n <= most))
     throw new FactoryError(`--${flag} takes default or a whole number from ${least}${most === Infinity ? " on" : ` to ${most}`}\nUsage: ${USAGE}`, 2);
   // Two clicks in the band come right after each other.

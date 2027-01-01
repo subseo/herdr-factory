@@ -107,7 +107,7 @@ function world(on: On, data: object | (() => object | null), answer: object = { 
     w.inits.push({ argv: [...e.argv], timeoutMs: e.init?.timeoutMs })
     const out = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
     if (e.argv[0] === 'factory' && e.argv[1] === 'band') {
-      if (w.isOld && e.argv.includes('--steps')) return out("Unknown option '--steps'", 2)
+      if (w.isOld && (e.argv.includes('--steps') || e.argv.includes('--vms'))) return out("Unknown option '--steps'", 2)
       const now = typeof data === 'function' ? data() : data
       return now === null ? out('', 1) : out(JSON.stringify(now))
     }
@@ -1137,5 +1137,77 @@ test('the list follows the focus: the arrows and Tab walk all commands; typing s
   await type($, box, '/factory')
   expect(await ui.find({ key: 'cmd:' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /↑/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+// ---- VMs tab spec, AC 8
+
+const VMS = {
+  machine: { cores: { n: 16, least: 2, most: 24, isDefault: true, used: 12 }, memoryGb: { n: 40, least: 4, most: 62, isDefault: false, used: 20 },
+    minFreeDiskGb: { n: 20, least: 10, most: null, isDefault: true }, freeDiskGb: 408, running: 3, waiting: 1, keepsRoom: true, layersGb: 59 },
+  project: { on: true, network: 'public', buildSize: 'large', layersGb: 37, steps: [
+    { component: 'app', kind: 'test', size: 'medium', time: '3 min', fits: 'medium', why: 'uses 2 cores' },
+    { component: 'killed', kind: 'test', size: 'medium', time: '31 min', fits: 'large', why: 'uses all its cores' },
+    { component: 'ui', kind: 'e2e', size: 'large', time: null, fits: null, why: null },
+  ] },
+}
+const openVms = async ($: Engine, w: World) => {
+  await $.session.start({ cwd: REPO, surface: 'terminal', isInteractive: true })
+  await w.clock.settle()
+  const ui = await mountBand($)
+  await ui.press({ key: 'tab:vms' })
+  await w.clock.settle()
+  return ui
+}
+const clicks = (w: World) => w.runs.filter((r) => r[1] !== 'band').map((r) => r.slice(1).join(' '))
+
+test('VMs AC8 only the open tab asks for its data; each click runs its command', async ($, on) => {
+  const w = world(on, band([SPEC], { vms: VMS }))
+  const ui = await openVms($, w)
+  expect(w.runs).toEqual([['factory', 'band', '--json'], ['factory', 'band', '--json', '--vms']])
+  for (const key of ['set:vm:cores-', 'set:vm:cores+', 'set:vm:memoryGb-', 'set:vm:memoryGb+', 'set:vm:memoryGb=', 'set:vm:minFreeDiskGb-', 'set:vm:minFreeDiskGb+', 'set:vm:on',
+    'set:vm:network', 'set:vm:build', 'set:vm:clean', 'set:s:app.test', 'set:s:ui.e2e']) await ui.press({ key })
+  expect(clicks(w)).toEqual(['settings --vm-cores 15', 'settings --vm-cores 17', 'settings --vm-memory 38', 'settings --vm-memory 42', 'settings --vm-memory default',
+    'settings --vm-free-disk 10', 'settings --vm-free-disk 30', 'vm off', 'config --vm network=off', 'config --vm build=small', 'vm clean', 'config --size app.test=large', 'config --size ui.e2e=small'])
+  expect(await ui.find({ key: 'set:vm:cores=' })).toBeUndefined()
+  for (const text of [/12 in use/, /20 GB in use/, /3 running, 1 waiting/, /stay free for factory test/, /59 GB/, /37 GB/, /408 GB are free/]) expect(await ui.find({ type: 'Text', text })).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: /^31 min, large fits$/ }))?.props.color).toBe('warning')
+  await ui.press({ key: 'tab:lead-017-x' })
+  await w.clock.advance(3_000)
+  expect(w.runs.at(-1)).toEqual(['factory', 'band', '--json'])
+  await ui.unmount()
+})
+
+test('VMs AC8 no value goes past its ends', async ($, on) => {
+  const m = VMS.machine
+  const w = world(on, band([SPEC], { vms: { ...VMS, machine: { ...m, cores: { ...m.cores, n: 24 }, memoryGb: { ...m.memoryGb, n: 5 }, minFreeDiskGb: { ...m.minFreeDiskGb, n: 10 } } } }))
+  const ui = await openVms($, w)
+  for (const key of ['set:vm:cores+', 'set:vm:minFreeDiskGb-']) expect(await ui.find({ key })).toBeUndefined()
+  await ui.press({ key: 'set:vm:memoryGb-' })
+  expect(clicks(w)).toEqual(['settings --vm-memory 4'])
+  await ui.press({ key: 'tab:lead-017-x' })
+  await ui.unmount()
+})
+
+test('VMs AC8 off, no vm, all networks, a broken settings file and an older factory each say what to do', async ($, on) => {
+  let vms: unknown = { ...VMS, project: { ...VMS.project, on: false, network: 'all' } }
+  const w: World = world(on, () => band([SPEC], { vms }))
+  const ui = await openVms($, w)
+  const says = async (text: RegExp) => expect(await ui.find({ type: 'Text', text })).toBeDefined()
+  await says(/on this machine/)
+  await says(/your own network/)
+  await ui.press({ key: 'set:vm:on' })
+  await ui.press({ key: 'set:vm:network' })
+  expect(clicks(w)).toEqual(['vm on', 'config --vm network=public'])
+  vms = { machine: { error: '~/.config/factory/settings.json: vm has no "core"' }, project: null }
+  await w.clock.advance(3_000)
+  await says(/vm has no "core"/)
+  await says(/factory vm init/)
+  expect((await ui.findAll({ type: 'Button' })).filter((b) => /^set:/.test(String(b.key ?? b.props.key ?? '')))).toEqual([])
+  w.isOld = true
+  vms = undefined
+  await w.clock.advance(3_000)
+  await says(/update herdr-factory/)
+  await ui.press({ key: 'tab:lead-017-x' })
   await ui.unmount()
 })

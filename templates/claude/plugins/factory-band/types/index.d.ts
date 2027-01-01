@@ -44,6 +44,28 @@ export type BandSettings = {
 export type BandStep = { component: string; kind: 'test' | 'e2e'; queue: BandQueue; time: string | null; fits: BandQueue | null }
 export type BandQueue = 'short' | 'mid' | 'long'
 
+export type BandSize = 'small' | 'medium' | 'large'
+/** A value of this machine: from `least` to `most` (null: no end); `isDefault`: nobody has set it. */
+export type BandValue = { n: number; least: number; most: number | null; isDefault: boolean }
+/** What all VMs of this machine may use, and use now. */
+export type BandMachine = {
+  cores: BandValue & { used: number }
+  memoryGb: BandValue & { used: number }
+  minFreeDiskGb: BandValue
+  freeDiskGb: number | null
+  running: number
+  waiting: number
+  /** Is a place kept for single tests (factory test)? Not when the share is small. */
+  keepsRoom: boolean
+  layersGb: number
+}
+/** How this project uses VMs. */
+export type BandVmProject = { on: boolean; network: string; buildSize: BandSize; layersGb: number; steps: BandSized[] }
+/** A test or e2e step with the size of its VM, its usual time and the size that fits (null: too few runs yet). */
+export type BandSized = { component: string; kind: 'test' | 'e2e'; size: BandSize; time: string | null; fits: BandSize | null }
+/** The VMs tab. `isOld`: this factory does not know it. */
+export type BandVms = { isOld: boolean; machine: BandMachine | { error: string } | null; project: BandVmProject | null }
+
 /** The command that repeats only an e2e step's red tests. `own`: the project wrote it itself, the band does not switch it. */
 export type BandRerun = { component: string; command: string; on: boolean; own: boolean }
 
@@ -58,6 +80,8 @@ export type BandData = {
   now: string
   idle: { minutes: number | null; reasons: string[] } | null
   settings: BandSettings | null
+  /** Only while the VMs tab is open; null until it is read. */
+  vms: BandVms | null
   questions: BandQuestion[]
   undelivered: string[]
   commands: BandCommand[]

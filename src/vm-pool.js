@@ -42,8 +42,6 @@ export const isPatient = ({ rank, queued }) => rank === RUNNER_RANK || (rank ===
 
 /** Free disk below which no check starts, when the settings say nothing. */
 const MIN_FREE_DISK_GB = 20;
-/** The least `factory settings` takes: a small VM. */
-export const LEAST = SIZES.small;
 /** A VM takes its memory only as it uses it: so long what it was given counts as not taken yet. */
 const SETTLES_MS = 2 * 60_000;
 
@@ -51,6 +49,15 @@ const SETTLES_MS = 2 * 60_000;
 export function defaultsOf(ctx) {
   const { cores, memoryGb } = ctx.machine();
   return { cores: Math.max(1, Math.floor(cores * 2 / 3)), memoryGb: Math.max(1, Math.floor(memoryGb / 2)), minFreeDiskGb: MIN_FREE_DISK_GB };
+}
+
+/** Below this free disk a run in a VM is soon ended (src/vm-limits.js). */
+const LEAST_FREE_DISK_GB = 10;
+/** What the human can set, from and to: at least a small VM, at most the machine. @param {Pick<Ctx, "machine">} ctx
+ *  @returns {Record<"cores"|"memoryGb"|"minFreeDiskGb", [number, number]>} */
+export function boundsOf(ctx) {
+  const { cores, memoryGb } = ctx.machine();
+  return { cores: [SIZES.small.cores, cores], memoryGb: [SIZES.small.memoryGb, Math.floor(memoryGb)], minFreeDiskGb: [LEAST_FREE_DISK_GB, Infinity] };
 }
 
 /** The settings of this machine for its VMs, `vm` of settings.json, with the defaults; never more than there is. @param {Ctx} ctx @returns {Promise<Room & {minFreeDiskGb: number}>} */
@@ -69,7 +76,7 @@ export async function vmOfMachine(ctx) {
 export const machineShare = async (ctx) => { const { cores, memoryGb } = await vmOfMachine(ctx); return { cores, memoryGb }; };
 
 /** Without what is kept for `factory test`. @param {Room} share @returns {Room} */
-const forChecks = (share) => share.cores >= KEEPS_FROM.cores && share.memoryGb >= KEEPS_FROM.memoryGb
+export const forChecks = (share) => share.cores >= KEEPS_FROM.cores && share.memoryGb >= KEEPS_FROM.memoryGb
   ? { cores: share.cores - QUICK.cores, memoryGb: share.memoryGb - QUICK.memoryGb } : share;
 
 /** The room of a size on this machine: never more than a check can ever get. @param {Size} size @param {Room} share @returns {Room & {size: Size}} */
