@@ -10,6 +10,7 @@ import { hcRun } from "./herdr.js";
 import { advanceMergeQueue } from "./merge-queue.js";
 import { isGone, ownId } from "./process-id.js";
 import { projectCode } from "./project-code.js";
+import { stopRelease } from "./release.js";
 import { mainSha } from "./repo.js";
 import { change, checkDue, noteGreen, noteRed, queueClosed, redSteps, sameCode, stagingOf, suspects } from "./staging.js";
 import { tellManager } from "./tell-manager.js";
@@ -32,8 +33,9 @@ export const isChecking = ({ running }) => running !== null && isGone(/** @type 
  */
 export async function startStagingCheck(ctx, repo, { again = false } = {}) {
   try {
-    const config = await loadConfig(repo), board = await readBoard(repo), staging = stagingOf(board);
-    if (!checkDue(board, config) || isChecking(staging) || (staging.failed && !again)) return null;
+    // Without a readable project.json nobody knows whether there is a staging branch, and every command that needs the file says so.
+    const config = await loadConfig(repo).catch(() => null), board = await readBoard(repo), staging = stagingOf(board);
+    if (!config || !checkDue(board, config) || isChecking(staging) || (staging.failed && !again)) return null;
     for (let tries = 1; ; tries++) {
       try {
         await hcRun(ctx, { name: `staging-${await projectCode(ctx, repo)}`, cwd: repo, noParent: true, rm: true, argv: ["factory", "staging", "run"] });
@@ -69,6 +71,9 @@ async function checkNow(ctx, repo, sha, n) {
     const { red, warnings } = await noteRed(ctx, repo, { sha, at, check, steps, n });
     for (const w of warnings) ctx.err(w);
     await advanceMergeQueue(ctx, repo);
+    // The very code somebody is about to bring out.
+    const { release } = await readBoard(repo);
+    if (release && await sameCode(ctx, repo, release.sha, sha)) await stopRelease(ctx, repo, `${config.mainBranch} is red at its commit (${check})`);
     if (red) await tellManager(ctx, repo, await redText(ctx, repo, steps, sha, data.log));
     return { sha, check, ok: false, red: steps.map(stepName) };
   }

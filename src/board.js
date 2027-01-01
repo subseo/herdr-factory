@@ -133,6 +133,22 @@ import { withLock } from "./lock.js";
  * @property {boolean} reported factory night report ran after the end
  */
 /**
+ * A release on its way (src/release.js): `check` its check runs, `checked` green and not on GitHub yet, `open` its pull request waits for the human's merge, `merged` what follows
+ * the merge is under way; the rest are ends: `done`, `red`, `stopped`.
+ * @typedef {object} Release
+ * @property {string} version
+ * @property {number} try the branch is release/<version>, from the second try on with -<try>
+ * @property {string} sha the commit of staging it brings out
+ * @property {string} base the release branch's commit on GitHub when it began
+ * @property {"check"|"checked"|"open"|"merged"|"done"|"red"|"stopped"} state
+ * @property {string} at when it began; tells two releases of one version apart
+ * @property {string} [check] its result in factory/release/<version>/
+ * @property {{number: number, url: string}} [pr]
+ * @property {string} [commit] the merge on GitHub
+ * @property {string} [why] of an end, or why it could not go on
+ * @property {unknown} [running] the program at work (ownId)
+ */
+/**
  * The staging branch (src/staging.js). Only what a check of everything found at a commit is in green and red.
  * @typedef {{sha: string, at: string, check: string}} Green `check`: where its result is, for texts
  * @typedef {{sha: string, at: string, check: string, steps: {component: string|null, kind: string, command: string}[]}} Red
@@ -163,6 +179,9 @@ import { withLock } from "./lock.js";
  * @property {Question[]} questions
  * @property {{component: string, setup: string, job: string, reason: "new"|"changed"}[]} pendingSetups
  * @property {number} nextQuestion the number of the next q<n>
+ * @property {{branch: string, main: string}} [stagingSetup] factory staging on has begun and is not done: the branch it came from and its commit then
+ * @property {Release} [release] the last one, also when it has ended
+ * @property {{n: number, what: string, at: string}[]} [releaseBlocks] what the human wants mended before the next release
  * @property {Night} [night]
  * @property {{pane: string, tab: string}} [panel] the herdr panel factory panel opened last, so a
  *   second /factory does not open another one

@@ -41,6 +41,8 @@ export async function checkCommit(ctx, { repo, name, folder, sha, command, steps
   await mkdir(jobDir, { recursive: true }).catch(() => {});
   const blocked = await blockedAt(repo, jobDir);
   if (blocked) throw new FactoryError(`${blocked} ${NOT_A_FOLDER}: replace it with a real folder, then run ${command}`, 3);
+  // What a killed one left: a release starts from nothing.
+  if (fresh) await cleanJob(ctx, repo, job).catch(() => {});
   await worktreeAt(ctx, repo, dir, sha, fresh);
   await guardPushes(ctx, dir);
   try {

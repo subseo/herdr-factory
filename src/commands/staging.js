@@ -6,9 +6,10 @@ import { FactoryError } from "../errors.js";
 import { assertManager } from "../manager.js";
 import { mainSha, repoRoot } from "../repo.js";
 import { isStaging, sameCode, stagingLines, stagingOf, stagingState, wantCheck } from "../staging.js";
+import { BEFORE, STAGING, turnStagingOn } from "../staging-on.js";
 import { isChecking, runStaging, startStagingCheck } from "../staging-check.js";
 
-const USAGE = "factory staging [check]";
+const USAGE = "factory staging [check | on]";
 
 /** @param {import("../ctx.js").Ctx} ctx */
 async function stagingRepo(ctx) {
@@ -24,6 +25,21 @@ register("staging", {
     if (positionals.length) throw new FactoryError(`usage: ${USAGE}`, 2);
     const { repo, config } = await stagingRepo(ctx), board = await readBoard(repo), checking = isChecking(stagingOf(board));
     return { data: stagingState(board, config, checking), text: stagingLines(board, config, checking).join("\n") };
+  },
+});
+
+register("staging on", {
+  summary: "Once per project, on the human's word: jobs merge into a new branch staging from now on, and only a release changes the main branch; pushes nothing",
+  usage: "factory staging on",
+  async run(ctx, { positionals }) {
+    if (positionals.length) throw new FactoryError("usage: factory staging on", 2);
+    const repo = await repoRoot(ctx);
+    await assertManager(ctx, repo, "factory staging on");
+    const { main, moved, notes } = await turnStagingOn(ctx, repo);
+    return { data: { branch: STAGING, releaseBranch: main, moved, notes },
+      text: [`jobs merge into ${STAGING} now, and only a release changes ${main}; REPO is on ${STAGING}. Nothing was pushed`,
+        ...moved ? [`${main} is where its remote has it: the commits that are not there yet are in ${STAGING} and go out with the first release (${BEFORE} names where ${main} was)`] : [],
+        ...notes.map((n) => `note: ${n}`), "Start the manager and the running agents again: their texts name the new branch"].join("\n") };
   },
 });
 

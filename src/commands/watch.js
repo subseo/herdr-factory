@@ -18,6 +18,7 @@ import { isJobTerminal, jobNames } from "../names.js";
 import { repoRoot } from "../repo.js";
 import { activeNight, inScope } from "../night.js";
 import { machineChecks } from "../running-checks.js";
+import { isOpen, startRelease } from "../release.js";
 import { startStagingCheck } from "../staging-check.js";
 import { autopilotStall, EVERY_MS, stallStep, withOwnTurn } from "../stall.js";
 import { findWatch } from "../watch-start.js";
@@ -87,10 +88,12 @@ register("watch", {
         for (const note of takeBoardNotes()) ctx.err(`factory watch: ${note}`);
         const report = board.night && !board.night.reported; // the run's end and its report are steps too
         const config = await loadConfig(repo);
-        if (!board.auto.on && !report && !checkDue(board, config) && !board.jobs.some((j) => isActive(j.stage))) return { data: { ended: true }, text: "no active job: factory watch ends" };
+        if (!board.auto.on && !report && !checkDue(board, config) && !isOpen(board.release) && !board.jobs.some((j) => isActive(j.stage))) return { data: { ended: true }, text: "no active job: factory watch ends" };
         // One that a reboot cut off comes back.
         const notStarted = await startStagingCheck(ctx, repo);
         if (notStarted) ctx.err(`factory watch: ${notStarted}`);
+        const notReleased = board.release?.why ? null : await startRelease(ctx, repo);
+        if (notReleased) ctx.err(`factory watch: ${notReleased}`);
         const live = await hcList(ctx);
         const step = stallStep(state, await watchJobs(ctx, repo, board, live, config.mainBranch), ctx.now().getTime(), board.jobs.some((j) => j.stage === "merging") || queueClosed(board, config) !== null);
         state = step.state;

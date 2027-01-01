@@ -22,16 +22,17 @@ import { GaveWay, takeRoom, vmOfMachine } from "./vm-pool.js";
 /** @typedef {import("./config.js").ProjectConfig} ProjectConfig */
 /**
  * `base`: the base it goes back to (its own name for a base); `system`: names the image and `vm.setup`; `locks`: only of a base, names main's lockfiles;
- * `main`: the commit of main a base has; `setups`: a key per component whose setup it has (setupKeys); `usedKb`: how full its disk is;
+ * `main`: the commit of main a base has; `own`: the job it is for, nobody else starts from it; `setups`: a key per component whose setup it has (setupKeys); `usedKb`: how full its disk is;
  * `diskKb`: what it takes of this machine's disk with those it stands on, null: nobody can say; `ownKb`: of that what is not its parent's; `tree`: the code it was built for; `made`: when, epoch ms.
  * @typedef {{name: string, kind: "base"|"job"|"task", base: string, system: string, locks?: string, main?: string, job?: string, task?: string|null, tree?: string,
- *   setups: Record<string, string>, usedKb: number, diskKb?: number|null, ownKb?: number|null, made?: number}} Layer
+ *   own?: string, setups: Record<string, string>, usedKb: number, diskKb?: number|null, ownKb?: number|null, made?: number}} Layer
  */
 /** `format`: FORMAT of the factory that made it; `ready`: its snapshot is whole; `old`: there is a newer one. @typedef {Layer & {format?: number, ready: boolean, old?: true, usedAt: number, users: {token: string, id: any, at: number}[]}} Item */
 /** @typedef {{repo: string, items: Item[], building: {key: string, id: any, at: number}|null}} State */
 /** A layer that stays until `release`. @typedef {{layer: Layer, release: () => Promise<void>}} Held */
 /** `job`, `task`, `rank`, `since`: whose check it is, for the line at the pool (src/vm-pool.js); `signal`: ends the build of a base (GaveWay).
- *  @typedef {{repo: string, config: ProjectConfig, vm: VmSettings, job: string, task: string|null, full: boolean, log: string, rank?: number, since?: number, signal?: AbortSignal}} Wish */
+ *  @typedef {{repo: string, config: ProjectConfig, vm: VmSettings, job: string, task: string|null, full: boolean, log: string, rank?: number, since?: number, signal?: AbortSignal, own?: string}} Wish
+ *  `own`: a base that is made at this commit for this job alone and goes with it (a release: nothing of an earlier build is in it). */
 
 const LOCKFILES = /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|go\.sum|poetry\.lock|uv\.lock|gradle\.lockfile|requirements[\w.-]*\.txt|Gemfile\.lock|composer\.lock)$/;
 /** A layer that nobody used for so long goes: of an older job, of other settings, of a project that rests. */
@@ -81,7 +82,7 @@ function isOver(item, all) {
   if (item.users.length) return false;
   if (!item.ready || item.old || item.format !== FORMAT) return true;
   if (item.kind !== "base") return Date.now() - item.usedAt > IDLE_MS;
-  return all.some((o) => o !== item && o.kind === "base" && o.ready && !o.old && o.system === item.system && o.usedAt > item.usedAt)
+  return all.some((o) => o !== item && o.kind === "base" && !o.own && !item.own && o.ready && !o.old && o.system === item.system && o.usedAt > item.usedAt)
     ? !all.some((o) => o !== item && o.base === item.name) : Date.now() - item.usedAt > IDLE_MS;
 }
 
@@ -219,7 +220,7 @@ export async function useLayer(ctx, wish) {
  * @returns {Promise<Held>}
  */
 export async function useBase(ctx, wish, { fresh = false } = {}) {
-  const { repo, vm, config } = wish, system = systemKey(vm), main = await mainSha(ctx, repo, config.mainBranch);
+  const { repo, vm, config, job } = wish, system = systemKey(vm), main = wish.own ?? await mainSha(ctx, repo, config.mainBranch), own = wish.own ? job : undefined;
   const listed = (await ctx.run("git", ["ls-tree", "-r", "-z", "--full-tree", main], { cwd: repo })).stdout.split("\0").filter(Boolean);
   const locks = hash(listed.filter((l) => LOCKFILES.test(l.slice(l.indexOf("\t") + 1)))), key = hash([system, locks]);
   /** @type {import("./vm-pool.js").Given|null} */
@@ -228,7 +229,7 @@ export async function useBase(ctx, wish, { fresh = false } = {}) {
     // Whoever gives way waits for room first: nobody waits for a build that is last in line.
     if (wish.signal) room ??= await baseRoom(ctx, wish);
     const got = await inState(ctx, repo, (state) => {
-      const item = state.items.findLast((i) => i.kind === "base" && i.ready && !i.old && i.system === system && i.locks === locks && (!fresh || i.main === main));
+      const item = state.items.findLast((i) => i.kind === "base" && i.ready && !i.old && i.system === system && i.locks === locks && i.own === own && (!own || i.main === main) && (!fresh || i.main === main));
       if (item) return hold(ctx, repo, item);
       if (state.building && isUsing(state.building)) return "wait";
       state.building = { key, id: ownId(), at: Date.now() };
@@ -305,7 +306,7 @@ async function buildBase(ctx, wish, { system, locks, main, room: given }) {
         goOn();
       }
     }
-    return await save(ctx, repo, name, vm, { kind: "base", system, locks, main, setups });
+    return await save(ctx, repo, name, vm, { kind: "base", system, locks, main, ...(wish.own ? { own: wish.job } : {}), setups });
   } finally {
     await endVm(ctx, name);
     await room.release();
@@ -316,7 +317,7 @@ async function buildBase(ctx, wish, { system, locks, main, room: given }) {
 /** Removes the layers of a job, or of one of its tasks: it is done. One that is in use goes after that. @param {Ctx} ctx @param {string} repo @param {{job: string, task?: string}} of */
 export async function dropLayers(ctx, repo, { job, task }) {
   if (!(await readJson(layersOf(ctx, repo).file, null).catch(() => null))) return;
-  await inState(ctx, repo, (state) => { for (const i of state.items) if (i.kind !== "base" && i.job === job && (task === undefined || i.task === task)) i.old = true; });
+  await inState(ctx, repo, (state) => { for (const i of state.items) if (i.kind === "base" ? i.own === job : i.job === job && (task === undefined || i.task === task)) i.old = true; });
   await collect(ctx, repo);
 }
 

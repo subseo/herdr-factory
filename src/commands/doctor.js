@@ -16,6 +16,9 @@ import { hasPi, listsPiCode, PI_CODE_SPEC, PI_CODE_VERSION, PI_INSTALL_HINT, piC
 import { BUILTIN, LEAVE_PROJECT_PRESET, newJobPreset, PRESETS_SHOWN, readPresets, readPresetsSafe, usesCodex } from "../presets.js";
 import { CODES_SHOWN, projectCode } from "../project-code.js";
 import { guardBlocker, pushGuardGaps } from "../push-guard.js";
+import { isProtected } from "../gh.js";
+import { remoteOf } from "../git-remote.js";
+import { hookHint, hookState } from "../main-hook.js";
 import { git, hasCommits, isTracked, repoRoot, untrack, worktreeBase, worktrees } from "../repo.js";
 import { shWord } from "../send.js";
 import { duration, measuredSteps, MIN_RUNS, missingQueues } from "../step-queue.js";
@@ -169,6 +172,18 @@ async function pushGuardCheck(ctx, repo, gitOk) {
 }
 
 /**
+ * With staging: does this checkout refuse a push to the release branch, and does GitHub. @param {Ctx} ctx @param {string} repo @param {string} branch
+ * @param {(name: string, ok: boolean, hint: string) => void} check @param {string[]} hints
+ */
+async function releaseBranchChecks(ctx, repo, branch, check, hints) {
+  const { path, state } = await hookState(ctx, repo, branch);
+  check("release branch", state === "on", state === "foreign" ? hookHint(path, branch) : `${path} does not refuse a push to ${branch}: run factory staging on`);
+  const github = (await remoteOf(ctx, repo, branch))?.github;
+  if (github && await isProtected(ctx, repo, github, branch) === false)
+    hints.push(`hint: only this machine keeps pushes away from ${branch}: GitHub does it too when the branch is protected there (for a private repo from the Pro plan on)`);
+}
+
+/**
  * The codex checks, run only when a preset in presets.json uses codex: the CLI, its login, the
  * project trust, Codex's Claude import (on, or its leftovers in REPO) and .codex/hooks.json.
  * Adds checks via `check` and hints to `hints`.
@@ -308,6 +323,7 @@ register("doctor", {
     const temp = tempHint(ctx.home);
     if (temp) hints.push(temp);
     hints.push(...bigGuideHint(await readPlainText(join(repo, "factory/architecture.md"))));
+    if (config && config.releaseBranch !== null) await releaseBranchChecks(ctx, repo, config.releaseBranch, check, hints);
     if (config) {
       await vmChecks(ctx, config, repo, check, hints);
       const steps = await measuredSteps(repo, config);

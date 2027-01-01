@@ -5,3 +5,5 @@ board.json
 log/
 log.on
 night/
+staging/
+release/

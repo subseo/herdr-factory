@@ -8,6 +8,7 @@ import { dirname, join, relative } from "node:path";
 import { register } from "../cli.js";
 import { capLines, lockBacklog, parseBacklog } from "../backlog.js";
 import { builtText, settleCaps } from "../cap-done.js";
+import { newDecisions } from "../decisions.js";
 import { capPath, capProgress, parseCap, setStatus } from "../capabilities.js";
 import { FINISH_MERGE, assertBaseMerged, mergeOpen } from "../based-on.js";
 import { findJob, readBoard, updateBoard } from "../board.js";
@@ -211,20 +212,6 @@ async function forbiddenEntryOn(ctx, repo, rev, main) {
     if (inside) return { path, link: false };
   }
   return null;
-}
-
-/**
- * The `## ` headings the merge added to factory/decisions.md: an architect's `## decisions.md update`
- * is applied by a developer, and the human should see it at the merge.
- * @param {import("../ctx.js").Ctx} ctx @param {string} repo @param {string} before main's sha before the merge
- * @param {string} [after] the merge commit
- * @returns {Promise<string[]>}
- */
-async function newDecisions(ctx, repo, before, after = "HEAD") {
-  const diff = await git(ctx, ["diff", "--unified=0", "--no-ext-diff", "--no-textconv", "--no-color", before, after,
-    "--", "factory/decisions.md"], repo);
-  // Branch text for the manager's context: one short line each.
-  return diff.split("\n").filter((l) => l.startsWith("+## ")).map((l) => l.slice(1).trim().slice(0, 120));
 }
 
 /**

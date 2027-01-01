@@ -44,4 +44,5 @@ import "./band.js";
 import "./watch.js";
 import "./runner.js";
 import "./staging.js";
+import "./release.js";
 import "./vm.js";

@@ -11,6 +11,7 @@ import { isActive } from "./job.js";
 import { hcList, herdrSpaces, whereIs } from "../herdr.js";
 import { cleanedLine, sweepBeside } from "../old-data.js";
 import { repoRoot } from "../repo.js";
+import { startRelease } from "../release.js";
 import { startStagingCheck } from "../staging-check.js";
 import { startWatch } from "../watch-start.js";
 
@@ -90,6 +91,8 @@ register("manager claim", {
     }
     const notChecked = await startStagingCheck(ctx, repo);
     if (notChecked) warnings.push(notChecked);
+    const notReleased = await startRelease(ctx, repo);
+    if (notReleased) warnings.push(notReleased);
     const swept = await sweepBeside(ctx, repo);
     warnings.push(...swept.warnings);
     return { data: { old, address, cleaned: swept.cleaned, warnings },

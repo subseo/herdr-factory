@@ -26,8 +26,8 @@ import { sizeOf, takeRoom } from "./vm-pool.js";
 /** A test step that did not run, and why. @typedef {{component: string|null, kind: string, command: string, why: string}} NotRun */
 /**
  * `config`: the checked code's; `main`: REPO's, which says how long and in which size; `steps`: those to run, each setup and test step once; `run`: the
- * log's path without `.log`; `extras`: of a test step, asked once; its `files` names the folder with what the last run left; `signal`: ends all of it (GaveWay); `begins`: told when a test step has its room; `done`: told of each result, one after the other; `files`: the folder with what the step left, null: none.
- * @typedef {{repo: string, config: ProjectConfig, main: ProjectConfig, vm: import("./config.js").VmSettings, code: import("./vm-code.js").CodeState, full: boolean, steps: Step[],
+ * log's path without `.log`; `extras`: of a test step, asked once; its `files` names the folder with what the last run left; `signal`: ends all of it (GaveWay); `own`: see Wish in src/vm-layers.js; `begins`: told when a test step has its room; `done`: told of each result, one after the other; `files`: the folder with what the step left, null: none.
+ * @typedef {{repo: string, config: ProjectConfig, main: ProjectConfig, vm: import("./config.js").VmSettings, code: import("./vm-code.js").CodeState, full: boolean, own?: string, steps: Step[],
  *   owner: import("./vm-pool.js").Owner, log: string, run: string, extras: (step: Step, files: () => string) => Extras, done: (result: StepResult, files: string|null) => Promise<void>, signal?: AbortSignal, begins?: (step: Step) => Promise<void>}} Plan
  */
 
@@ -77,7 +77,7 @@ export async function runInVms(ctx, plan) {
   const wait = waiting(), oneByOne = inTurn(), id = layersOf(ctx, repo).id;
   /** @param {{component: string|null, kind: string, command: string}} step @param {number} minutes */
   const who = (step, minutes) => ({ ...owner, work: { run, step: { component: step.component, kind: step.kind, command: step.command }, minutes } });
-  const held = await useLayer(ctx, { repo, config, vm, job: owner.job, task: owner.task, full, log, rank: owner.rank, since: owner.since, signal });
+  const held = await useLayer(ctx, { repo, config, vm, job: owner.job, task: owner.task, full, log, rank: owner.rank, since: owner.since, signal, ...(plan.own ? { own: plan.own } : {}) });
   const about = { place: /** @type {const} */ ("vm"), layer: held.layer.kind, base: held.layer.base, system: held.layer.system, ...(full ? { allSetups: /** @type {const} */ (true) } : {}), queue: null };
   /** @type {Map<string, StepResult>} */
   const results = new Map();

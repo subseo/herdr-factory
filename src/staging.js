@@ -9,6 +9,7 @@ import { loadConfig } from "./config.js";
 import { oneLine } from "./files.js";
 import { LATER } from "./later.js";
 import { git, mainSha } from "./repo.js";
+import { isOpen, releaseLine } from "./release.js";
 import { tellLead } from "./restart.js";
 import { namedSteps } from "./step-times.js";
 
@@ -32,13 +33,13 @@ export function change(b, fn) {
   b.staging = s;
 }
 
-/** @param {Pick<Board, "staging">} board @param {ProjectConfig} config @param {boolean} checking does its program run */
+/** @param {Pick<Board, "staging"|"release"|"releaseBlocks">} board @param {ProjectConfig} config @param {boolean} checking does its program run */
 export function stagingState(board, config, checking) {
   const { green, red, merges, running, failed } = stagingOf(board);
-  return { green, red, merges: merges.length, every: config.staging.every, checking: checking ? { sha: running?.sha ?? null } : null, due: checkDue(board, config), closed: queueClosed(board, config)?.why ?? null, failed };
+  return { green, red, merges: merges.length, every: config.staging.every, checking: checking ? { sha: running?.sha ?? null } : null, due: checkDue(board, config), closed: queueClosed(board, config)?.why ?? null, failed, release: board.release ?? null, releaseBlocks: board.releaseBlocks ?? [] };
 }
 
-/** The same for a person. @param {Pick<Board, "staging">} board @param {ProjectConfig} config @param {boolean} checking @returns {string[]} */
+/** The same for a person. @param {Pick<Board, "staging"|"release"|"releaseBlocks">} board @param {ProjectConfig} config @param {boolean} checking @returns {string[]} */
 export function stagingLines(board, config, checking) {
   const s = stagingState(board, config, checking), name = config.mainBranch;
   return [
@@ -47,6 +48,8 @@ export function stagingLines(board, config, checking) {
     ...s.closed === "limit" ? ["no job merges before the next green check"] : [],
     ...s.checking ? [`a check runs${s.checking.sha ? ` at ${s.checking.sha.slice(0, 7)}` : ""}`] : s.due ? [`a check is due: ${s.due}`] : [],
     ...s.failed && !s.checking ? [`the last check could not run: ${oneLine(s.failed.why)} – factory staging check starts it again`] : [],
+    ...isOpen(s.release ?? undefined) ? [releaseLine(/** @type {import("./board.js").Release} */ (s.release))] : [],
+    ...s.releaseBlocks.map((b) => `no release before: ${b.n}. ${oneLine(b.what)}`),
   ];
 }
 

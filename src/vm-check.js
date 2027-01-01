@@ -137,7 +137,7 @@ export async function checkInVms(ctx, { vm, main: readable, board, prefix, since
     /** @type {Awaited<ReturnType<typeof runInVms>>} */
     let ran = { results: new Map(), notRun: [], stray: [], waitedMs: 0 };
     try {
-      if (toRun.length) ran = await runInVms(ctx, { repo, config, main: repoConfig, vm, code, full, steps: toRun, owner, log, run, extras, signal: runner?.signal, begins: async (step) => { await runner?.begins(system, onFiles(step, keys)); }, done: async (result, files) => {
+      if (toRun.length) ran = await runInVms(ctx, { repo, config, main: repoConfig, vm, code, full, ...(fixed?.fresh ? { own: now } : {}), steps: toRun, owner, log, run, extras, signal: runner?.signal, begins: async (step) => { await runner?.begins(system, onFiles(step, keys)); }, done: async (result, files) => {
         await keepOrTell(parts.get(stepKey(result))?.done(result));
         if (files !== null && config.screenshots) {
           left.set(stepKey(result), files);
