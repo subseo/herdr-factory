@@ -5,12 +5,11 @@ import { readBoard, updateBoard } from "../board.js";
 import { register } from "../cli.js";
 import { loadConfig } from "../config.js";
 import { FactoryError } from "../errors.js";
-import { withLock } from "../lock.js";
 import { assertManager } from "../manager.js";
 import { hasPi, listsPiCode, PI_CODE_SPEC, PI_CODE_VERSION, PI_INSTALL_HINT, piCodeSource, piCodeVersion, runPi } from "../pi.js";
 import { activePresetName, assertPiOn, BUILTIN, LEAVE_PROJECT_PRESET, noPresetError, piOffError, presetName, readPresetsSafe } from "../presets.js";
 import { repoRoot } from "../repo.js";
-import { readUserSettings, SETTINGS_SHOWN, userSettingsPath, writeUserSettings } from "../user-settings.js";
+import { changeUserSettings, readUserSettings, SETTINGS_SHOWN, userSettingsPath } from "../user-settings.js";
 import { boundsOf, vmOfMachine } from "../vm-pool.js";
 
 /** @typedef {import("../ctx.js").Ctx} Ctx */
@@ -127,8 +126,9 @@ async function choose(ctx, p, before, on) {
   const own = on ? null : await projectPreset(ctx);
   if (own && p.presets.find((x) => x.name === own)?.harness === "pi")
     text += ` This project's preset ${own} uses pi: ${LEAVE_PROJECT_PRESET} goes back to the machine's.`;
-  const changed = JSON.stringify(after) !== JSON.stringify(before);
-  if (changed) await writeUserSettings(ctx, after);
+  // pi may have worked for minutes: only what this choice sets goes into the settings as they are now.
+  const { pi: isOn, piCodeByFactory, preset } = after, set = { pi: isOn, ...(piCodeByFactory === undefined ? {} : { piCodeByFactory }), ...(preset === before.preset ? {} : { preset }) };
+  const { changed } = await changeUserSettings(ctx, (now) => ({ ...now, ...set }));
   return result(ctx, p, after, ran, changed, text);
 }
 
@@ -143,8 +143,7 @@ async function setPreset(ctx, p, before, typed) {
   assertPiOn(preset, before);
   const own = await projectPreset(ctx);
   const changed = activePresetName(before) !== name;
-  const after = changed ? { ...before, preset: name } : before;
-  if (changed) await writeUserSettings(ctx, after);
+  const after = changed ? (await changeUserSettings(ctx, (now) => ({ ...now, preset: name }))).after : before;
   return result(ctx, p, after, [], changed,
     `Preset: ${name}.${own ? ` This project keeps its own preset ${own}: add --project to change it.` : ""}`);
 }
@@ -194,8 +193,7 @@ async function setProjectPreset(ctx, p, settings, typed) {
  */
 async function setDesignCanvas(ctx, p, before, on) {
   const changed = (before.designCanvas === true) !== on;
-  const after = changed ? { ...before, designCanvas: on } : before;
-  if (changed) await writeUserSettings(ctx, after);
+  const after = changed ? (await changeUserSettings(ctx, (now) => ({ ...now, designCanvas: on }))).after : before;
   return result(ctx, p, after, [], changed, `${canvasLine(after)}.`);
 }
 
@@ -205,8 +203,7 @@ async function setDesignCanvas(ctx, p, before, on) {
  */
 async function setResume(ctx, p, before, on) {
   const changed = (before.resume === true) !== on;
-  const after = changed ? { ...before, resume: on } : before;
-  if (changed) await writeUserSettings(ctx, after);
+  const after = changed ? (await changeUserSettings(ctx, (now) => ({ ...now, resume: on }))).after : before;
   return result(ctx, p, after, [], changed, `${resumeLine(after)}.`);
 }
 
@@ -218,15 +215,13 @@ async function setVm(ctx, p, flag, value) {
   const key = VM_FLAGS[flag], n = Number(value), [least, most] = boundsOf(ctx)[key];
   if (value !== "default" && !(/^\d{1,6}$/.test(value) && n >= least && n <= most))
     throw new FactoryError(`--${flag} takes default or a whole number from ${least}${most === Infinity ? " on" : ` to ${most}`}\nUsage: ${USAGE}`, 2);
-  // Two clicks in the band come right after each other.
-  return withLock(`${userSettingsPath(ctx)}.lock`, async () => {
-    const was = await vmOfMachine(ctx), before = await readUserSettings(ctx), { vm: own, ...others } = before;
+  const was = await vmOfMachine(ctx);
+  const { after, changed } = await changeUserSettings(ctx, ({ vm: own, ...others }) => {
     const { [key]: _, ...rest } = /** @type {Record<string, unknown>} */ (own ?? {}), vm = value === "default" ? rest : { ...rest, [key]: n };
-    const after = Object.keys(vm).length ? { ...others, vm } : others, changed = JSON.stringify(after) !== JSON.stringify(before);
-    if (changed) await writeUserSettings(ctx, after);
-    const now = await vmOfMachine(ctx), r = result(ctx, p, after, [], changed, `${vmLine(ctx, now)}.${was[key] === now[key] ? "" : " What waits follows it now; VMs that run keep what they have."}`);
-    return { ...r, data: { ...r.data, vm: now } };
-  }, "another factory command is changing the settings: run this again");
+    return Object.keys(vm).length ? { ...others, vm } : others;
+  });
+  const now = await vmOfMachine(ctx), r = result(ctx, p, after, [], changed, `${vmLine(ctx, now)}.${was[key] === now[key] ? "" : " What waits follows it now; VMs that run keep what they have."}`);
+  return { ...r, data: { ...r.data, vm: now } };
 }
 
 /** Option 3 of the menu. @param {Ctx} ctx @param {Presets} p @param {UserSettings} settings @param {NonNullable<Ctx["ask"]>} ask */

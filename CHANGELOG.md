@@ -27,12 +27,13 @@ You decide how much of your machine the VMs may use, with a click in the band. I
 
 - Every check removes the VM layers of repos that are gone, and those of other projects that nobody used for 3 days. Before, only a project's own checks removed its layers, so a resting project kept its disk.
 - A single `factory test` goes first only in the 2 cores and 4 GB kept for it. Before, many short tests one after the other could hold up a job that merges.
-- `network`, `user`, `env` and `buildSize` always come from the main branch, also while `vm` is off there.
+- `network`, `user`, `env` and `buildSize` always come from the main branch, also while `vm` is off there. A job that changes `buildSize` needs your approval, as with the others.
 
 ### Fixed
 
 - A run in a VM ends with exit 3 when less than 5 GB of disk are free. Before, your disk could run full, and the step looked red.
 - Two VMs that start one after the other no longer get the same free memory promised.
+- `factory settings` keeps what another command set meanwhile, for example while `--pi on` installs.
 
 ## 0.48.1 – 2027-01-01
 

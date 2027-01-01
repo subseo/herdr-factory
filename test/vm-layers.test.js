@@ -228,7 +228,24 @@ test("AC7 layers: a full disk takes those of other projects too before it stops,
   free = () => 30;
   mkdirSync(join(s.home, ".config/factory"), { recursive: true });
   writeFileSync(join(s.home, ".config/factory/settings.json"), JSON.stringify({ vm: { minFreeDiskGb: 40 } }));
-  await assert.rejects(s.use(), /only 30 GB are free on the disk, and checks in VMs need 40/);
+  await assert.rejects(s.use(), /only 30 GB are free on the disk, and checks in VMs need 40.*--vm-free-disk/);
+});
+
+test("AC7 layers: the base of another project stays while a layer on it is in use", async () => {
+  let free = 100;
+  const s = await setup(PROJECT, { diskGb: () => free }), other = await setup(PROJECT, { home: s.home });
+  await (await other.check("1", "t1", "x")).release();
+  const held = await other.use({ task: "t1" }), { file } = layersOf(other.ctx, other.repo), base = () => JSON.parse(readFileSync(file, "utf8")).items.find((/** @type {any} */ i) => i.kind === "base");
+  assert.equal(held.layer.kind, "task");
+  free = 5;
+  await assert.rejects(s.use(), /only 5 GB are free/);
+  assert.ok(!base().old, "its next job need not build a new one on a full disk");
+  const state = JSON.parse(readFileSync(file, "utf8"));
+  for (const i of state.items) i.usedAt = 1;
+  writeFileSync(file, JSON.stringify(state));
+  await sweepLayers(s.ctx, s.repo);
+  assert.ok(!base().old, "also when it is idle itself");
+  await held.release();
 });
 
 test("layers: what all of them take of the disk, each part once", async () => {

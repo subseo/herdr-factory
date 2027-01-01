@@ -65,7 +65,7 @@ export async function mainConfigAt(ctx, cwd, main) {
  */
 export async function vmOfJob(ctx, { dir, main, config, job }) {
   const began = async () => {
-    const base = await ctx.run("git", ["merge-base", String(main?.mainBranch), "HEAD"], { cwd: dir });
+    const base = await ctx.run("git", ["merge-base", `refs/heads/${main?.mainBranch}`, "HEAD"], { cwd: dir });
     return base.code === 0 ? (await mainConfigAt(ctx, dir, base.stdout.trim()))?.vm : null;
   };
   // Off counts at once, also for open jobs. Only a job that turns them on itself has to show that its checks run there.

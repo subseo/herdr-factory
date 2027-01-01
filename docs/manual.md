@@ -1371,7 +1371,7 @@ machine instead, because green would mean something else there.
 so it compiles only what changed. A `--full` check always starts from the base and runs every `setup`; the other checks run one again when its command, a lockfile or manifest of its component, or a file the command names has changed.
 These states are called layers; they lie in `~/.microsandbox`, share most of their space, and go with their task, their job, or when a
 newer base replaces them. Each stands on the one before and keeps what was written there, so a layer that takes more than twice the space of the base is not built on: the next check starts from the base. `factory vm` lists them, `factory vm build` makes a new base, `factory vm clean` removes all of this project but those in use.
-Each check also removes layers of repos that are gone, and of other projects what nobody used for 3 days (never their base). It wants 20 GB of free disk before it starts (`minFreeDiskGb`), and takes unused layers of other projects before it stops for want of it.
+Each check also removes layers of repos that are gone, and of other projects what nobody used for 3 days. It wants 20 GB of free disk before it starts (`minFreeDiskGb`), and takes unused layers of other projects before it stops for want of it.
 When less than 5 GB are free while a VM runs, its run ends with exit 3: that is no red step.
 
 **One check**

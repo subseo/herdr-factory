@@ -96,7 +96,9 @@ async function removeLayers(ctx, names) {
 /** Removes the layers that are over, and those `also` names when nobody uses them. @param {Ctx} ctx @param {string} repo @param {(item: Item) => boolean} [also] */
 async function collect(ctx, repo, also = () => false) {
   const over = await inState(ctx, repo, (state) => {
-    const over = state.items.filter((i) => !i.users.length && (isOver(i, state.items) || also(i)));
+    const all = state.items.filter((i) => !i.users.length && (isOver(i, state.items) || also(i)));
+    // msb keeps a base another layer stands on: given up now it would free nothing, and the next check would build a new one.
+    const over = all.filter((i) => i.old || i.kind !== "base" || !state.items.some((o) => o.base === i.name && !all.includes(o) && o !== i));
     // From here on nobody takes them; one that is killed now leaves them to the next look.
     for (const i of over) i.old = true;
     return over.map((i) => i.name);
@@ -182,7 +184,7 @@ async function assertDisk(ctx, repo) {
     await collect(ctx, other.repo, which).catch(() => {});
   }
   const left = await free();
-  if (left < least) throw new FactoryError(`only ${Math.floor(left)} GB are free on the disk, and checks in VMs need ${least}: make room (factory cleanup, or factory vm clean), then run the command again`, 3);
+  if (left < least) throw new FactoryError(`only ${Math.floor(left)} GB are free on the disk, and checks in VMs need ${least} (factory settings --vm-free-disk): make room (factory cleanup, or factory vm clean), then run the command again`, 3);
 }
 
 /** Once nobody could say what a layer takes of the disk: without that it could grow without end. @param {Ctx} ctx @param {string} repo @param {string} system */

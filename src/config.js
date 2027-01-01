@@ -351,12 +351,12 @@ export function weakenedChecks(main, job) {
     if (missing(c.gate, j.gate)) out.push(`components.${name}.gate`);
     if (missing(c.paths, j.paths)) out.push(`components.${name}.paths`);
   }
-  // What is in the VMs decides what a green step means. network, user and env count only from main (jobVm), but the merge makes the job's main's;
+  // What is in the VMs decides what a green step means. network, user, env and buildSize count only from main (jobVm), but the merge makes the job's main's;
   // and what is written while it is off counts as soon as somebody turns it on.
   const vm = main.vm ?? main.vmOff, own = job.vm ?? job.vmOff;
   if (main.vm && !job.vm) out.push("vm removed");
   else if (own && (!vm || (!main.vm && job.vm))) out.push("vm");
-  else if (own) for (const key of /** @type {const} */ (["image", "setup", "start", "network", "user", "env", "diskGb"]))
+  else if (own) for (const key of /** @type {const} */ (["image", "setup", "start", "network", "user", "env", "diskGb", "buildSize"]))
     if (JSON.stringify(vm?.[key]) !== JSON.stringify(own[key])) out.push(`vm.${key}`);
   if (main.live.vm !== job.live.vm) out.push("live.vm");
   if (main.mainBranch !== job.mainBranch) out.push("mainBranch");

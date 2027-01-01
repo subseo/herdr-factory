@@ -193,3 +193,10 @@ test("AC3 main turns vm off: a job that had it from there runs on this machine a
   const nets = msb.calls().slice(from).filter((a) => a[0] === "create").map((a) => a[a.indexOf("--net") + 1]);
   assert.equal(nets.at(-1), "none", "main's network, also while it is off");
 });
+
+test("a tag that is called as the main branch changes nothing for a job that turned vm off", async () => {
+  const s = await vmJob(core({}));
+  commit(s.jobWt, { "factory/project.json": JSON.stringify({ ...core({}), vm: undefined }) });
+  git(s.repo, "tag", "main", git(s.repo, "commit-tree", "-m", "x", git(s.repo, "write-tree").trim()).trim());
+  assert.match((await run(s, ["check", "001-export"], 3)).r.error, /has turned `vm` off/);
+});

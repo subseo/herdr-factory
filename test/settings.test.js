@@ -648,6 +648,15 @@ test("AC1 --vm-cores, --vm-memory and --vm-free-disk write what the VMs may use,
   assert.deepEqual(s.saved(), { resume: true, other: 1 });
 });
 
+test("AC1 a setting that is made while pi-code installs is kept", async () => {
+  const s = setup({ settings: { other: 1 }, pi: { install: () => {
+    writeFileSync(s.file, JSON.stringify({ other: 1, vm: { cores: 10 } }));
+    return { code: 0, stdout: "", stderr: "" };
+  } } });
+  assert.equal(await main(["settings", "--pi", "on"], s.c), 0);
+  assert.deepEqual(s.saved(), { other: 1, vm: { cores: 10 }, pi: true, piCodeByFactory: true });
+});
+
 test("AC1 --vm-…: what the machine does not have, or is too little for a small VM, is exit 2 and writes nothing", async () => {
   const s = setup();
   for (const args of [["--vm-cores", "1"], ["--vm-cores", "25"], ["--vm-cores", "x"], ["--vm-memory", "3"], ["--vm-memory", "63"], ["--vm-free-disk", "9"], ["--vm-cores", "4", "--resume", "on"], ["--vm-cores", "4", "--vm-memory", "8"]])
