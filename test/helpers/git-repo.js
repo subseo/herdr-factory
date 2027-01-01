@@ -36,7 +36,7 @@ export async function makeRepo(name = "my repo", files = { "README.md": "hi\n" }
  */
 export function addBareRemote(repo, name = "origin") {
   const bare = join(mkdtempSync(join(tmpdir(), "fx-bare-")), `${name}.git`);
-  execFileSync("git", ["init", "-q", "--bare", bare]);
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", bare]);
   git(repo, "remote", "add", name, bare);
   return bare;
 }
