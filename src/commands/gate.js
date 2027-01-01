@@ -21,6 +21,7 @@ import { FactoryError } from "../errors.js";
 import { exists, readJson, readText, writeTextAtomic } from "../files.js";
 import { jobMeta } from "../job-meta.js";
 import { componentsFor, diffChoice } from "../affected.js";
+import { lookFiles, markLook } from "../look.js";
 import { approvalDrift, closingCheck, invalidDecisions, readFindings } from "../findings.js";
 import { changedFiles, dirtyFiles, git, headSha, jobPaths, mainSha, repoRoot, untrackedFiles, workingChanges, worktreeBase } from "../repo.js";
 import { verdictOf } from "../review-files.js";
@@ -38,12 +39,17 @@ const CODEX_OFF_NOTE = "Codex was switched off for this job: no second opinion";
 /**
  * The gate's result: on the board with HEAD, and as decision.md. gate-decision.md (this file moved aside by
  * factory agent start approver) goes first, so a decision.md beside it is always the approver's.
- * @param {string} repo @param {string} id @param {string} dir the job folder @param {string} head @param {string} decision
+ * @param {import("../ctx.js").Ctx} ctx @param {string} repo @param {string} id @param {string} dir the job folder @param {string} head @param {string} decision
  */
-async function pass(repo, id, dir, head, decision) {
+async function pass(ctx, repo, id, dir, head, decision) {
+  const board = await readBoard(repo), look = await lookFiles(ctx, repo, board, findJob(board, id));
   await rm(join(dir, "gate-decision.md"), { force: true });
   await writeTextAtomic(join(dir, "decision.md"), decision);
-  await updateBoard(repo, (b) => { findJob(b, id).gatePassed = head; });
+  await updateBoard(repo, (b) => {
+    const job = findJob(b, id);
+    job.gatePassed = head;
+    markLook(job, look);
+  });
 }
 
 /** The rounds the board has picks for, ascending (keys "1", "2", …; anything else ignored).
@@ -129,7 +135,7 @@ async function noFixGate(ctx, repo, id, jp, main) {
   ...dirty.length ? [`the job worktree has uncommitted changes: ${dirty.join(", ")}`] : []];
   if (problems.length) return { code: 3, data: { ok: false, noFix: true, problems }, text: [`gate: not yet (${problems.length})`, ...problems.map((p) => `  - ${p}`)].join("\n") };
   const decision = "VERDICT: APPROVE\n\nGate: diagnosis only, the human wants no fix – no change, so no check and no review round.\n";
-  await pass(repo, id, jp.dir, await headSha(ctx, jp.worktree), decision);
+  await pass(ctx, repo, id, jp.dir, await headSha(ctx, jp.worktree), decision);
   return { data: { ok: true, decision, noFix: true }, text: "gate: APPROVE (diagnosis only) – decision.md written" };
 }
 
@@ -151,7 +157,7 @@ async function auditOnlyGate(ctx, repo, id, jp, size, mainBranch, findings, code
   const count = (/** @type {string} */ d) => (findings ?? []).filter((f) => f.decision === d).length;
   const decision = `VERDICT: APPROVE\n\nGate (size ${size}): audit only: ${count("backlog")} to the backlog, ${count("drop")} dropped`
     + ` – no change against ${mainBranch}, so no check and no review round.\n${codexOff ? `\nNote: ${CODEX_OFF_NOTE}.\n` : ""}`;
-  await pass(repo, id, jp.dir, await headSha(ctx, jp.worktree), decision);
+  await pass(ctx, repo, id, jp.dir, await headSha(ctx, jp.worktree), decision);
   return { data: { ok: true, size, decision, auditOnly: true }, text: "gate: APPROVE (audit only) – decision.md written" };
 }
 
@@ -335,7 +341,7 @@ register("gate", {
         + `${left.length ? "it stays out of the merge – " : ""}add it to .gitignore in a later job`] : []];
     const decision = `VERDICT: APPROVE\n\nGate (size ${size}): ${checkLine}, round ${round}: ${verdicts.join(", ")}${fixed}.\n`
       + notes.map((n) => `\nNote: ${n}.\n`).join("");
-    await pass(repo, id, jp.dir, head, decision);
+    await pass(ctx, repo, id, jp.dir, head, decision);
     return { data: { ok: true, size, decision, notes, ...(review ? { closed } : {}) },
       text: [`gate: APPROVE (size ${size}) – decision.md written`, ...notes.map((n) => `  note: ${n}`)].join("\n") };
   },

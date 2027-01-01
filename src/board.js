@@ -99,6 +99,8 @@ import { withLock } from "./lock.js";
  * @property {string} [mergedAt] ISO time of factory merge; missing in jobs merged before 0.40.0
  * @property {import("./mode.js").Mode} [mode] how the human worked when it started (src/mode.js): a looser mode later changes nothing about it. Missing: started by an older factory
  * @property {true} [fullCheck] the human wants everything checked before its merge: set only by factory job full (manager only)
+ * @property {true} [lookDue] it changed what somebody sees and the human has not looked at it (src/look.js): set by factory gate and factory hold. Still there after the merge: the release names it
+ * @property {string} [lookedAt] the commit the human saw in the manual check and approved: set only by factory approve, removed by rework
  * @property {true} [repair] it repairs the staging branch: it merges while that is red, with a check of everything. Set by factory job new --repair (manager only)
  * @property {string[]} [heldMessages] what other commands wanted to tell the lead while the job was paused; factory job start sends them
  */

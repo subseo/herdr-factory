@@ -48,8 +48,10 @@ export async function releaseText(ctx, repo, board, release) {
     const job = board.jobs.find((j) => j.id === id), dir = `factory/history/${id}`, spec = await fileAt(ctx, repo, sha, `${dir}/spec.md`);
     jobs.push(`${id}: ${plain(job?.feature ?? /^# (.+)$/m.exec(spec)?.[1] ?? "")}`);
     for (const key of job?.approvedCheckChanges ?? []) approved.push(`${id}: ${plain(key)}`);
-    byHand.push(...spec.split("\n").filter((l) => /\[manual\]/i.test(l)).map((l) => `${id}: ${plain(l.replace(/^[\s*-]+/, ""))}`),
-      ...manualLines(await fileAt(ctx, repo, sha, `${dir}/decision.md`)).map((l) => `${id}: ${plain(l)}`));
+    const steps = manualLines(await fileAt(ctx, repo, sha, `${dir}/decision.md`)), looked = typeof job?.lookedAt === "string";
+    // What they have tried by hand is no news; a manual criterion nobody showed them still is.
+    if (!looked || !steps.length) byHand.push(...spec.split("\n").filter((l) => /\[manual\]/i.test(l)).map((l) => `${id}: ${plain(l.replace(/^[\s*-]+/, ""))}`));
+    if (!looked) byHand.push(...job?.lookDue ? [`${id}: what it changed in the app, which nobody has looked at`] : [], ...steps.map((l) => `${id}: ${plain(l)}`));
   }
   const before = new Set(await doneCaps(ctx, repo, base)), caps = (await doneCaps(ctx, repo, sha)).filter((c) => !before.has(c)).map(plain);
   const ran = (release.steps ?? []).map((st) => `${plain(st.name)}: ${st.code === 0 ? "green" : "red"}${typeof st.seconds === "number" ? `, ${st.seconds < 60 ? "under 1" : Math.round(st.seconds / 60)} min` : ""}`);

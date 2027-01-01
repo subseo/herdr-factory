@@ -198,7 +198,7 @@ async function jobQuestion(ctx, repo, board, job, now, start) {
     const run = start ? [/** @type {Link} */ ({ label: "start the app", kind: "run", target: `factory app ${id}` })] : [];
     return make("manual", "Manual check", [plain("Approve"), withNote("Rework")],
       [...run, ...await fileLinks([decisionPath]), ...((await lstat(worktree).catch(() => null))?.isDirectory() ? [fileLink(worktree)] : [])],
-      [decisionPath], { steps: manualSteps(decisionText), ...(start ? { code: start } : {}) });
+      [decisionPath], { steps: manualSteps(decisionText), ...(start ? { code: start } : {}), ...(job.lookDue ? { body: `${job.feature}\nit changed what the app shows: look at that` } : {}) });
   }
   if (why === "escalate") {
     const keys = job.escalatedCheckChanges ?? [];

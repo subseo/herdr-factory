@@ -8,6 +8,7 @@ import { register } from "../cli.js";
 import { readBoard, updateBoard } from "../board.js";
 import { loadConfig } from "../config.js";
 import { FactoryError } from "../errors.js";
+import { goneLine, letLooksGo } from "../look.js";
 import { cut, readCommittedText, readText, writeTextAtomic } from "../files.js";
 import { LATER, addLater, isFlaky, itemFiles, parseLater, toLater, trackedFiles, writeLater } from "../later.js";
 import { assertManager } from "../manager.js";
@@ -216,8 +217,9 @@ register("auto", {
       if (b.night && !b.night.ended) b.night.autoBefore = b.auto;
     });
     // It also reminds the manager of the autopilot's next step, so it must run before the first job does.
-    const noWatch = b.auto.on ? await startWatch(ctx, repo) : null;
-    return { data: { ...autoState(b, ctx.now()), ...(noWatch ? { warnings: [noWatch] } : {}) }, text: [autoText(b.auto), ...(noWatch ? [noWatch] : [])].join("\n") };
+    const noWatch = b.auto.on ? await startWatch(ctx, repo) : null, { gone, warnings } = await letLooksGo(ctx, repo);
+    if (noWatch) warnings.unshift(noWatch);
+    return { data: { ...autoState(b, ctx.now()), ...(gone.length ? { gone } : {}), ...(warnings.length ? { warnings } : {}) }, text: [autoText(b.auto), ...goneLine(gone), ...warnings].join("\n") };
   },
 });
 
