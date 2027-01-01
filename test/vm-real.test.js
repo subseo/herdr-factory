@@ -5,6 +5,9 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeCtx } from "./helpers/fake-ctx.js";
+import { validateConfig } from "../src/config.js";
+import { vmFor } from "../src/detect/vm.js";
+import { makeRepo } from "./helpers/git-repo.js";
 import { createVm, layerKb, listLayers, newVmName, removeLayer, removeVm, runInVm, saveLayer, vmReady } from "../src/vm.js";
 
 test("vm, for real: an image, a command, a layer, a VM from it, and nothing left", { skip: process.env.FACTORY_REAL_MSB !== "1" }, async () => {
@@ -43,4 +46,31 @@ test("vm, for real: an image, a command, a layer, a VM from it, and nothing left
     for (const name of [upper, layer]) assert.equal(await removeLayer(ctx, name), true);
   }
   assert.deepEqual((await listLayers(ctx))?.filter((l) => l.startsWith(`fx-${id}`)), []);
+});
+
+test("vm, for real: containers with what factory vm init writes, also in a VM from a saved disk", { skip: process.env.FACTORY_REAL_MSB !== "1" }, async () => {
+  const home = mkdtempSync(join(tmpdir(), "fx-home-")), src = join(home, "src"), objects = join(home, "objects"), IMAGE = "docker.io/library/alpine:3.22";
+  for (const d of [src, objects]) mkdirSync(d);
+  process.env.FAKE_MSB = "the real one";
+  const ctx = fakeCtx({ cwd: home, home }), repo = await makeRepo("containers", { "compose.yaml": "services: {}\n" });
+  const { vm } = await vmFor(ctx, repo, validateConfig({ version: 1, components: { app: { paths: ["**"], test: "docker compose up" } } }));
+  const opts = { cores: 2, memoryGb: 4, minutes: 9, network: /** @type {const} */ ("public"), src, objects }, id = "0000beef", one = newVmName(id), two = newVmName(id), layer = `fx-${id}-l3333333333`;
+  const run = async (/** @type {string} */ name, /** @type {string} */ command, root = true) => {
+    const r = await runInVm(ctx, name, command, { root, cwd: "/", timeoutMs: 5 * 60_000 });
+    assert.equal(r.code, 0, `${command}\n${r.stdout.slice(-500)}${r.stderr.slice(-500)}`);
+    return r.stdout;
+  };
+  const start = String(vm.start?.[0]), names = `podman network create n; podman run -d --name a --network n ${IMAGE} sleep 60; podman run --rm --network n ${IMAGE} ping -c1 a; podman rm -f -t0 a; podman network rm n`;
+  await vmReady(ctx);
+  try {
+    await createVm(ctx, { name: one, from: { image: vm.image, diskGb: 10 }, ...opts });
+    for (const command of ["useradd -m -d /fx/home -u 1000 factory", ...vm.setup, `env -u CONTAINER_HOST podman pull -q ${IMAGE}`, start]) await run(one, command);
+    await saveLayer(ctx, one, layer);
+    await createVm(ctx, { name: two, from: { layer }, ...opts });
+    await run(two, start);
+    for (const name of [one, two]) assert.match(await run(name, names, false), /1 packets received/);
+  } finally {
+    for (const name of [one, two]) await removeVm(ctx, name);
+    assert.equal(await removeLayer(ctx, layer), true);
+  }
 });

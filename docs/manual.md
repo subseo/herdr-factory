@@ -1356,10 +1356,18 @@ You need [microsandbox](https://docs.microsandbox.dev) 0.8 (`msb`; the factory n
 **Move a project over**
 1. `factory vm init` writes `vm` into `factory/project.json`, from the stack it finds (Rust, Node with pnpm and Playwright, Python, Go, containers), and commits it. It is still off.
 2. `factory vm try` runs every step of the main branch in VMs, as a `--full` check would, and says what is red there. Mostly a tool is missing, or the image has another version of it than your machine (`shellcheck`, a linter): add its installation, with the version you need, to `vm.setup`, commit, try again. `init` writes `debian:trixie`; when the tests rely on your distribution (its `sh`, its version of `bash`), set `vm.image` to the same one, such as `fedora:43`, and install its packages in `vm.setup` instead.
+   Containers run with Podman in the VM: `init` writes what it needs, and a service that does not answer makes `vm.start` red, with its log. Images that every run needs belong in `vm.setup`: `env -u CONTAINER_HOST podman pull <image>`.
+   When a longer command hides your `cargo test` (`sh scripts/select.sh || cargo test`), nothing is compiled ahead and each test VM compiles everything: `init`, `try` and `factory doctor` name the component, and `components.<name>.build` is the answer.
 3. `factory vm on`. From then on every check of the project runs in VMs. An open job goes on on the machine until it has main in its branch (`factory job rebase <job>`); its checks say so.
 
 `factory init` does step 1 in a new project when `msb` and KVM are there. `factory vm off` goes back, at once and also for open jobs: their checks run on your machine and say so. Without `msb` or KVM a check of a project whose `vm` is on stops with exit 3 and says what helps: it never runs on the
 machine instead, because green would mean something else there.
+
+**Containers in a VM.** `factory vm init` writes this as `vm.start` when it finds Docker, Podman or testcontainers, and installs `podman nftables aardvark-dns`. A project whose `vm` is older than 0.49.1 needs it by hand:
+
+```sh
+rm -rf /run/podman.sock /run/containers /run/libpod; (env -u CONTAINER_HOST podman system service -t 0 unix:///run/podman.sock >/var/log/podman.log 2>&1 &); for i in $(seq 100); do podman --url unix:///run/podman.sock info >/dev/null 2>&1 && chmod 666 /run/podman.sock && exit 0; sleep 0.1; done; cat /var/log/podman.log; exit 1
+```
 
 **What runs where**
 

@@ -5,7 +5,7 @@ import { readBoard } from "../board.js";
 import { BIG_GUIDE, biggestSections } from "../guide-brief.js";
 import { register, VERSION } from "../cli.js";
 import { CODEX_TRUST_SHOWN, codexConfigPath, codexTrust } from "../codex-trust.js";
-import { isManifest, loadConfig, validateConfig } from "../config.js";
+import { coldTests, isManifest, loadConfig, validateConfig } from "../config.js";
 import { cut, exists, oneLine, readJson, readPlainText, readText } from "../files.js";
 import { gitVersionProblem, MIN_GIT } from "../git-version.js";
 import { codexHookGaps, foreignCodexHooks } from "../kit/codex-hooks.js";
@@ -115,6 +115,8 @@ async function vmChecks(ctx, config, repo, check, hints) {
   const plain = validateConfig({ version: 1 }), idle = [...config.minFreeGb !== plain.minFreeGb ? ["minFreeGb"] : [], ...config.tempInRam !== plain.tempInRam ? ["tempInRam"] : [], ...config.maxChecks !== undefined ? ["maxChecks"] : [],
     ...Object.entries(config.queues).flatMap(([name, q]) => q.slots !== plain.queues[/** @type {keyof typeof plain.queues} */ (name)].slots ? [`queues.${name}.slots`] : [])];
   if (idle.length) hints.push(`hint: ${idle.join(", ")} in factory/project.json ${idle.length === 1 ? "has" : "have"} no effect on checks in VMs: ~/.config/factory/settings.json limits all VMs ("vm": {"cores": n, "memoryGb": n})`);
+  const cold = coldTests(config);
+  if (cold) hints.push(`hint: ${cold}`);
   const sizes = missingSizes(raw, await measuredSizes(ctx, repo, config));
   if (sizes.length) hints.push(`hint: the runs of ${sizes.length} step${sizes.length === 1 ? "" : "s"} say which size of VM fits: run factory config --size auto`);
 }

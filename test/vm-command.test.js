@@ -65,10 +65,25 @@ test("AC17 Python, Go and containers; nothing of a version file gets into a comm
   const go = await (await project({ "go.mod": "module x\n\ngo 1.24\n\nrequire github.com/testcontainers/testcontainers-go v0.40\n" }, { app: { paths: ["**"], test: "go test ./..." } })).found();
   assert.match(all(go), /go1\.24\.0\.linux/);
   assert.match(all(go), /apt-get install .* podman/);
-  assert.match(go.vm.start?.[0] ?? "", /podman system service .*chmod 666/);
+  assert.match(all(go), /apt-get install .* podman nftables aardvark-dns/);
+  // Podman with CONTAINER_HOST is a client and starts no service; what a saved disk still has in /run is of a service that ended.
+  assert.match(go.vm.start?.[0] ?? "", /^rm -rf \/run\/podman\.sock .*env -u CONTAINER_HOST podman system service .* info .*chmod 666/);
+  assert.match(go.notes.join("\n"), /env -u CONTAINER_HOST podman pull <image>/);
   const bad = await (await project({ "rust-toolchain": "x;reboot\n", "Cargo.toml": "[package]\n", "package.json": JSON.stringify({ packageManager: "pnpm@1;reboot" }) }, { a: { paths: ["**"], test: "pnpm test" } })).found();
   assert.doesNotMatch(all(bad), /reboot/);
   validateConfig({ version: 1, vm: bad.vm });
+});
+
+test("a test step with cargo test inside a longer command has no warm build: init, try and doctor say what to set", async () => {
+  const wrapped = { paths: ["**"], test: "true || { cargo test --workspace; }" }, told = /core: .*components\.<name>\.build/;
+  const s = await project({ "src/a.ts": "a\n" }, { core: wrapped, simple: { paths: ["x/**"], test: "cargo test -p x" }, ready: { ...wrapped, build: "true" }, web: { paths: ["y/**"], test: "pnpm test" } });
+  assert.match((await s.found()).notes.join("\n"), told);
+  assert.doesNotMatch((await s.found()).notes.join("\n"), /simple|ready|web/);
+  const t = await project({ "src/a.ts": "a\n" }, { core: wrapped }, { vm: { image: "debian:trixie" } });
+  assert.match(await t.text(["vm", "try"], 0), told);
+  assert.match((await t.run(["doctor"], 3)).hints.join("\n"), told);
+  const plain = await project({ "src/a.ts": "a\n" }, { core: { paths: ["**"], test: "true" } }, { vm: { image: "debian:trixie" } });
+  assert.doesNotMatch((await plain.run(["doctor"], 3)).hints.join("\n"), /warm build/);
 });
 
 const SMALL = { core: { paths: ["src/**"], gate: ["true"], test: "test -f src/a.ts" }, ui: { paths: ["ui/**"], setup: "true", test: "test -f ui/tool" } };
