@@ -21,8 +21,7 @@ import { shWord } from "../send.js";
 import { duration, measuredSteps, MIN_RUNS, missingQueues } from "../step-queue.js";
 import { measuredSizes, missingSizes } from "../step-size.js";
 import { vmProblem } from "../vm.js";
-import { MIN_DISK_GB } from "../vm-layers.js";
-import { machineShare } from "../vm-pool.js";
+import { vmOfMachine } from "../vm-pool.js";
 import { tempHint } from "../temp-folder.js";
 import { spentHints } from "../time-spent.js";
 import { readSettingsAndHints } from "../user-settings.js";
@@ -104,9 +103,9 @@ async function vmChecks(ctx, config, repo, check, hints) {
     return;
   }
   const free = await ctx.freeDiskGb(ctx.home);
-  const share = await machineShare(ctx).catch((e) => /** @type {Error} */ (e).message);
-  check(typeof share === "string" ? "microVMs" : `microVMs (${share.cores} cores, ${share.memoryGb} GB)`, !why && typeof share !== "string" && (free ?? MIN_DISK_GB) >= MIN_DISK_GB,
-    why ?? (typeof share === "string" ? share : `only ${Math.floor(free ?? 0)} GB are free on the disk: checks in VMs stop below ${MIN_DISK_GB} (factory cleanup, factory vm clean)`));
+  const share = await vmOfMachine(ctx).catch((e) => /** @type {Error} */ (e).message);
+  check(typeof share === "string" ? "microVMs" : `microVMs (${share.cores} cores, ${share.memoryGb} GB)`, !why && typeof share !== "string" && (free ?? Infinity) >= share.minFreeDiskGb,
+    why ?? (typeof share === "string" ? share : `only ${Math.floor(free ?? 0)} GB are free on the disk: checks in VMs stop below ${share.minFreeDiskGb} (factory cleanup, factory vm clean)`));
   if (why) return;
   const { code, stdout } = await ctx.run("stat", ["-f", "-c", "%T", ctx.home]), disk = stdout.trim();
   if (code === 0 && disk && !COW.includes(disk)) hints.push(`hint: ${oneLine(disk)} cannot copy a disk without its content (btrfs, XFS and APFS can): each start of a VM takes longer and more space`);

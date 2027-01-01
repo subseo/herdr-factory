@@ -57,16 +57,24 @@ export async function mainConfigAt(ctx, cwd, main) {
 }
 
 /**
- * The VMs of a job's checks (jobVm); null: they run on this machine, because main has none, or the branch is older than main's. A worktree that has
+ * The VMs of a job's checks (jobVm); null: they run on this machine, because main has none, or has turned them off, or the branch is older than main's. A worktree that has
  * turned main's off itself gets exit 3 until the human has approved that: nothing runs on this machine that was meant for a VM.
  * @param {import("./ctx.js").Ctx} ctx
  * @param {{dir: string, main: ProjectConfig|null, config: ProjectConfig, job: import("./board.js").Job}} of `dir`: the checked worktree; `main`: REPO's config, null: nobody can read it
  * @returns {Promise<import("./config.js").VmSettings|null>}
  */
 export async function vmOfJob(ctx, { dir, main, config, job }) {
+  const began = async () => {
+    const base = await ctx.run("git", ["merge-base", String(main?.mainBranch), "HEAD"], { cwd: dir });
+    return base.code === 0 ? (await mainConfigAt(ctx, dir, base.stdout.trim()))?.vm : null;
+  };
+  // Off counts at once, also for open jobs. Only a job that turns them on itself has to show that its checks run there.
+  if (config.vm && main?.vmOff && await began()) {
+    ctx.err("the main branch has turned `vm` off since this branch began: this runs on this machine itself");
+    return null;
+  }
   if (config.vm || !main?.vm) return jobVm(main, config);
-  const base = await ctx.run("git", ["merge-base", main.mainBranch, "HEAD"], { cwd: dir });
-  if (base.code === 0 && (await mainConfigAt(ctx, dir, base.stdout.trim()))?.vm && !job.approvedCheckChanges?.includes("vm removed"))
+  if (await began() && !job.approvedCheckChanges?.includes("vm removed"))
     throw new FactoryError("factory/project.json in this worktree has turned `vm` off, and in the main branch it is on: put it back as it is there. A tool that is missing in the VM goes into vm.setup; only the human moves checks back to this machine", 3);
   ctx.err("this branch is older than the main branch's `vm`: this runs on this machine itself until the branch has main in it (factory job rebase)");
   return null;

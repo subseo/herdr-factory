@@ -119,7 +119,7 @@ export async function runRunner(ctx, repo) {
   const runJob = async (job) => {
     const jp = jobPaths(repo, await worktreeBase(ctx, repo), job.id), left = await leftOut(jp.dir);
     if (!left.size || !await exists(jp.worktree) || await mergeOpen(ctx, jp.worktree)) return false;
-    const main = await loadConfig(repo), vm = jobVm(main, await loadJobConfig(repo, jp.worktree));
+    const main = await loadConfig(repo), vm = main.vm && jobVm(main, await loadJobConfig(repo, jp.worktree));
     if (!vm) return false;
     const before = await runnerFound(jp.dir), key = (/** @type {OnFiles} */ s) => JSON.stringify([job.id, s.key, s.files]);
     const signal = way.signal;

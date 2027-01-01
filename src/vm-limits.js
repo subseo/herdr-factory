@@ -1,6 +1,7 @@
 // What a run in a VM used, and when it is ended. Everything is read inside the VM: the CPU time of its cores, how long they waited for one of this
 // machine, its memory without what is only cached files, and whether something was killed because there was none left. So a busy machine neither
 // ends a run nor makes it look slow: it counts what the run used, not how long it took.
+import { FactoryError } from "./errors.js";
 import { runInVm } from "./vm.js";
 import { GaveWay } from "./vm-pool.js";
 
@@ -85,6 +86,32 @@ export async function withLimits(ctx, name, { cores, minutes, clockMs = longest(
   await look();
   const why = ended.timedOut ? "clock" : ended.code === 125 ? limit : null;
   return { ...ended, ...(why ? { code: 124, timedOut: true, limit: why } : {}), ...useOf(samples) };
+}
+
+/** Less free disk than this on this machine, and what runs in a VM ends: else everything on the machine stands still. */
+const STOP_GB = 5;
+
+/**
+ * Ends what runs in a VM before this machine's disk is full. That says nothing about the code, so it is an error (exit 3), not a red step.
+ * @template {{code: number}} T @param {Ctx} ctx @param {Promise<unknown>|undefined} endWhen what else ends it @param {(endWhen: Promise<unknown>) => Promise<T>} run @returns {Promise<T>}
+ */
+export async function withSpace(ctx, endWhen, run) {
+  /** @type {number|null} */
+  let left = null;
+  /** @type {() => void} */
+  let end = () => {};
+  const isFull = /** @type {Promise<void>} */ (new Promise((resolve) => { end = resolve; }));
+  const stop = ctx.every(LOOK_MS, async () => {
+    const free = await ctx.freeDiskGb(ctx.home);
+    if (left !== null || free === null || free >= STOP_GB) return;
+    left = free;
+    end();
+  });
+  /** @type {T} */
+  let ended;
+  try { ended = await run(endWhen ? Promise.race([endWhen, isFull]) : isFull); } finally { stop(); }
+  if (left !== null && ended.code === 125) throw new FactoryError(`only ${Math.floor(left)} GB are free on this machine's disk, so the run in the VM was ended: make room (factory cleanup, or factory vm clean), then run the command again`, 3);
+  return ended;
 }
 
 /** Why a run was ended, for a line of text. @param {{limit?: unknown, cores?: number}} run @param {number} minutes @param {boolean} [together] the minutes were for several runs */

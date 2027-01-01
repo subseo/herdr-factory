@@ -1,7 +1,7 @@
 // src/vm-layers.js: the snapshots checks start from.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { validateConfig } from "../src/config.js";
@@ -9,15 +9,14 @@ import { FactoryError } from "../src/errors.js";
 import { fakeCtx } from "./helpers/fake-ctx.js";
 import { commit, git, makeRepo } from "./helpers/git-repo.js";
 import { installMsb } from "./helpers/vm-setup.js";
-import { allLayers, layersOf, dropLayers, keepLayer, sweepLayers, useLayer } from "../src/vm-layers.js";
+import { allLayers, layersOf, dropLayers, keepLayer, layersGb, sweepLayers, useLayer } from "../src/vm-layers.js";
 import { createVm, newVmName, removeVm, runInVm } from "../src/vm.js";
 
 const msb = installMsb();
 const PROJECT = { version: 1, vm: { image: "debian:trixie", setup: ["echo tools >> /fx/tools"], diskGb: 20 },
   components: { core: { paths: ["src/**", "package-lock.json"], setup: "echo setup >> /fx/work/setup.log", build: "cat src/a.js >> /fx/work/build.log", test: "true" } } };
-/** @param {object} [project] @param {{diskGb?: () => number|null}} [opts] */
-async function setup(project = PROJECT, opts = {}) {
-  const home = mkdtempSync(join(tmpdir(), "fx-home-"));
+/** @param {object} [project] @param {{home?: string, diskGb?: () => number|null}} [opts] */
+async function setup(project = PROJECT, { home = mkdtempSync(join(tmpdir(), "fx-home-")), ...opts } = {}) {
   const repo = await makeRepo("my repo", { "factory/project.json": JSON.stringify(project), "src/a.js": "a\n", "package-lock.json": "1\n", ".gitignore": "*.log\n" });
   const ctx = fakeCtx({ cwd: repo, home, ...opts }), log = join(home, "x.log");
   ctx.sleep = () => new Promise((r) => { setTimeout(r, 2); });
@@ -200,4 +199,43 @@ test("layers: a full disk stops the build of the base with what to do, and nothi
   finally { msb.free(9_000_000); }
   assert.deepEqual([s.layers(), msb.vms()], [[], []]);
   await (await s.use()).release();
+});
+
+test("AC7 layers: every project's count: those of a repo that is gone go, and idle ones of another", async () => {
+  const s = await setup(), other = await setup(PROJECT, { home: s.home }), gone = await setup(PROJECT, { home: s.home });
+  for (const x of [s, other, gone]) await (await x.check("1", "t1", "x")).release();
+  assert.deepEqual([s, other, gone].map((x) => x.layers().length), [2, 2, 2]);
+  rmSync(gone.repo, { recursive: true });
+  await sweepLayers(s.ctx, s.repo);
+  assert.deepEqual([s, other, gone].map((x) => x.layers().length), [2, 2, 0]);
+  const { file } = layersOf(other.ctx, other.repo), state = JSON.parse(readFileSync(file, "utf8"));
+  for (const i of state.items) i.usedAt = 1;
+  writeFileSync(file, JSON.stringify(state));
+  await sweepLayers(s.ctx, s.repo);
+  assert.deepEqual([s, other].map((x) => x.layers().length), [2, 0]);
+});
+
+test("AC7 layers: a full disk takes those of other projects too before it stops, and nothing once there is room", async () => {
+  let free = () => 100;
+  const s = await setup(PROJECT, { diskGb: () => free() }), other = await setup(PROJECT, { home: s.home });
+  for (const x of [s, other]) await (await x.check("1", "t1", "x")).release();
+  free = () => 15 + 10 * (2 - other.layers().length);
+  await (await s.use()).release();
+  assert.deepEqual([s.layers().length, other.layers().length], [1, 1], "the base of the other one stays");
+  free = () => 15 + 10 * (1 - other.layers().length);
+  await (await s.use()).release();
+  assert.deepEqual([s.layers().length, other.layers().length], [1, 0]);
+  free = () => 30;
+  mkdirSync(join(s.home, ".config/factory"), { recursive: true });
+  writeFileSync(join(s.home, ".config/factory/settings.json"), JSON.stringify({ vm: { minFreeDiskGb: 40 } }));
+  await assert.rejects(s.use(), /only 30 GB are free on the disk, and checks in VMs need 40/);
+});
+
+test("layers: what all of them take of the disk, each part once", async () => {
+  const s = await setup();
+  msb.onDisk(1000 * 2 ** 20);
+  await (await s.use()).release();
+  msb.onDisk(1300 * 2 ** 20);
+  await (await s.check("1", "t1", "x")).release();
+  assert.deepEqual(await layersGb(s.ctx, s.repo), { own: 1300, all: 1300 });
 });

@@ -46,11 +46,13 @@ test("vm: what compiles a component's tests: its build, or for a plain cargo com
 
 test("vm: a job brings its image, setup, start and disk; network, user and variables are main's", () => {
   const main = validateConfig(withVm(VM)), job = validateConfig(withVm({ image: "debian:trixie", network: "all", user: "factory", env: ["SECRET"], buildSize: "small" }));
-  assert.deepEqual(jobVm(main, job), { ...VM, image: "debian:trixie", setup: [], start: [], diskGb: 100, buildSize: "small" });
+  assert.deepEqual(jobVm(main, job), { ...VM, image: "debian:trixie", setup: [], start: [], diskGb: 100 }, "and so is the size of the build VM");
   const none = validateConfig({ version: 1 });
   assert.equal(jobVm(main, none), null);
   assert.deepEqual(jobVm(none, job), { image: "debian:trixie", setup: [], start: [], network: "public", user: "factory", env: [], diskGb: 100, buildSize: "small" }, "main has none: the defaults");
   assert.deepEqual(jobVm(null, job)?.env, []);
+  const off = validateConfig(withVm({ ...VM, on: false }));
+  assert.deepEqual([jobVm(off, job)?.network, jobVm(off, job)?.env], ["off", ["CARGO_TERM_COLOR"]], "also while it is off");
 });
 
 test("vm: a changed one is the human's to approve, and so is another build command", async () => {

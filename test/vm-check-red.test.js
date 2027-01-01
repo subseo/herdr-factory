@@ -1,12 +1,12 @@
 // factory check in microVMs when something is red, over its limit or missing, and what goes with a task.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/cli.js";
 import { layersOf } from "../src/vm-layers.js";
 import { commit, writeFiles } from "./helpers/git-repo.js";
-import { CONFIG, startedJob, patchJob } from "./helpers/job-setup.js";
+import { CONFIG, lastJson, startedJob, patchJob } from "./helpers/job-setup.js";
 import { VM, assertClean, core, msb, starts, step, vmJob } from "./helpers/vm-job.js";
 
 test("AC1 a green, a red and a check over its limit leave no VM, no folder and no room", async () => {
@@ -196,5 +196,15 @@ test("AC1 a VM that msb does not remove at the end of a check keeps its room, an
   msb.fail("");
   commit(s.jobWt, { "src/b.ts": "b\n" });
   await s.check();
+  assertClean(s);
+});
+
+test("AC7 a run ends when the disk of this machine gets full: that is no red step", async () => {
+  const s = await vmJob(core({ test: "touch $HOME/began; sleep 20" })), c = s.ctx();
+  let free = 100;
+  c.freeDiskGb = async () => free;
+  c.every = (_, fn) => { const t = setInterval(() => { if (msb.vms().some((name) => existsSync(msb.file("vms", name, "fx/home/began")))) free = 4; void fn(); }, 20); return () => clearInterval(t); };
+  assert.equal(await main(["check", "001-export", "--json"], c), 3);
+  assert.match(lastJson(c).error, /only 4 GB are free/);
   assertClean(s);
 });

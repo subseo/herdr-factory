@@ -9,7 +9,7 @@ import { oneLine } from "./files.js";
 import { loggedRun } from "./job-command.js";
 import { STEP_ENV } from "./prepare.js";
 import { GUEST, VM_USER, createVm, runInVm } from "./vm.js";
-import { limitText, withLimits } from "./vm-limits.js";
+import { limitText, withLimits, withSpace } from "./vm-limits.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./config.js").VmSettings} VmSettings */
@@ -48,11 +48,11 @@ export const fullText = (vm) => `the disk of the VM is full (${vm.diskGb} GB): r
 export async function vmRun(ctx, name, command, { log, label, vm, root = vm.user === "root", env, limit, ...opts }) {
   if (label !== null) await appendFile(log, `\n$ ${command}  [${label}]\n`);
   let last = "";
-  const run = (/** @type {object} */ limits = {}) => loggedRun(ctx, command, { cwd: GUEST.work, logFile: log, env: { ...guestEnv(ctx, vm), ...env }, ...opts, ...limits }, async (c, o) => {
+  const run = (/** @type {{timeoutMs?: number, endWhen?: Promise<unknown>}} */ limits = {}) => withSpace(ctx, limits.endWhen ?? opts.endWhen, (endWhen) => loggedRun(ctx, command, { cwd: GUEST.work, logFile: log, env: { ...guestEnv(ctx, vm), ...env }, ...opts, ...limits, endWhen }, async (c, o) => {
     const r = await runInVm(ctx, name, c, { ...o, root });
     last = oneLine((r.stderr.trim() || r.stdout.trim()).split("\n").at(-1) ?? "").slice(0, 300);
     return r;
-  });
+  }));
   /** @type {Awaited<ReturnType<typeof run>> & import("./vm-limits.js").Use} */
   const ended = limit ? await withLimits(ctx, name, limit, run) : await run();
   if (ended.limit) await appendFile(log, `# time limit: ended ${limitText({ limit: ended.limit, cores: limit?.cores }, limit?.together ?? limit?.minutes ?? 0, limit?.together !== undefined)}\n`);

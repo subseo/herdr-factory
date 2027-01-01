@@ -57,7 +57,7 @@ export const DEFAULT_STEP_QUEUE = { gate: "short", test: "long", e2e: "long" };
 
 /** @type {Size[]} */
 export const SIZE_KEYS = ["small", "medium", "large"];
-const NETWORKS = ["public", "all", "off"];
+export const NETWORKS = ["public", "all", "off"];
 
 /** In the order the panel shows them. */
 export const REVIEWER_KEYS = ["security", "ux", "ui", "code", "architecture"];
@@ -143,13 +143,13 @@ export function buildsOf({ build, test, e2e }) {
 
 /**
  * The VMs of a job's checks: what is in them comes with the job's code, as its commands do, and needs the human's OK (weakenedChecks). What they
- * reach of this machine and its network is main's alone.
+ * reach of this machine and its network, and how much of it the build takes, is main's alone, also while main has them off.
  * @param {ProjectConfig|null} main @param {ProjectConfig} job @returns {VmSettings|null}
  */
 export function jobVm(main, job) {
   if (!job.vm) return null;
-  const { network, user, env } = main?.vm ?? { network: /** @type {const} */ ("public"), user: /** @type {const} */ ("factory"), env: [] };
-  return { ...job.vm, network, user, env };
+  const { network, user, env, buildSize } = main?.vm ?? main?.vmOff ?? { ...job.vm, network: /** @type {const} */ ("public"), user: /** @type {const} */ ("factory"), env: [] };
+  return { ...job.vm, network, user, env, buildSize };
 }
 
 /** @param {unknown} raw @returns {ProjectConfig} */

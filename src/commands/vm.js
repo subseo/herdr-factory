@@ -62,7 +62,7 @@ async function turn(ctx, repo, on) {
   });
   return { data: { on, commit }, text: !commit ? `the checks of this project run ${on ? "in VMs" : "on this machine"} already: nothing changed`
     : on ? `the checks of this project run in VMs now (${commit.slice(0, 7)}). A job that is open uses them once it has merged main: factory job rebase <job>`
-      : `the checks of this project run on this machine again (${commit.slice(0, 7)}); factory vm clean removes the VMs' layers` };
+      : `the checks of this project run on this machine again, also those of open jobs (${commit.slice(0, 7)}); factory vm clean removes the VMs' layers` };
 }
 
 /** Every step of main, as in a --full check. @param {Ctx} ctx @param {string} repo @returns {Result} */

@@ -262,6 +262,8 @@ test("AC2 pool: who waits follows a share that changes, and a broken file meanwh
   const third = s.take("3", "large");
   assert.equal(await state(third), false);
   settings(s.home, { vm: { cores: 4, memoryGb: 8 } });
+  // A look that has begun ends with what it has read.
+  while ((await poolState(s.ctx)).waiting[0]?.cores !== 4) await new Promise((r) => { setTimeout(r, 2); });
   await first.release();
   assert.equal(await state(third), false, "the second has more than the share is now");
   await second.release();

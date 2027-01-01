@@ -5,18 +5,29 @@ import { readBoard, updateBoard } from "../board.js";
 import { register } from "../cli.js";
 import { loadConfig } from "../config.js";
 import { FactoryError } from "../errors.js";
+import { withLock } from "../lock.js";
 import { assertManager } from "../manager.js";
 import { hasPi, listsPiCode, PI_CODE_SPEC, PI_CODE_VERSION, PI_INSTALL_HINT, piCodeSource, piCodeVersion, runPi } from "../pi.js";
 import { activePresetName, assertPiOn, BUILTIN, LEAVE_PROJECT_PRESET, noPresetError, piOffError, presetName, readPresetsSafe } from "../presets.js";
 import { repoRoot } from "../repo.js";
 import { readUserSettings, SETTINGS_SHOWN, userSettingsPath, writeUserSettings } from "../user-settings.js";
+import { LEAST, vmOfMachine } from "../vm-pool.js";
 
 /** @typedef {import("../ctx.js").Ctx} Ctx */
 /** @typedef {import("../user-settings.js").UserSettings} UserSettings */
 /** @typedef {import("../presets.js").Preset} Preset */
 /** @typedef {{presets: Preset[], error: string|null}} Presets what readPresetsSafe returns */
 
-const USAGE = "factory settings [--pi on|off] [--preset <name> [--project]] [--resume on|off] [--design-canvas on|off]";
+const USAGE = "factory settings [--pi on|off] [--preset <name> [--project]] [--resume on|off] [--design-canvas on|off] [--vm-cores|--vm-memory|--vm-free-disk <n>|default]";
+
+/** What each flag sets in `vm` of settings.json. */
+const VM_FLAGS = /** @type {const} */ ({ "vm-cores": "cores", "vm-memory": "memoryGb", "vm-free-disk": "minFreeDiskGb" });
+/** @typedef {keyof typeof VM_FLAGS} VmFlag */
+/** Below this a run in a VM is soon ended for want of disk (src/vm-limits.js). */
+const LEAST_FREE_DISK_GB = 10;
+
+/** @param {Ctx} ctx @param {Awaited<ReturnType<typeof vmOfMachine>>} vm */
+const vmLine = (ctx, vm) => `VMs of this machine: ${vm.cores} of ${ctx.machine().cores} cores, ${vm.memoryGb} of ${Math.floor(ctx.machine().memoryGb)} GB for all together; checks start only with ${vm.minFreeDiskGb} GB of free disk`;
 
 /** @param {UserSettings} s */
 const agents = (s) => s.pi === true ? "Claude + Pi" : s.pi === false ? "Claude only" : "not chosen yet";
@@ -201,6 +212,26 @@ async function setResume(ctx, p, before, on) {
   return result(ctx, p, after, [], changed, `${resumeLine(after)}.`);
 }
 
+/**
+ * What all VMs of this machine may use, of all projects. Checks that wait follow it at once; VMs that run keep what they have.
+ * @param {Ctx} ctx @param {Presets} p @param {VmFlag} flag @param {string} value
+ */
+async function setVm(ctx, p, flag, value) {
+  const key = VM_FLAGS[flag], there = ctx.machine(), n = Number(value);
+  const [least, most] = { cores: [LEAST.cores, there.cores], memoryGb: [LEAST.memoryGb, Math.floor(there.memoryGb)], minFreeDiskGb: [LEAST_FREE_DISK_GB, Infinity] }[key];
+  if (value !== "default" && !(/^\d{1,6}$/.test(value) && n >= least && n <= most))
+    throw new FactoryError(`--${flag} takes default or a whole number from ${least}${most === Infinity ? " on" : ` to ${most}`}\nUsage: ${USAGE}`, 2);
+  // Two clicks in the band come right after each other.
+  return withLock(`${userSettingsPath(ctx)}.lock`, async () => {
+    const was = await vmOfMachine(ctx), before = await readUserSettings(ctx), { vm: own, ...others } = before;
+    const { [key]: _, ...rest } = /** @type {Record<string, unknown>} */ (own ?? {}), vm = value === "default" ? rest : { ...rest, [key]: n };
+    const after = Object.keys(vm).length ? { ...others, vm } : others, changed = JSON.stringify(after) !== JSON.stringify(before);
+    if (changed) await writeUserSettings(ctx, after);
+    const now = await vmOfMachine(ctx), r = result(ctx, p, after, [], changed, `${vmLine(ctx, now)}.${was[key] === now[key] ? "" : " What waits follows it now; VMs that run keep what they have."}`);
+    return { ...r, data: { ...r.data, vm: now } };
+  }, "another factory command is changing the settings: run this again");
+}
+
 /** Option 3 of the menu. @param {Ctx} ctx @param {Presets} p @param {UserSettings} settings @param {NonNullable<Ctx["ask"]>} ask */
 async function presetMenu(ctx, p, settings, ask) {
   const active = activePresetName(settings);
@@ -243,14 +274,15 @@ register("settings", {
   summary: "Choose once per machine: Claude only or Claude + Pi (installs pi-code into pi), the preset for new jobs, and resume after a reboot",
   usage: USAGE,
   options: { pi: { type: "string" }, preset: { type: "string" }, project: { type: "boolean" }, resume: { type: "string" },
-    "design-canvas": { type: "string" } },
+    "design-canvas": { type: "string" }, "vm-cores": { type: "string" }, "vm-memory": { type: "string" }, "vm-free-disk": { type: "string" } },
   async run(ctx, { values, json }) {
     const choice = values.pi;
     const name = /** @type {string|undefined} */ (values.preset);
     const resume = values.resume;
     const canvas = values["design-canvas"];
-    if ([choice, name, resume, canvas].filter((v) => v !== undefined).length > 1)
-      throw new FactoryError(`give only one of --pi, --preset, --resume and --design-canvas\nUsage: ${USAGE}`, 2);
+    const ofVms = /** @type {VmFlag[]} */ (Object.keys(VM_FLAGS)).filter((flag) => values[flag] !== undefined);
+    if ([choice, name, resume, canvas, ...ofVms].filter((v) => v !== undefined).length > 1)
+      throw new FactoryError(`give only one of --pi, --preset, --resume, --design-canvas and --vm-…\nUsage: ${USAGE}`, 2);
     if (choice !== undefined && choice !== "on" && choice !== "off")
       throw new FactoryError(`--pi takes on or off\nUsage: ${USAGE}`, 2);
     if (resume !== undefined && resume !== "on" && resume !== "off")
@@ -268,6 +300,7 @@ register("settings", {
     if (choice) return choose(ctx, p, settings, choice === "on");
     if (resume) return setResume(ctx, p, settings, resume === "on");
     if (canvas) return setDesignCanvas(ctx, p, settings, canvas === "on");
+    if (ofVms.length) return setVm(ctx, p, ofVms[0], String(values[ofVms[0]]));
     if (ctx.ask && !json) return menu(ctx, p, settings, ctx.ask);
     const own = await projectPreset(ctx);
     const r = result(ctx, p, settings, [], false, [
@@ -280,6 +313,8 @@ register("settings", {
       "run factory settings --resume on|off to change it",
       canvasLine(settings),
       "run factory settings --design-canvas on|off to change it",
+      await vmOfMachine(ctx).then((vm) => vmLine(ctx, vm), (e) => /** @type {Error} */ (e).message),
+      "run factory settings --vm-cores|--vm-memory|--vm-free-disk <n>|default to change it",
     ].join("\n"));
     return { ...r, data: { ...r.data, projectPreset: own } };
   },

@@ -53,13 +53,13 @@ test("AC9 a check ends a step that used up its CPU time, says why, and does not 
   assert.deepEqual([step(fine.r, "test").cpuSeconds, step(fine.r, "test").cores, step(fine.r, "test").memoryGb, fine.r.machine], [0, 4, 8, { cpu: "Test CPU", cores: 24 }]);
   commit(s.jobWt, { "src/loop.ts": "x\n" });
   const c = s.ctx();
-  /** @type {(() => void)|undefined} */
-  let tick;
-  c.every = (_, fn) => { tick = fn; return () => { tick = undefined; }; };
+  /** Its use, and the disk of this machine. @type {Set<() => unknown>} */
+  const ticks = new Set();
+  c.every = (_, fn) => { ticks.add(fn); return () => { ticks.delete(fn); }; };
   const done = main(["check", "001-export", "--json"], c);
   // Once the test runs, its VM has used more than it may.
-  while (!tick) await new Promise((r) => { setTimeout(r, 5); });
-  const timer = setInterval(() => { if (msb.calls().some((a) => a.at(-1) === "echo begins; [ ! -e src/loop.ts ] || sleep 31" )) say({ cpu: 1e6 }); tick?.(); }, 20);
+  while (!ticks.size) await new Promise((r) => { setTimeout(r, 5); });
+  const timer = setInterval(() => { if (msb.calls().some((a) => a.at(-1) === "echo begins; [ ! -e src/loop.ts ] || sleep 31" )) say({ cpu: 1e6 }); for (const tick of ticks) tick(); }, 20);
   assert.equal(await done, 1);
   clearInterval(timer);
   const r = lastJson(c), st = step(r, "test");
