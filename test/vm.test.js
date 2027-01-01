@@ -104,7 +104,7 @@ test("vm: the sweep removes the VMs of a factory that has ended, no other", asyn
   for (const name of [mine, dead]) await createVm(ctx, { name, from: image, ...opts });
   await ctx.run("msb", ["create", "-q", "--name", foreign, "alpine"]);
   writeFileSync(join(home, ".cache/factory/vm/vms", `${dead}.json`), JSON.stringify({ pid: 1, boot: "another boot", ns: null, start: null }));
-  assert.deepEqual(await sweepVms(ctx), { gone: [dead], isDone: true });
+  assert.deepEqual(await sweepVms(ctx), { gone: [dead], left: [] });
   assert.deepEqual(msb.vms().sort(), [mine, foreign].sort());
   await removeVm(ctx, mine);
 });
@@ -112,15 +112,15 @@ test("vm: the sweep removes the VMs of a factory that has ended, no other", asyn
 test("vm: a sweep msb does not answer forgets no VM, and says that it is not done", async () => {
   const { ctx, home, opts } = setup(), name = newVmName("abcd1234"), owner = join(home, ".cache/factory/vm/vms", `${name}.json`);
   await createVm(ctx, { name, from: image, ...opts });
-  writeFileSync(owner, JSON.stringify({ pid: 1, boot: "another boot", ns: null, start: null }));
+  writeFileSync(owner, JSON.stringify({ pid: 1, boot: "another boot", ns: null, start: null, room: "r1" }));
   for (const call of ["^ls", "^rm"]) {
     msb.fail(call);
-    assert.deepEqual(await sweepVms(ctx), { gone: [], isDone: false }, call);
+    assert.deepEqual(await sweepVms(ctx), { gone: [], left: call === "^ls" ? null : [{ name, room: "r1" }] }, call);
     assert.ok(existsSync(owner), call);
   }
   msb.fail("");
   assert.equal(await listLayers(ctx).then(Array.isArray), true);
-  assert.deepEqual([await sweepVms(ctx), existsSync(owner), msb.vms().includes(name)], [{ gone: [name], isDone: true }, false, false]);
+  assert.deepEqual([await sweepVms(ctx), existsSync(owner), msb.vms().includes(name)], [{ gone: [name], left: [] }, false, false]);
 });
 
 test("vm: a VM whose command was killed while it started is not forgotten", async () => {
@@ -129,7 +129,7 @@ test("vm: a VM whose command was killed while it started is not forgotten", asyn
   const [young, old] = ["a", "b"].map((c) => join(dir, `fx-abcd1234-${c.repeat(10)}.json`));
   for (const file of [young, old]) writeFileSync(file, dead);
   utimesSync(old, 1, 1);
-  await sweepVms(ctx);
+  assert.deepEqual((await sweepVms(ctx)).left, [{ name: "fx-abcd1234-aaaaaaaaaa", room: null }]);
   assert.deepEqual([existsSync(young), existsSync(old)], [true, false], "its VM may still come");
 });
 

@@ -2293,7 +2293,9 @@ Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Verglei
   Freigabe des Menschen, auch solange `vm` aus ist: Danach gilt sie für alle.
 - **Ein Worktree kann `vm` nicht selbst abschalten.** Sonst liefe Code auf dem Rechner, der für eine VM gedacht war. Ein Branch, der älter ist als `vm` in main, läuft noch auf dem Rechner und sagt das.
 - **`--full` beginnt immer bei der Basis,** nie beim Stand eines Tasks. Vor dem Merge steckt so nichts aus einem früheren Lauf in der VM. Seit 0.48.1 läuft dort auch jedes `setup`: Was ein Setup liest, kann die CLI nicht wissen
-  (ein Schema, ein eigenes Skript). Die anderen Checks sparen es, solange Kommando, Manifeste und die im Kommando genannten Dateien gleich sind.
+  (ein Schema, ein eigenes Skript). Die anderen Checks sparen es, solange Kommando, Manifeste und die im Kommando genannten Dateien gleich sind;
+  ihre Ergebnisse zählen deshalb nicht für `--full`. Eine Grenze bleibt: Das Setup läuft auf der Basis, in der das Setup von main schon lief. Macht es etwas nicht mehr, liegt dort noch das Alte. Eine Basis ohne Setups hieße, jeden Merge kalt zu bauen.
+- **Der Platz im Pool gehört der VM, nicht dem Kommando (0.48.1).** Ihre Datei nennt ihn. Entfernt `msb` sie nicht, bleibt genau dieser Platz belegt, bis der nächste Check sie wegbekommt oder ihre längste Laufzeit vorbei ist.
 - **Ein Stand, der mehr als doppelt so viel Platte braucht wie die Basis, wird nicht weitergebaut (0.48.1).** Jeder Stand liegt auf dem vorigen und behält alles, was dort je geschrieben wurde. Gemessen wird auf dem Rechner, denn in der VM
   sieht die Platte immer gleich voll aus. Gemessen an einem großen Rust-Projekt: 8 Stände, 297 GB in 75 Minuten.
 - **Tests laufen nie in der VM, aus der ein Stand gespeichert wird.** Sonst sähe ein Test, was ein anderer hinterlassen hat.

@@ -78,7 +78,7 @@ export async function runInVms(ctx, plan) {
   /** @param {{component: string|null, kind: string, command: string}} step @param {number} minutes */
   const who = (step, minutes) => ({ ...owner, work: { run, step: { component: step.component, kind: step.kind, command: step.command }, minutes } });
   const held = await useLayer(ctx, { repo, config, vm, job: owner.job, task: owner.task, full, log, rank: owner.rank, since: owner.since, signal });
-  const about = { place: /** @type {const} */ ("vm"), layer: held.layer.kind, base: held.layer.base, system: held.layer.system, queue: null };
+  const about = { place: /** @type {const} */ ("vm"), layer: held.layer.kind, base: held.layer.base, system: held.layer.system, ...(full ? { allSetups: /** @type {const} */ (true) } : {}), queue: null };
   /** @type {Map<string, StepResult>} */
   const results = new Map();
   /** Why the tests of a component cannot run. @type {Map<string, string>} */
@@ -91,9 +91,9 @@ export async function runInVms(ctx, plan) {
   });
   /** Everything before the tests. @returns {Promise<Held>} the layer they start from */
   const build = async () => {
-    const keys = setupKeys(config, await code.files()), asked = steps.filter((st) => st.kind === "setup"), gates = steps.filter((st) => st.kind === "gate");
+    const keys = setupKeys(config, await code.files()), has = full ? {} : held.layer.setups, asked = steps.filter((st) => st.kind === "setup"), gates = steps.filter((st) => st.kind === "gate");
     // The repo's gate may need the tools of every component, also of one the check has no step of.
-    const setups = staleSetups(config, full ? {} : held.layer.setups, keys).filter((st) => gates.some((g) => g.component === null) || steps.some((own) => own.component === st.component));
+    const setups = staleSetups(config, has, keys).filter((st) => gates.some((g) => g.component === null) || steps.some((own) => own.component === st.component));
     for (const step of asked) if (!setups.some((st) => st.component === step.component)) await finish({ ...step, ...about, code: 0, seconds: 0, reused: "the layer" });
     const all = [...setups, ...gates, ...buildSteps(config, steps.filter(isTest).map((st) => st.component))];
     if (!all.length) return held;
@@ -102,7 +102,7 @@ export async function runInVms(ctx, plan) {
     try {
       // Setup always has the internet: it is what loads things.
       return await inVm(ctx, { id, layer: held.layer.name, room, minutes, vm, network: vm.network === "off" ? "public" : vm.network, code, log }, async (name) => {
-        const ran = await runBefore(ctx, { name, cores: room.cores, vm, main, code, log, keys, setups: held.layer.setups, signal }, all, async (step, ended, last) => {
+        const ran = await runBefore(ctx, { name, cores: room.cores, vm, main, code, log, keys, setups: has, signal }, all, async (step, ended, last) => {
           if (step.kind !== "setup" || asked.some((st) => st.component === step.component)) await finish({ ...step, ...about, ...ended, ...roomOf(room) });
           else if (ended.code !== 0) ctx.err(`the setup of ${oneLine(String(step.component))} is red in the VM (${last}): log ${log}`);
         });

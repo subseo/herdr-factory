@@ -11,7 +11,7 @@ import { FILL_WAITS_MS } from "./slots.js";
 import { withLock } from "./lock.js";
 import { isGone, ownId } from "./process-id.js";
 import { SETTINGS_SHOWN, readUserSettings } from "./user-settings.js";
-import { sweepVms, vmHome } from "./vm.js";
+import { hasVm, sweepVms, vmHome } from "./vm.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./config.js").Size} Size */
@@ -19,11 +19,12 @@ import { sweepVms, vmHome } from "./vm.js";
 /** @typedef {{cores: number, memoryGb: number}} Room */
 /** `rank`: 1 merging, 2 normal, 3 a fill job, 4 the runner; `since`: the start of its check, epoch ms.
  *  @typedef {{project: string|null, job: string, task: string|null, rank: number, since: number, work?: Work|null}} Owner */
-/** `until`: when its VM is gone at the latest. @typedef {Owner & Room & {token: string, id: any, size: Size, quick?: boolean, began: number, until: number}} Holder */
+/** `until`: when its VM is gone at the latest; `left`: its command is done, but not its VM. @typedef {Owner & Room & {left?: true, token: string, id: any, size: Size, quick?: boolean, began: number, until: number}} Holder */
 /** `queued`: when this wait began; `seen`: its last look; `least`: the smallest room it takes, when that is less.
  *  @typedef {Owner & Room & {token: string, id: any, size: Size, quick: boolean, least?: Room, queued: number, seen: number}} Waiter */
 /** @typedef {{holders: Holder[], waiters: Waiter[]}} Pool */
-/** Room that was given. `size`: the real one; `nextRun`: another run begins in it now. @typedef {Room & {size: Size, waitedMs: number, nextRun: () => Promise<void>, release: () => Promise<void>}} Given */
+/** Room that was given. `token`: names it, for the VM in it (NewVm); `size`: the real one; `nextRun`: another run begins in it now; `release`: a VM that is still there keeps
+ *  it. @typedef {Room & {token: string, size: Size, waitedMs: number, nextRun: () => Promise<void>, release: () => Promise<void>}} Given */
 
 /** @type {Record<Size, Room>} */
 export const SIZES = { small: { cores: 2, memoryGb: 4 }, medium: { cores: 4, memoryGb: 8 }, large: { cores: 8, memoryGb: 12 } };
@@ -106,7 +107,7 @@ async function readPool(ctx) {
   const now = Date.now(), raw = await readJson(poolFile(ctx), null).catch(() => null);
   const entries = (/** @type {unknown} */ list) => (Array.isArray(list) ? list : []).filter((e) => isObject(e) && typeof e.token === "string" && Number.isFinite(e.cores) && Number.isFinite(e.memoryGb));
   // The second half: of an entry whose process nobody can judge.
-  const isOver = (/** @type {any} */ e) => isGone(e.id) ?? !(e.until > now), holders = entries(raw?.holders);
+  const isOver = (/** @type {any} */ e) => e.left === true || (isGone(e.id) ?? !(e.until > now)), holders = entries(raw?.holders);
   return { holders: holders.filter((e) => !isOver(e)), dead: holders.filter(isOver), waiters: entries(raw?.waiters).filter((e) => !(isGone(e.id) ?? !(e.seen > now - UNSEEN_MS))) };
 }
 
@@ -161,11 +162,11 @@ export async function takeRoom(ctx, { size, owner, minutes = 24 * 60, quick = fa
       // The human may change it while somebody waits; a file that is broken for a moment changes nothing.
       share = await machineShare(ctx).catch(() => share);
       const { dead } = await readPool(ctx), free = await ctx.freeGb();
-      const isSwept = !dead.length || await sweepVms(ctx).then((s) => s.isDone, () => false);
-      // At the end of its longest life a VM is gone by itself.
-      const swept = dead.filter((h) => isSwept || !(h.until > Date.now()));
-      if (swept.length < dead.length && !warned) {
-        ctx.err("the VM of a command that has ended could not be removed: its cores and memory stay taken until msb removes it (run factory doctor)");
+      // Only a room whose VM is gone is free. At the end of its longest life a VM is gone by itself.
+      const left = dead.length ? await sweepVms(ctx).then((s) => s.left, () => null) : [], stays = dead.filter((h) => h.until > Date.now() && (left?.some((vm) => vm.room === h.token) ?? true));
+      if (stays.length && !warned) {
+        const names = (left ?? []).filter((vm) => stays.some((h) => h.token === vm.room)).map((vm) => vm.name).join(" ");
+        ctx.err(`cores and memory of ${stays.length} ended commands stay taken: ${left ? `their VMs could not be removed (by hand: msb rm -f ${names})` : "msb does not say which VMs run (run factory doctor)"}`);
         warned = true;
       }
       const got = await inPool(ctx, (pool) => {
@@ -182,8 +183,8 @@ export async function takeRoom(ctx, { size, owner, minutes = 24 * 60, quick = fa
         pool.waiters = pool.waiters.filter((w) => w.token !== token);
         pool.holders.push({ ...me, ...room, ...(quick ? { quick } : {}), began: Date.now(), until: Date.now() + minutes * 60_000 });
         return room;
-      }, swept.map((h) => h.token));
-      if (got && !Array.isArray(got)) return { ...got, waitedMs: told ? Date.now() - queued : 0, nextRun: () => inPool(ctx, (pool) => { for (const h of pool.holders) if (h.token === token) h.began = Date.now(); }), release: () => leave(ctx, token) };
+      }, dead.filter((h) => !stays.includes(h)).map((h) => h.token));
+      if (got && !Array.isArray(got)) return { ...got, token, waitedMs: told ? Date.now() - queued : 0, nextRun: () => inPool(ctx, (pool) => { for (const h of pool.holders) if (h.token === token) h.began = Date.now(); }), release: () => leave(ctx, token) };
       if (!told) onWait?.(got ?? (await readPool(ctx)).holders);
       told = true;
       await ctx.sleep(POLL_MS);
@@ -194,11 +195,15 @@ export async function takeRoom(ctx, { size, owner, minutes = 24 * 60, quick = fa
   }
 }
 
-/** Gives back what a token holds, or its place in line; a second time nothing happens. @param {Ctx} ctx @param {string} token */
-const leave = (ctx, token) => inPool(ctx, (pool) => {
-  pool.holders = pool.holders.filter((h) => h.token !== token);
-  pool.waiters = pool.waiters.filter((w) => w.token !== token);
-});
+/** Gives back what a token holds, or its place in line; a second time nothing happens. What a VM still has waits for the next sweep. @param {Ctx} ctx @param {string} token */
+async function leave(ctx, token) {
+  const isTaken = await hasVm(ctx, token);
+  await inPool(ctx, (pool) => {
+    if (isTaken) for (const h of pool.holders) { if (h.token === token) h.left = true; }
+    else pool.holders = pool.holders.filter((h) => h.token !== token);
+    pool.waiters = pool.waiters.filter((w) => w.token !== token);
+  }, isTaken ? [] : [token]);
+}
 
 /** Who holds room and who waits, the next first. It only looks. @param {Pick<Ctx, "home">} ctx @returns {Promise<{running: Holder[], waiting: Waiter[]}>} */
 export async function poolState(ctx) {

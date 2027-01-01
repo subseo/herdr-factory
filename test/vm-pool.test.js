@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeCtx } from "./helpers/fake-ctx.js";
 import { createVm, sweepVms, vmHome } from "../src/vm.js";
+import { withLock } from "../src/lock.js";
 import { installMsb } from "./helpers/vm-setup.js";
 import { machineShare, vmOfMachine, poolState, roomFor, sizeOf, takeRoom } from "../src/vm-pool.js";
 import { validateConfig } from "../src/config.js";
@@ -28,6 +29,12 @@ function setup({ cores = 24, memoryGb = 62, freeGb, vm } = {}) {
   const take = (job, size, more = {}) => takeRoom(ctx, { size, owner: { project: "/p", job, task: null, rank: 2, since: 1, ...more } });
   return { home, ctx, take };
 }
+/** Changes every holder, under the lock: who waits writes the same file. @param {ReturnType<typeof fakeCtx>} ctx @param {(holder: any) => void} change */
+const editPool = (ctx, change) => withLock(join(vmHome(ctx), "pool.json.lock"), async () => {
+  const file = join(vmHome(ctx), "pool.json"), pool = JSON.parse(readFileSync(file, "utf8"));
+  pool.holders.forEach(change);
+  writeFileSync(file, JSON.stringify(pool));
+}, "locked");
 /** Has it its room by now? @param {Promise<any>} wait */
 async function state(wait) {
   let got = false;
@@ -216,23 +223,22 @@ test("AC6 pool: the room of a killed command is given only when its VM is gone t
 });
 
 test("AC6 pool: the room of a killed command stays taken while msb cannot remove its VM, and the waiter says so once", async () => {
-  const s = setup({ cores: 12, memoryGb: 32 }), dead = { pid: 1, boot: "another boot", ns: null, start: null }, name = "fx-abcd1234-0123456789", src = join(s.home, "src");
+  const s = setup({ cores: 18 }), dead = { pid: 1, boot: "another boot", ns: null, start: null }, name = "fx-abcd1234-0123456789", src = join(s.home, "src");
   mkdirSync(src);
   const room = await s.take("1", "large"), pool = join(vmHome(s.ctx), "pool.json");
-  await createVm(s.ctx, { name, from: { image: "x", diskGb: 10 }, cores: 1, memoryGb: 1, minutes: 5, network: "off", src, objects: src });
-  const edit = (/** @type {object} */ more) => {
-    const state = JSON.parse(readFileSync(pool, "utf8"));
-    for (const h of state.holders) Object.assign(h, { id: dead }, more);
-    writeFileSync(pool, JSON.stringify(state));
-  };
-  edit({});
-  writeFileSync(join(vmHome(s.ctx), "vms", `${name}.json`), JSON.stringify(dead));
+  await createVm(s.ctx, { name, room: room.token, from: { image: "x", diskGb: 10 }, cores: 1, memoryGb: 1, minutes: 5, network: "off", src, objects: src });
+  // Of another command that ended at the same time: its VM is gone, so its room is free.
+  await s.take("3", "small");
+  const edit = (/** @type {object} */ more) => editPool(s.ctx, (h) => Object.assign(h, { id: dead }, more));
+  await edit({});
+  writeFileSync(join(vmHome(s.ctx), "vms", `${name}.json`), JSON.stringify({ ...dead, room: room.token }));
   msb.fail("^rm");
   const next = s.take("2", "large");
   assert.equal(await state(next), false);
-  assert.equal(s.ctx.errors.filter((e) => /could not be removed/.test(e)).length, 1);
+  assert.equal(s.ctx.errors.filter((e) => e.includes(`msb rm -f ${name}`)).length, 1);
+  assert.deepEqual(JSON.parse(readFileSync(pool, "utf8")).holders.map((/** @type {any} */ h) => h.job), ["1"]);
   // At the end of its longest life the VM is gone by itself.
-  edit({ until: 1 });
+  await edit({ until: 1 });
   await (await next).release();
   msb.fail("");
   await room.release();
@@ -266,9 +272,7 @@ test("AC2 pool: who waits follows a share that changes, and a broken file meanwh
 test("AC5 pool: memory a new VM has not touched yet is not given a second time", async () => {
   const s = setup({ freeGb: () => 13 }), one = await s.take("1", "large"), wait = s.take("2", "medium");
   assert.equal(await state(wait), false, "13 GB are free, and 12 of them are the first one's");
-  const file = join(vmHome(s.ctx), "pool.json"), pool = JSON.parse(readFileSync(file, "utf8"));
-  pool.holders[0].began -= 3 * 60_000;
-  writeFileSync(file, JSON.stringify(pool));
+  await editPool(s.ctx, (h) => { h.began -= 3 * 60_000; });
   await (await wait).release();
   await one.release();
 });

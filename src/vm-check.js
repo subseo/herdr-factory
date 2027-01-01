@@ -95,7 +95,7 @@ export async function checkInVms(ctx, { vm, main: readable, board, prefix, since
       if (!source) continue;
       await appendFile(log, `\n$ ${step.command}  [${step.component ?? "repo"} ${step.kind}]\n→ reused from ${source.name}${source.byKey ? " (same component files)" : ""}\n`);
       if (!source.cut) await keepOrTell(ui.reused(step));
-      reused.set(stepKey(step), { ...source.cut ? step : asWhole(step), place: "vm", layer: /** @type {StepResult["layer"]} */ (source.layer), system, code: 0, seconds: 0, reused: source.name, ...(source.byKey ? { byKey: true } : {}),
+      reused.set(stepKey(step), { ...source.cut ? step : asWhole(step), place: "vm", layer: /** @type {StepResult["layer"]} */ (source.layer), ...(source.allSetups ? { allSetups: source.allSetups } : {}), system, code: 0, seconds: 0, reused: source.name, ...(source.byKey ? { byKey: true } : {}),
         ...(step.rerun === undefined ? {} : { whole: source.whole }), ...(source.flaky ? { flaky: source.flaky } : {}), ...source.code });
     }
     // A setup is needed only for what still runs of its component.

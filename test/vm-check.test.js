@@ -39,9 +39,11 @@ test("AC3 AC15b --full runs from the base; no test finds what another one left, 
   commit(s.jobWt, { "README.md": "x\n" });
 });
 
-test("AC15b a green step from the base counts again on the same code, also for --full; one of the host never", async () => {
+test("AC15b a green step from the base counts again on the same code, for --full one of another --full; one of the host never", async () => {
   const s = await vmJob(core({}));
-  const [first] = [(await s.check()).r], again = (await s.check(["--full"])).r;
+  const first = (await s.check(["--full"])).r;
+  git(s.jobWt, "commit", "-q", "--allow-empty", "-m", "the same code");
+  const again = (await s.check(["--full"])).r;
   assert.deepEqual([step(again, "test").reused, again.clean], [`check-${first.n}`, true]);
   assert.match(await s.text(["--full"]), /already checked/);
   const file = join(s.jobDir, `check-${first.n}.json`), was = JSON.parse(readFileSync(file, "utf8"));

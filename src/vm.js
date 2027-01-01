@@ -4,15 +4,15 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { FactoryError } from "./errors.js";
-import { oneLine, readJson, writeJsonAtomic } from "./files.js";
+import { isObject, oneLine, readJson, writeJsonAtomic } from "./files.js";
 import { isGone, ownId } from "./process-id.js";
 import { shWord } from "./send.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {"public"|"all"|"off"} Network */
 /** `from`: an image with the size of its disk, or a layer. `minutes`: its longest life, whatever happens to its owner. `src`, `objects`: the folders of
- *  a CodeState (src/vm-code.js), which the VM can only read.
- *  @typedef {{name: string, from: {image: string, diskGb: number}|{layer: string}, cores: number, memoryGb: number, minutes: number,
+ *  a CodeState (src/vm-code.js), which the VM can only read. `room`: the token of its room in the pool (src/vm-pool.js), which stays taken as long as the VM is there.
+ *  @typedef {{name: string, room?: string, from: {image: string, diskGb: number}|{layer: string}, cores: number, memoryGb: number, minutes: number,
  *    network: Network, src: string, objects: string}} NewVm */
 
 /** The folders in a VM: the repo, what a step leaves for the factory, the two of the code, and the home of the user the steps run as. */
@@ -77,23 +77,25 @@ const NO_DISK_WAIT = "mount -o remount,nobarrier / 2>/dev/null || :";
 const ON_DISK = "mount -o remount,barrier / 2>/dev/null; sync";
 
 /** Starts a VM. @param {Ctx} ctx @param {NewVm} vm */
-export async function createVm(ctx, { name, from, cores, memoryGb, minutes, network, src, objects }) {
+export async function createVm(ctx, { name, room, from, cores, memoryGb, minutes, network, src, objects }) {
   const start = ["create", "-q", ..."layer" in from ? ["--from-snapshot", from.layer, "--checkpoint", MEMBER] : [from.image, "--root-disk", `flat:${from.diskGb}G`],
     "--name", name, "-c", String(cores), "-m", `${memoryGb}G`, "--max-duration", `${Math.ceil(minutes)}m`, "--net", network === "off" ? "none" : network,
     "--mount-dir", `${src}:${GUEST.src}:ro`, "--mount-dir", `${objects}:${GUEST.objects}:ro`];
-  await writeOwner(ctx, name);
+  await writeOwner(ctx, name, { ...ownId(), room });
   const r = await setPriority(ctx) ? await ctx.run("systemd-run", ["--user", "--scope", "-q", `--unit=${name}`, `--slice=${SLICE}`, "msb", ...start]) : await ctx.run("msb", start);
   if (r.code !== 0) {
-    await removeVm(ctx, name);
+    await endVm(ctx, name);
     throw new FactoryError(`the VM did not start: ${reason(r)} – run factory doctor`, 3);
   }
   await runInVm(ctx, name, `${MORE_PIDS}; ${NO_DISK_WAIT}`, { root: true, cwd: "/", timeoutMs: 60_000 });
 }
 
-/** @param {Ctx} ctx @param {string} name */
-async function writeOwner(ctx, name) {
+/** `room`: see NewVm; `left`: its command is done with it, but it is still there. @typedef {import("./process-id.js").ProcessId & {room?: string, left?: true}} VmOwner */
+
+/** @param {Ctx} ctx @param {string} name @param {VmOwner} owner */
+async function writeOwner(ctx, name, owner) {
   await mkdir(join(vmHome(ctx), "vms"), { recursive: true });
-  await writeJsonAtomic(ownerFile(ctx, name), ownId());
+  await writeJsonAtomic(ownerFile(ctx, name), owner);
 }
 
 /**
@@ -139,11 +141,32 @@ export async function layerKb(ctx, layer) {
   } catch { return null; }
 }
 
-/** Never throws: a VM that stays goes at its longest life, and the next sweep looks for it. @param {Ctx} ctx @param {string} name @returns {Promise<boolean>} is it gone */
+/** One try. Never throws: a VM that stays goes at its longest life, and the next sweep looks for it. @param {Ctx} ctx @param {string} name @returns {Promise<boolean>} is it gone */
 export async function removeVm(ctx, name) {
   const r = await ctx.run("msb", ["rm", "-f", name]), isGone = r.code === 0 || /not found/.test(r.stderr);
   if (isGone) await rm(ownerFile(ctx, name), { force: true }).catch(() => {});
   return isGone;
+}
+
+/** Removes a VM its command is done with. One that stays is given to the next sweep, and keeps its room in the pool until then. Never throws.
+ *  @param {Ctx} ctx @param {string} name */
+export async function endVm(ctx, name) {
+  for (let tries = 1; !await removeVm(ctx, name); tries++) {
+    if (tries < 3) {
+      await ctx.sleep(2000);
+      continue;
+    }
+    ctx.err(`the VM ${name} could not be removed, so its cores and memory stay taken: the next check tries again (by hand: msb rm -f ${name})`);
+    const owner = await readJson(ownerFile(ctx, name), null).catch(() => null);
+    return writeOwner(ctx, name, { ...ownId(), ...(isObject(owner) ? owner : {}), left: true }).catch(() => {});
+  }
+}
+
+/** Does a VM still need this room of the pool? Only owner files say it, so it asks nobody. @param {Ctx} ctx @param {string} room */
+export async function hasVm(ctx, room) {
+  const dir = join(vmHome(ctx), "vms");
+  for (const file of await readdir(dir).catch(() => /** @type {string[]} */ ([]))) if ((await readJson(join(dir, file), null).catch(() => null))?.room === room) return true;
+  return false;
 }
 
 /** The names in a list `msb` gives as JSON. @param {Ctx} ctx @param {string[]} args @returns {Promise<{name: string, at: number}[]|null>} null: it gave none, which
@@ -159,26 +182,29 @@ async function names(ctx, args) {
 export const listLayers = async (ctx) => (await names(ctx, ["snapshot", "ls"]))?.map((l) => l.name) ?? null;
 
 /**
- * Removes the VMs whose factory command has ended: it was killed, or the machine was started again.
- * @param {Ctx} ctx @returns {Promise<{gone: string[], isDone: boolean}>} `isDone`: no such VM runs any more; false: one is still there, or msb does not say
+ * Removes the VMs whose factory command has ended, or is done with them: it was killed, the machine was started again, or msb did not remove them.
+ * @param {Ctx} ctx @returns {Promise<{gone: string[], left: {name: string, room: string|null}[]|null}>} `left`: those that are still there, or may still come; null: msb does not say
  */
 export async function sweepVms(ctx) {
-  const dir = join(vmHome(ctx), "vms");
+  const dir = join(vmHome(ctx), "vms"), isOver = (/** @type {any} */ owner) => owner?.left === true || isGone(owner) === true;
   // The owner files first: a VM that comes meanwhile has one before it is in the list.
   const there = await names(ctx, ["ls"]);
-  if (there === null) return { gone: [], isDone: false };
+  if (there === null) return { gone: [], left: null };
   /** @type {string[]} */
-  const over = [], /** @type {string[]} */ gone = [];
+  const gone = [], /** @type {{name: string, room: string|null}[]} */ left = [];
+  const roomOf = (/** @type {any} */ owner) => typeof owner?.room === "string" ? owner.room : null;
   for (const { name, at } of there) {
-    const id = await readJson(ownerFile(ctx, name), null);
-    if (id === null ? Date.now() - at > NO_OWNER_MS : isGone(id)) over.push(name);
+    const owner = await readJson(ownerFile(ctx, name), null);
+    if (owner === null ? Date.now() - at <= NO_OWNER_MS : !isOver(owner)) continue;
+    if (await removeVm(ctx, name)) gone.push(name);
+    else left.push({ name, room: roomOf(owner) });
   }
-  for (const name of over) if (await removeVm(ctx, name)) gone.push(name);
   // Files whose VM never came.
   for (const file of await readdir(dir).catch(() => /** @type {string[]} */ ([]))) {
-    const path = join(dir, file);
-    if (there.some((vm) => `${vm.name}.json` === file) || !isGone(await readJson(path, null))) continue;
+    const path = join(dir, file), name = file.replace(/\.json$/, ""), owner = await readJson(path, null);
+    if (there.some((vm) => vm.name === name) || !isOver(owner)) continue;
     if (await stat(path).then((s) => Date.now() - s.mtimeMs > STARTS_MS, () => false)) await rm(path, { force: true }).catch(() => {});
+    else left.push({ name, room: roomOf(owner) });
   }
-  return { gone, isDone: gone.length === over.length };
+  return { gone, left };
 }

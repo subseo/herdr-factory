@@ -9,19 +9,19 @@ summary, then what applies of Before you update, New, Changed, Fixed and Securit
 
 ## 0.48.1 – 2027-01-01
 
-For projects whose checks run in microVMs: a check before the merge no longer misses a broken setup, and the VMs' layers take much less of your disk.
+For projects whose checks run in microVMs: the check before the merge runs every setup itself, and the VMs' layers take much less of your disk.
 
 ### Before you update
 
-- Nothing to do. Layers that are on the disk already go by themselves with the next checks.
+- The first check after the update makes the base of each project's VMs anew, which takes some minutes. The old layers go by themselves.
 
 ### Fixed
 
-- `factory check --full` runs the `setup` of every component. Before, it took the one of the main branch when no lockfile had changed: a job that broke a setup script, or a file the setup reads, could be green and get merged.
+- `factory check --full` runs the `setup` of every component, and takes over no result of a check that did not. Before, it used what the main branch's setup had made when no lockfile had changed: a job that broke a setup, or a file the setup reads, could be green and get merged.
 - The other checks run a setup again also when a script it names has changed, and for `Gemfile.lock` and `composer.lock`.
 - A task's layer that takes more than twice the space of the base is made anew from the base. Before, each build added to the one before without an end: one task of a large Rust project filled about 300 GB in 75 minutes.
 - Layers are removed in the right order, all at once. Before, `factory vm clean` and a check on a full disk called layers removed that were still there, and a check could stop for want of space although it could have made some.
-- When microsandbox does not answer, the factory no longer forgets a VM that still runs, and no longer gives its cores to another one. It says so and waits.
+- A VM that microsandbox does not remove keeps its cores and memory until it is gone: the next check tries again, and the message names the VM. Before, its room went to another VM while it still ran.
 
 ## 0.48.0 – 2026-12-31
 
