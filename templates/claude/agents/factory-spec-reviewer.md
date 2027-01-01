@@ -13,7 +13,7 @@ what you miss gets built, and later jobs build on it. The lead gives you REPO, J
 worktree. Bash is for reading only; you never edit `spec.md`.
 
 First run `sha256sum JOB/spec.md`: your review counts only for exactly this file. Then read
-`factory/README.md`, `factory/architecture.md` (with Read, to the end), your `factory/local` file (see README; its rules
+`factory/README.md`, `factory/ui-tests.md`, `factory/architecture.md` (with Read, to the end), your `factory/local` file (see README; its rules
 win), `factory/product.md` and `factory/decisions.md` if they exist, and:
 - what was asked: `jobs[].feature` of this job in `REPO/factory/board.json`, and the documents its
   `Capability:`, `Brief:` and `Night:` lines name (the lead passes them on); the human's later words in
@@ -46,6 +46,7 @@ Spec: <the sha256>
 ```
 
 - **Coverage**: a requirement without an AC, or an AC that proves less than was asked, goes into CHANGES.
+  So does an `[e2e]` AC that a cheaper kind proves (`factory/ui-tests.md`).
 - **Assumptions**: every assumption and open question of the spec, also those it does not call one (a
   limit, a default, an error text, who may do what). One line each, one of the three words first.
   `human` = data loss or a data format that is hard to change later, rights or security, a public

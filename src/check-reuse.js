@@ -1,12 +1,13 @@
 // Which steps of a check need not run again: the green steps of the job's earlier checks that count for this code.
 import { isCut, stepKey } from "./affected.js";
 import { greenSteps } from "./check-partial.js";
+import { isCount } from "./ui-count.js";
 
 /** @typedef {import("./affected.js").Step} Step */
 /** @typedef {import("./check-partial.js").Code} Code */
 /** The earlier check a step is reused from. `byKey`: it never ran on this exact code, only on the same component files. `whole`: the run
  *  that made it green was the whole step. `layer`, `allSetups`: of one that ran in a VM. `cut`: it ran only some of its tests, the same ones this check would run.
- *  @typedef {{name: string, code: Code, shots: string|null, byKey: boolean, whole: boolean, cut: boolean, layer?: unknown, allSetups?: true, flaky?: {code: number}}} Source */
+ *  @typedef {{name: string, code: Code, shots: string|null, byKey: boolean, whole: boolean, cut: boolean, layer?: unknown, allSetups?: true, tests?: number, flaky?: {code: number}}} Source */
 
 /**
  * Green steps of an earlier check of this job, also one that ended early, in any of its worktrees: by stepKey.
@@ -43,7 +44,7 @@ export async function reusableSteps(jobDir, check) {
     if (green.has(stepKey(st)) && (byKey || !green.get(stepKey(st))?.byKey)) continue;
     // No result has the flake of a check that ended early yet: this one takes it, for factory followups.
     const flake = !st.reused && name.startsWith("partial-") ? st.flaky?.code : undefined;
-    green.set(stepKey(st), { name, code, shots, byKey, whole, cut, ...(inVm ? { layer: st.layer, ...(st.allSetups ? { allSetups: true } : {}) } : {}), ...(typeof flake === "number" ? { flaky: { code: flake } } : {}) });
+    green.set(stepKey(st), { name, code, shots, byKey, whole, cut, ...(!cut && isCount(st.tests) ? { tests: st.tests } : {}), ...(inVm ? { layer: st.layer, ...(st.allSetups ? { allSetups: true } : {}) } : {}), ...(typeof flake === "number" ? { flaky: { code: flake } } : {}) });
   }
   // setup is skipped only when nothing else of its component runs.
   const stale = new Set(steps.filter((st) => st.kind !== "setup" && !green.has(stepKey(st))).map((st) => st.component));

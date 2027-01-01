@@ -12,7 +12,7 @@ const LOCK = "factory/kit.lock.json";
 const sha = (/** @type {string} */ s) => createHash("sha256").update(s).digest("hex");
 /** The kit's file names in a repo: a prefix ends in / or -, else the exact path. */
 const KIT_NAMES = [".claude/agents/factory-", ".claude/hooks/factory-", ".claude/skills/factory/", ".claude/plugins/factory-band/", ".agents/skills/factory/",
-  "factory/tools/", "factory/README.md", "factory/review-format.md", "factory/.gitignore", "factory/.gitattributes"];
+  "factory/tools/", "factory/README.md", "factory/review-format.md", "factory/ui-tests.md", "factory/.gitignore", "factory/.gitattributes"];
 /** @param {string} dest @returns {boolean} */
 export const isKitName = (dest) => KIT_NAMES.some((name) => name.endsWith("/") || name.endsWith("-") ? dest.startsWith(name) : dest === name);
 

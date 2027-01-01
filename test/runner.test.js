@@ -1,11 +1,12 @@
 // The runner (AC14): what the checks of tasks left out runs in the background, and the job's own check takes its results.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/cli.js";
+import { withLock } from "../src/lock.js";
 import { ownId } from "../src/process-id.js";
-import { inState, waitForRunner } from "../src/runner-state.js";
+import { inState, stateFile, waitForRunner } from "../src/runner-state.js";
 import { startRunner } from "../src/runner.js";
 import { layersOf } from "../src/vm-layers.js";
 import { poolState, takeRoom } from "../src/vm-pool.js";
@@ -140,6 +141,44 @@ test("AC14 the job's check waits for a step the runner is at, and the runner doe
   assertClean(s);
 });
 
+test("the runner looks around once at a time: on a busy machine its looks would pile up and keep the checks from its file", async () => {
+  const s = await runnerJob();
+  await s.task("t1-a", { "src/a.ts": "a\n", "lib/a.ts": "a\n" });
+  const c = s.ctx();
+  /** @type {any} */
+  let look;
+  c.every = (_, fn) => { look ??= fn; return () => {}; };
+  const done = main(["runner", "--json"], c);
+  await until(() => look);
+  // Somebody else has the file, so the first look cannot end.
+  const soon = (/** @type {Promise<void>} */ p) => Promise.race([p.then(() => true), new Promise((r) => { setTimeout(() => r(false), 300); })]);
+  const first = await withLock(`${stateFile(c, s.repo)}.lock`, async () => {
+    const one = look();
+    assert.deepEqual([await soon(one), await soon(look())], [false, true], "a look beside one that is not done does nothing");
+    return { one };
+  }, "busy");
+  await first.one;
+  await withLock(`${stateFile(c, s.repo)}.lock`, async () => { assert.equal(await soon(look()), false, "the next one looks again"); }, "busy");
+  assert.equal(await done, 0);
+});
+
+test("what the runner has finished while a check was reading the code is not run a second time", async () => {
+  const s = await runnerJob();
+  await s.task("t1-a", { "src/a.ts": "a\n", "lib/a.ts": "a\n" });
+  await s.run(["runner"]);
+  const file = join(s.jobDir, "check-runner-1.json"), text = readFileSync(file, "utf8"), c = s.ctx(), run = c.run;
+  rmSync(file);
+  // The check asks git for the state of the code, reads the earlier results, and asks git again: the runner ends just then.
+  let reads = 0;
+  c.run = async (cmd, args, opts) => {
+    if (args.includes("status") && ++reads === 2) writeFileSync(file, text);
+    return run(cmd, args, opts);
+  };
+  assert.equal(await main(["check", "001-export", "--json"], c), 0, c.errors.join("\n"));
+  assert.equal(step(lastJson(c), "test").reused, "check-runner-1", `git status calls: ${reads}`);
+  assert.equal(s.ran(), 1);
+});
+
 test("AC14 one runner per repo: a second start only asks the first to look once more; a dead one counts for nothing", async () => {
   const s = await runnerJob(), c = s.ctx();
   assert.equal(await startRunner(c, s.repo), null);
@@ -206,4 +245,59 @@ test("AC3 the runner does nothing while main has vm off", async () => {
   const ctx = s.ctx();
   await main(["runner", "--json"], ctx);
   assert.equal(s.ran(), 0);
+});
+
+const UI = { paths: ["ui/**"], test: "echo ui unit", e2e: "echo ui e2e" };
+/** A job with two UI tasks whose UI steps are both left out of a task's check. @param {string[]} [lines] more task lines */
+async function uiRunnerJob(lines = []) {
+  const s = await vmJob({ version: 1, vm: VM, components: { ui: { ...UI, inTask: { test: "never" } } } }, { plan: `## Tasks\n${["t1-list | ui | after: - | ui/list.ts", "t2-detail | ui | after: - | ui/detail.ts, src/types.ts", ...lines].map((l) => `- ${l}\n`).join("")}` });
+  const run = async (/** @type {string[]} */ args) => {
+    const ctx = s.ctx();
+    assert.equal(await main([...args, "--json"], ctx), 0, [...ctx.output, ...ctx.errors].join("\n"));
+    return { r: lastJson(ctx), calls: ctx.calls };
+  };
+  const ran = async () => (await run(["runner"])).r.ran.flatMap((/** @type {any} */ x) => JSON.parse(readFileSync(join(s.jobDir, `${x.name}.json`), "utf8")).steps.filter((/** @type {any} */ st) => !st.reused && st.kind !== "setup").map((/** @type {any} */ st) => `${st.component} ${st.kind}`));
+  return { ...s, run, ran,
+    /** @param {string} task @param {Record<string, string>} files */
+    async task(task, files) {
+      if (!existsSync(s.taskWt(task))) await run(["task", "start", "001-export", task]);
+      commit(s.taskWt(task), files);
+      const { later } = (await run(["check", "001-export", "--task", task])).r;
+      return { later: (later ?? []).map((/** @type {any} */ l) => l.kind), merged: await run(["task", "merge", "001-export", task]) };
+    } };
+}
+
+test("waits AC7 the runner runs a left-out test at once, but the UI step only after the last task of the UI is merged", async () => {
+  const s = await uiRunnerJob(), first = await s.task("t1-list", { "ui/list.ts": "1\n" });
+  assert.deepEqual([first.later, startsRunner(first.merged.calls)], [["test", "e2e"], 1]);
+  assert.deepEqual(await s.ran(), ["ui test"]);
+  // The last one runs it itself when it fits: here it is left out for its time.
+  for (let n = 1; n <= 9; n++) writeFiles(s.repo, { [`factory/jobs/000-old/check-${n}.json`]: JSON.stringify({ machine: { cpu: "Test CPU", cores: 24 },
+    steps: [{ component: "ui", kind: "e2e", command: UI.e2e, code: 0, seconds: 8400, place: "vm", cores: 4, memoryGb: 8 }] }) });
+  assert.deepEqual((await s.task("t2-detail", { "ui/detail.ts": "2\n" })).later, ["test", "e2e"]);
+  assert.deepEqual((await s.ran()).sort(), ["ui e2e", "ui test"]);
+  assert.deepEqual(await s.ran(), []);
+});
+
+test("waits AC7 an open task of the test-writer holds the runner's UI step up, but not with Codex off", async () => {
+  const s = await uiRunnerJob(["t3-accept | ui | after: - | ui/accept.ts | by: test-writer"]);
+  await s.task("t1-list", { "ui/list.ts": "1\n" });
+  writeFiles(s.jobDir, { "status/lead.json": JSON.stringify({ tasks: { "t1-list": "merged", "t2-detail": "merged" } }) });
+  assert.deepEqual(await s.ran(), ["ui test"]);
+  const file = join(s.repo, "factory/board.json"), board = JSON.parse(readFileSync(file, "utf8"));
+  board.jobs[0].codexOff = true;
+  writeFileSync(file, JSON.stringify(board));
+  assert.deepEqual(await s.ran(), ["ui e2e"]);
+});
+
+test("waits AC7 the merge of a task in the job worktree of a grown job starts the runner for what waited for it", async () => {
+  const s = await uiRunnerJob(), file = join(s.repo, "factory/board.json"), board = JSON.parse(readFileSync(file, "utf8"));
+  board.jobs[0].inJobWorktree = ["t2-detail"];
+  writeFileSync(file, JSON.stringify(board));
+  await s.task("t1-list", { "ui/list.ts": "1\n" });
+  assert.deepEqual(await s.ran(), ["ui test"]);
+  commit(s.jobWt, { "ui/detail.ts": "2\n" });
+  const { calls } = await s.run(["task", "merge", "001-export", "t2-detail"]);
+  assert.equal(startsRunner(calls), 1);
+  assert.ok((await s.ran()).includes("ui e2e"));
 });

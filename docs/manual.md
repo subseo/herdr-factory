@@ -420,7 +420,7 @@ gets a new letter; old letters stay. It edits no code.
 
 ### Developer
 
-One per task, in its own tab and task worktree (size S: directly in the job worktree). It reads
+One per task, in its own tab and task worktree (size S: directly in the job worktree, and a task that began there stays there when the job grows). It reads
 the spec, the plan, the architecture, the component's file and the lessons, then builds its task
 test-first: the spec's test cases become tests before the code. A `[live]` AC gets the script
 the plan names: it starts the app, checks through its API, CLI or logs and exits non-zero on a
@@ -474,7 +474,7 @@ Up to five per round, each in its own lane:
 | code | correctness, edge cases, error handling, races; do the tests really prove the ACs (with a **spot check**: it breaks the feature in a throwaway worktree, the test must fail). Size S: also a quick look at the other lanes |
 | security | vulnerabilities, secrets, input handling (paths, traversal, injection), auth, permissions, unsafe writes, network, dependencies |
 | ux | flows, states, error messages, keyboard, focus, accessibility; judged from the UI test screenshots |
-| ui | visual consistency: spacing, type, colours and tokens, reused components, themes; from the screenshots |
+| ui | visual consistency: spacing, type, colours and tokens, reused components; from the screenshots, other themes from the code |
 | architecture | the architect, see above |
 
 With a [mixed preset](#claude-builds-codex-reviews) they run on Codex in terminals of their own.
@@ -1310,7 +1310,7 @@ ran again unchanged: 160 min on files that were green before, 148 of them in --f
 ```
 
 - **The steps**, the most minutes first, at most 15. The minutes are those of all runs, also red ones and the finished steps of a check that was stopped. `reused` steps did not run, `picked` ones ran
-  [only some UI tests](#which-ui-tests-a-task-check-runs). The median is that of whole runs that were green or hit the time limit.
+  [only some UI tests](#which-ui-tests-a-task-check-runs). The median is that of whole runs that were green or hit the time limit. Beside it stands how many UI tests the newest whole run had.
 - **`left out`**: so many task checks left the step for the job's check. `red later`: so often the job's check then found it red. Many of these mean that
   [the budget of a task check](#the-budget-of-a-task-check) is too small, or that the step should be `"always"`.
 - **`ran again unchanged`**: a whole run of the step was green on the same component files before (a `gate` of the repo: on the same tree), in any job. A `setup` never counts: each worktree needs its own. `--full` checks repeat on purpose. Many minutes
@@ -1336,8 +1336,12 @@ check-t2-store-1: green (3 steps)
   left for the job's check: ui e2e (usually 7 min), but for 2 of 40 specs
 ```
 
+- **A UI step waits while other tasks build the same part.** As long as another task of its component is not merged, the `e2e` step is left for the job's check, however quick it is: half a UI says little, and most of these runs were
+  red. The check of the last task runs it, when it fits. Two last tasks at the same time both leave it out. With the recorder the specs the task itself changed still run. What the job's check or the runner found red runs anyway: they saw the
+  part finished. A task of the test-writer holds up only the runner. `left for the job's check: ui e2e (t3-list and t4-detail still build it)` names the tasks.
+
 Nothing is left out when the job has only one task or is small (size S), when `plan.md` cannot be read, for a step that is reused or that was red as a whole in the newest check of the job or
-of this task (unless it is `"never"`), and with `--all`. In the result file the steps are in `later`.
+of this task (unless it is `"never"`; a UI step that waits for other tasks waits also when this task's own check found it red), and with `--all`. In the result file the steps are in `later`.
 
 The price: a fault in a long test shows only when the tasks are merged. The job's check then names who may have caused it:
 `app test is red; its files were changed by t2-store, t5-scripts`. `factory checks --spent` shows how often that happens. If it is too often, give the
@@ -1418,6 +1422,7 @@ core-minutes: a step that takes 3 minutes in 4 cores (12) fits, one that takes 1
 
 Steps that the check of a task left out need not wait for the job's check. After each `factory task merge` the factory starts `factory runner` in a terminal of its own, when something was left out. It is a program, not an agent:
 - It runs these steps on the job branch as it is now, in VMs nobody else needs. When a check waits for room, it stops and starts the step again later.
+- A UI step waits until the last task of its component is merged, the test-writer's too.
 - Green: the job's check takes the result over. Red: the lead gets a message with the log and the tasks that changed the files, once per fault, and the checks of the tasks no longer leave this step out.
 - When nothing is left it makes a newer base if `main` moved and the last one is 4 hours old. Then it ends.
 
@@ -1429,8 +1434,16 @@ If the project has a web UI, `/factory setup` (or the skeleton) sets up Playwrig
 runs against its dev server with the backend mocked at its boundary (`page.route` for HTTP, a
 replaced `window.__TAURI_INTERNALS__` for Tauri), through a `mockApi(page, responses)` helper
 that fails on calls without an answer. Each worktree gets its own port, so parallel checks never
-collide with each other or with your dev server. Every `[e2e]` AC gets a test named after it that
-screenshots every visible state the spec names.
+collide with each other or with your dev server. Every `[e2e]` AC gets a test named after it.
+
+**How many there are.** UI tests are the slowest ones, so the agents write few. The rule is in `factory/ui-tests.md`, and everyone who writes, asks for or judges a UI test goes by it:
+- The browser only for what needs it: the main way through a feature, rights, loss of data, real layout and focus. The rest is a unit test.
+- One theme and one size: those you name under "UI tests" in `factory/architecture.md`, else the app's default theme at 1280×800. Others only when you ask for them or something behaves differently there.
+- One screenshot for each new or changed view, not for each state.
+
+Your own rule in `factory/architecture.md` wins, also one that asks for more. Does an older one ask for every theme or size, change it: the kit does not touch your file. Tests that are there stay until a job removes them.
+
+`factory merge` says how many there are and how many the job added (`ui: 2908 UI tests, 34 more than before`), and `factory checks --spent` shows the number beside the step. Both only tell: nothing stops because of them.
 
 #### Which UI tests a task check runs
 
@@ -2322,7 +2335,7 @@ sessions have none. They copy only from `~/.claude/projects`, `~/.codex/sessions
 | `factory/manager.json` | manager | the manager's name |
 | `factory/local/<agent>.md` | you | your own rules for one agent; they win over its file |
 | `factory/history/<job>/` | `factory merge` | the record of every merged job; `design/` keeps a design job's `chosen.*` |
-| `factory/README.md`, `factory/review-format.md` | managed | the rules every agent reads |
+| `factory/README.md`, `factory/review-format.md`, `factory/ui-tests.md` | managed | the rules every agent reads; what gets a UI test |
 | `.claude/agents/factory-*.md`, `.claude/skills/factory/` | managed | the agents and the manager (`SKILL.md` and the files it reads for rare flows) |
 | `.claude/plugins/factory-band/` | managed | the [factory band](#the-factory-band) plugin; `factory init` and `update` install it with `--scope local` (`extraKnownMarketplaces` and `enabledPlugins` in `.claude/settings.local.json`) |
 | `.claude/settings.json` | merged | allow entries, `git push` denied (deny rules and the no-push hook), the board guard hook, the log hooks, the resume hooks |
@@ -2335,6 +2348,7 @@ sessions have none. They copy only from `~/.claude/projects`, `~/.codex/sessions
 | `factory/jobs/<job>/` | agents, git-ignored | the JOB folder while a job runs |
 | `factory/night/<run>/` | spec-reviewer, manager, CLI; git-ignored | a [night run](#night-run)'s `questions.md` with your answers and `report.md` |
 | `factory/log/test-map-<component>.json` | `factory merge`, git-ignored | which source files each UI test uses, from the last full check that was merged. Delete it, and the next jobs start without it |
+| `factory/log/ui-tests.json` | `factory merge`, git-ignored | how many UI tests each component has. Delete it, and the next merge names no difference |
 | `factory/log.on`, `factory/log/` | `factory log`, git-ignored | the log switch, the manager's logs; also `board.last.json`, a copy of the board after each write. When `board.json` cannot be read, the CLI goes on with the copy, warns, and keeps the broken file as `board.broken-<time>.json`; without a good copy every command exits 3 and writes nothing |
 | `.claude/hooks/factory-log.mjs` | managed | the hook script of `factory log` |
 | `.claude/hooks/factory-resume.mjs` | managed | reports a Claude session's resume command to herdr when `resume` is on (see [Reboot and resume](#reboot-and-resume)) |
@@ -2583,7 +2597,7 @@ conflict, foreign files, a hand-edited file, no free slot, code that changed und
 | `factory config --size auto` / `--size <component>.<test\|e2e>=<small\|medium\|large>` | manager only, band | the same for the [size of the VM](#checks-in-microvms) of a step; `auto` also raises one that ran out of memory |
 | `factory config --vm network=<public\|all\|off>` / `--vm build=<small\|medium\|large>` | manager only, band | the network of the test VMs (`public`: the internet but not your own network, `all`: both, `off`: none; setup, gate and builds always have the internet), or the size of the VM that builds. One commit with only `project.json`, exit 3 as above |
 | `factory config --rerun <component>.e2e=<on\|off>` | manager only, band; only on your word | `off`: after a red run a check during a job repeats the whole Playwright step, not only the red tests (writes `null`; replaces a command of your own). `on`: take the `null` away (a command of your own that `off` replaced does not come back); exit 3 with the reason when no command is sure to repeat only the red tests, or when the step has a `rerun` of your own. One commit with only `project.json`; finished jobs need no rebase for it. A `--full` check repeats the whole step with both, see [Checks](#checks) |
-| `factory merge <job> [--keep]` | manager | needs a green full check (not for a branch that adds nothing, like an audit-only job) and your approval of every check it weakens (exit 3 otherwise: `factory hold <job> escalate`); merge into main with history, triage and lessons, go to waiting jobs, the next rebase, the setup of each component the merge changed in REPO (`prepared`; a failure is a warning; a new or changed setup is only shown, `notRun`: `setup not run: <c> …`, see [Installs in REPO](#installs-in-repo), and stays on the board as `pendingSetups` – the band's `setup:<c>` – until you answer it or a later merge runs that setup) and the clean-up, also of [old data](#temp-folders-and-old-data) of other jobs that are done (JSON `cleanup`, `cleaned`; the merge commit subject is the feature up to ` – `, at most 72 characters, then `(factory job <id>)`); it keeps what the last full check recorded of the UI tests as `factory/log/test-map-<component>.json`, and warns when the old one stays; after a failure past the merge commit (exit 1 `<job> is merged as <sha>, but the board was not updated`) run it again: it adds nothing twice and still lists the `decisions.md:` lines of the merge commit |
+| `factory merge <job> [--keep]` | manager | needs a green full check (not for a branch that adds nothing, like an audit-only job) and your approval of every check it weakens (exit 3 otherwise: `factory hold <job> escalate`); merge into main with history, triage and lessons, go to waiting jobs, the next rebase, the setup of each component the merge changed in REPO (`prepared`; a failure is a warning; a new or changed setup is only shown, `notRun`: `setup not run: <c> …`, see [Installs in REPO](#installs-in-repo), and stays on the board as `pendingSetups` – the band's `setup:<c>` – until you answer it or a later merge runs that setup) and the clean-up, also of [old data](#temp-folders-and-old-data) of other jobs that are done (JSON `cleanup`, `cleaned`; the merge commit subject is the feature up to ` – `, at most 72 characters, then `(factory job <id>)`); it says [how many UI tests](#ui-tests) there are and how many the job added (JSON `uiTests`); it keeps what the last full check recorded of the UI tests as `factory/log/test-map-<component>.json`, and warns when the old one stays; after a failure past the merge commit (exit 1 `<job> is merged as <sha>, but the board was not updated`) run it again: it adds nothing twice and still lists the `decisions.md:` lines of the merge commit |
 | `factory cleanup <job> [--all]` | you | end terminals, remove worktrees and task branches (`--all`: also lead, job worktree, space, temp folder); a worktree with uncommitted changes is kept (one that holds only files the checks left says so); `factory merge` does it by itself |
 | `factory cleanup --old [--dry-run]` | manager only | delete what jobs that are done left: temp folders, and screenshots 14 days after the merge; also folders in RAM of killed checks; `--dry-run` only lists it, see [Temp folders and old data](#temp-folders-and-old-data) |
 | `factory seed <from> <to>` | internal, you | warm start for a worktree |
@@ -2857,7 +2871,7 @@ injection, not an agent that works around them on purpose; the rules forbid that
   changes that file again.
   A managed file the kit no longer ships is removed, but only a regular file with a kit name
   (`.claude/agents/factory-*`, `.claude/hooks/factory-*`, `.claude/skills/factory/`,
-  `factory/README.md`, `factory/review-format.md`, `factory/tools/`, `factory/.gitignore`, `factory/.gitattributes`) that
+  `factory/README.md`, `factory/review-format.md`, `factory/ui-tests.md`, `factory/tools/`, `factory/.gitignore`, `factory/.gitattributes`) that
   `factory/kit.lock.json` names, never one behind a linked folder.
 
 Update the CLI and a project:

@@ -22,8 +22,8 @@ or `[manual]`).
 Setup, gate and test commands per component (the same as in factory/project.json).
 
 ## UI tests
-How the UI is tested without a real backend, where tests go, how they are named, what can't
-be covered.
+How the UI is tested without a real backend, where tests go, how they are named, the one
+theme and size they run in, what can't be covered.
 
 ## Design
 Only for a project with a UI (otherwise write "No UI."). The files that hold the design rules

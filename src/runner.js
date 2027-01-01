@@ -17,6 +17,7 @@ import { AT_REST, pausedJobs, tellLead } from "./restart.js";
 import { LOOK_MS, RUNNER, inState, lives, runnerFound, stateFile } from "./runner-state.js";
 import { stepName } from "./time-spent.js";
 import { namedSteps } from "./step-times.js";
+import { stillBuilding } from "./ui-waits.js";
 import { mergedTasks } from "./ui-run.js";
 import { checkInVms } from "./vm-check.js";
 import { allLayers, systemKey, useBase } from "./vm-layers.js";
@@ -29,13 +30,14 @@ import { GaveWay, RUNNER_RANK, poolState } from "./vm-pool.js";
 const BASE_AGE_MS = 4 * 60 * 60_000;
 
 /** What the newest checks of a job's merged tasks left out, by stepKey. Any agent can write those files: they only name steps, what runs is what the
- *  config says. @param {string} jobDir @returns {Promise<Set<string>>} */
-async function leftOut(jobDir) {
+ *  config says. A UI step waits until the last task of its component is merged, the test-writer's too.
+ *  @param {Job} job @param {string} jobDir @returns {Promise<Set<string>>} */
+async function leftOut(job, jobDir) {
   /** @type {Set<string>} */
-  const left = new Set();
+  const left = new Set(), builds = await stillBuilding(jobDir, { tests: !job.codexOff });
   for (const task of await mergedTasks(jobDir)) {
     const n = (await numbers(jobDir, `check-${task}-`)).at(-1), result = n === undefined ? null : await readResult(join(jobDir, `check-${task}-${n}.json`));
-    for (const step of namedSteps(result?.later)) left.add(stepKey(step));
+    for (const step of namedSteps(result?.later)) if (step.kind !== "e2e" || !builds(step.component).length) left.add(stepKey(step));
   }
   return left;
 }
@@ -57,10 +59,10 @@ export async function startRunner(ctx, repo) {
   }
 }
 
-/** After a task's merge: is there something for the runner? @param {Ctx} ctx @param {string} repo @param {string} jobDir @returns {Promise<string|null>} a warning */
-export async function runnerAfterTask(ctx, repo, jobDir) {
+/** After a task's merge: is there something for the runner? @param {Ctx} ctx @param {string} repo @param {Job} job @param {string} jobDir @returns {Promise<string|null>} a warning */
+export async function runnerAfterTask(ctx, repo, job, jobDir) {
   const config = await loadConfig(repo).catch(() => null);
-  return config?.vm && (await leftOut(jobDir)).size ? startRunner(ctx, repo) : null;
+  return config?.vm && (await leftOut(job, jobDir)).size ? startRunner(ctx, repo) : null;
 }
 
 /** The base to make anew: main has moved, and the last one is not too young. @param {Ctx} ctx @param {string} repo @param {import("./config.js").ProjectConfig|null} config REPO's */
@@ -105,19 +107,24 @@ export async function runRunner(ctx, repo) {
   /** @type {Set<string>} */
   const failed = new Set();
   let way = new AbortController();
+  let looks = false;
   const stop = ctx.every(LOOK_MS, async () => {
+    // One look at a time: on a busy machine they would pile up, and nobody else would get the file.
+    if (looks) return;
+    looks = true;
     const { running, waiting } = await poolState(ctx).catch(() => ({ running: [], waiting: [] }));
     const isNeeded = running.some((h) => h.rank === RUNNER_RANK && h.project === project) && waiting.some((w) => w.rank !== RUNNER_RANK);
     const wanted = await inState(ctx, repo, (state) => {
       state.seen = Date.now();
       return state.wanted;
     }).catch(() => true);
+    looks = false;
     if (isNeeded && !wanted) way.abort();
   });
 
   /** @param {Job} job @returns {Promise<boolean>} was there something to run */
   const runJob = async (job) => {
-    const jp = jobPaths(repo, await worktreeBase(ctx, repo), job.id), left = await leftOut(jp.dir);
+    const jp = jobPaths(repo, await worktreeBase(ctx, repo), job.id), left = await leftOut(job, jp.dir);
     if (!left.size || !await exists(jp.worktree) || await mergeOpen(ctx, jp.worktree)) return false;
     const main = await loadConfig(repo), vm = main.vm && jobVm(main, await loadJobConfig(repo, jp.worktree));
     if (!vm) return false;

@@ -5,11 +5,12 @@ import { isCut, stepKey } from "./affected.js";
 import { codeOf } from "./check-partial.js";
 import { cut as short, isObject, oneLine } from "./files.js";
 import { median, namedSteps, results, wholeRun } from "./step-times.js";
+import { isCount } from "./ui-count.js";
 import { machineKey } from "./vm-pool.js";
 
 /** @typedef {{component: string|null, kind: string, command: string}} StepName */
 /** `minutes`: of all runs; `picked`: the runs of only some tests; `later`: the task checks that left it out (task-budget.js), `redLater`: how often the
- *  job's own check found it red right after that; `median`: seconds of the whole runs that were green or hit the time limit. @typedef {StepName & {minutes: number, runs: number, red: number, reused: number, picked: number, later: number, redLater: number, median: number|null}} SpentStep */
+ *  job's own check found it red right after that; `median`: seconds of the whole runs that were green or hit the time limit; `tests`: the UI tests of the newest whole run. @typedef {StepName & {minutes: number, runs: number, red: number, reused: number, picked: number, later: number, redLater: number, median: number|null, tests?: number}} SpentStep */
 /** `full`: those of `minutes` in --full checks, which repeat everything on purpose. @typedef {{minutes: number, full: number}} Again */
 /** @typedef {{days: number, checks: number, minutes: number, steps: SpentStep[], again: Again & {steps: (StepName & Again)[]}}} Spent */
 
@@ -48,9 +49,9 @@ export async function spentTime(repo, { days, now }) {
       own: OWN.test(basename(path)), ended: step.timedOut === true || step.tooMuch === true,
       // Not one that got green by repeating only what failed (as in check-reuse.js).
       all: code === 0 && !step.reused && !isCut(step) && (step.rerun === undefined || step.whole === true), reused: Boolean(step.reused), cut: isCut(step),
-      whole: wholeRun(step), full: result.full === true, files: filesOf(result, step) });
+      whole: wholeRun(step), full: result.full === true, files: filesOf(result, step), tests: isCount(step.tests) ? step.tests : null });
   }
-  /** @type {Map<string, {name: StepName, seconds: number, runs: number, red: number, reused: number, picked: number, later: number, redLater: number, again: number, full: number, whole: number[]}>} */
+  /** @type {Map<string, {name: StepName, seconds: number, runs: number, red: number, reused: number, picked: number, later: number, redLater: number, again: number, full: number, whole: number[], tests: number|null}>} */
   const steps = new Map();
   /** The steps with the files they were green on. @type {Set<string>} */
   const green = new Set();
@@ -58,7 +59,7 @@ export async function spentTime(repo, { days, now }) {
   /** What a task's check left out and no own check of the job has run since: by job and step. @type {Set<string>} */
   const open = new Set();
   // Oldest first: green before counts only what came before.
-  for (const { name, key, path, age, seconds, reused, cut, whole, full, files, ...run } of all.reverse()) {
+  for (const { name, key, path, age, seconds, reused, cut, whole, full, files, tests, ...run } of all.reverse()) {
     const ofJob = JSON.stringify([dirname(path), key]);
     if (run.left) open.add(ofJob);
     // A run over its limit found nothing: the next one does.
@@ -66,8 +67,9 @@ export async function spentTime(repo, { days, now }) {
     const state = run.left || files === null ? null : JSON.stringify([key, files]), known = state !== null && green.has(state);
     if (state !== null && run.all) green.add(state);
     if (age > days) continue;
-    const s = steps.get(key) ?? { name, seconds: 0, runs: 0, red: 0, reused: 0, picked: 0, later: 0, redLater: 0, again: 0, full: 0, whole: [] };
+    const s = steps.get(key) ?? { name, seconds: 0, runs: 0, red: 0, reused: 0, picked: 0, later: 0, redLater: 0, again: 0, full: 0, whole: [], tests: null };
     steps.set(key, s);
+    s.tests = tests ?? s.tests;
     checks.add(path);
     if (run.left) {
       s.later++;
@@ -90,7 +92,7 @@ export async function spentTime(repo, { days, now }) {
   const most = (/** @type {{minutes: number}} */ a, /** @type {{minutes: number}} */ b) => b.minutes - a.minutes;
   return {
     days, checks: checks.size, minutes: sum("seconds"),
-    steps: list.map((s) => ({ ...s.name, minutes: minutesOf(s.seconds), runs: s.runs, red: s.red, reused: s.reused, picked: s.picked, later: s.later, redLater: s.redLater, median: s.whole.length ? median(s.whole) : null })).sort(most),
+    steps: list.map((s) => ({ ...s.name, minutes: minutesOf(s.seconds), runs: s.runs, red: s.red, reused: s.reused, picked: s.picked, later: s.later, redLater: s.redLater, median: s.whole.length ? median(s.whole) : null, ...(s.tests === null ? {} : { tests: s.tests }) })).sort(most),
     again: { minutes: sum("again"), full: sum("full"), steps: list.filter((s) => s.again).map((s) => ({ ...s.name, minutes: minutesOf(s.again), full: minutesOf(s.full) })).sort(most) },
   };
 }

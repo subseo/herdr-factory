@@ -226,7 +226,7 @@ its own lanes must write the `closed` line. Backlog findings go to triage, fix a
 
 Each AC in `spec.md` names the test that proves it:
 - `[unit]`, `[integration]` (backend, database, CLI run): tests in the component.
-- `[e2e]`: the UI in a browser with the backend mocked (see "UI tests" in architecture.md).
+- `[e2e]`: the UI in a browser with the backend mocked (when: `factory/ui-tests.md`, how: architecture.md).
 - `[review]`: a reviewer checks it by reading the diff or running a command.
 - `[live]`: an agent checks it in the real running app with a script (start the app, check
   through its API, CLI or logs, exit non-zero on a failure). plan.md names the script in the
@@ -246,15 +246,14 @@ Each AC in `spec.md` names the test that proves it:
 - **UI tests in a task's check**: those its changes can concern, in doubt all; those red since another
   task are `left out`.
 - **Its budget**: 5 minutes of `test` and `e2e` steps (`taskBudget`), quick ones first; the others are `left for
-  the job's check`, which runs them. A component's `inTask` (`always`, `never`) and `--all` override it.
+  the job's check`, as is `e2e` while other tasks build its component.
+  A component's `inTask` (`always`, `never`) and `--all` override it.
 - **After the rebase** in the merge queue `factory check <job> --full` runs every component;
   `factory merge` needs it green at the branch tip.
 - Steps that were green on the same code in any worktree of the job are **reused** (a task check counts for the job check after `factory task merge`, but no UI step that ran a part).
   During the job a component's steps are also reused while its files are unchanged (its
-  `paths` plus files in no component that are not ignored), even if other components
-  changed, also while the step ran. The repo `gate` steps and `--full` checks still need a step that ran on the same
-  code (never one reused this way, marked `byKey`). `setup` is reused only from a check in
-  the same worktree.
+  `paths` plus files in no component that are not ignored), even if others changed, also while the step ran. The repo `gate` steps and `--full` checks still need a step that ran on the same
+  code (never one marked `byKey`). `setup` is reused only in the same worktree.
 - A failed `test` or `e2e` step runs once more: in a `--full` check the whole step, else only what
   failed when that is known (Playwright, or `rerun`). A step that got green by repeating only what
   failed (`whole: false`) counts for no `--full` check. One that is `flaky` during the job and then
@@ -264,7 +263,7 @@ Each AC in `spec.md` names the test that proves it:
   says, not your worktree's; a merging job's step goes first, a fill job's last. `factory live` runs one app at a time.
 - `time limit: …`: the step ran too long for its queue and was ended. Find what hangs.
 - Commit before a check: the gate only counts committed work. Never commit, merge or edit
-  tracked files in its worktree while it runs or waits: that stops it, or it does not count.
+  tracked files in its worktree while it runs or waits: it stops or does not count.
 - **With `vm` in `project.json`** (not `"on": false`) steps run in microVMs, on the state at the check's start: you
   may edit meanwhile. The worktree has no build: run every test with `factory test`.
 - Exit 3 without a `check-<n>.json`: the terminal says why and what to do.

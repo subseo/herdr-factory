@@ -23,8 +23,8 @@ export const UI_FILES = {
 export const E2E = "pnpm --dir ui e2e";
 
 /** ui/state/red: the titles that are red; flaky: red in the first run only; mode: norecorder, nothing (a list finds no test), crash (red outside
- *  its tests), nolist (red without a list), kill (ends by a signal after its list), hang. */
-const PLAYWRIGHT = `#!/usr/bin/env node
+ *  its tests), nolist (red without a list), nonumber (does not say how many tests run), kill (ends by a signal after its list), hang. */
+export const PLAYWRIGHT = `#!/usr/bin/env node
 const fs = require("node:fs"), path = require("node:path");
 const args = process.argv.slice(2), at = (f) => { try { return fs.readFileSync("state/" + f, "utf8").trim().split("\\n").filter(Boolean); } catch { return []; } };
 const after = (name) => { const i = args.indexOf(name); return i < 0 ? null : fs.readFileSync(args[i + 1], "utf8").split("\\n").map((l) => l.trim()).filter(Boolean); };
@@ -39,6 +39,7 @@ if (list) tests = tests.filter((t) => list.includes(t.file) && list.includes(t.a
 if (out) tests = tests.filter((t) => !out.includes("[] › " + t.at + " › " + t.title));
 if (args.includes("--last-failed")) { const { failedTests } = JSON.parse(fs.readFileSync(last, "utf8")); tests = tests.filter((t) => failedTests.includes(t.id)); }
 fs.appendFileSync("state/ran", JSON.stringify({ args: args.filter((a) => !a.startsWith("/")), tests: tests.map((t) => t.title) }) + "\\n");
+if (!mode.includes("nonumber")) console.log("Running " + tests.length + " test" + (tests.length === 1 ? "" : "s") + " using 1 worker");
 if (mode.includes("hang")) { setTimeout(() => {}, 600000); return; }
 if (!mode.includes("norecorder") && process.env.FACTORY_TEST_MAP) for (const t of tests)
   fs.appendFileSync(process.env.FACTORY_TEST_MAP, JSON.stringify({ id: t.id, project: "", spec: path.posix.join("ui/e2e", t.file), root: "ui/e2e", dirs: smoke.length ? ["ui/e2e", "ui/smoke"] : ["ui/e2e"], ...(t.at === t.file ? {} : { at: "ui/e2e/" + t.at }), title: [t.title], files: t.uses.map((u) => "ui/src/" + u) }) + "\\n");

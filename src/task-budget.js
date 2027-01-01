@@ -9,10 +9,12 @@ import { oneLine, readPlainText } from "./files.js";
 import { parsePlanTasks } from "./plan.js";
 import { duration } from "./step-queue.js";
 import { namedSteps, usualTimes } from "./step-times.js";
+import { stillBuilding } from "./ui-waits.js";
 
 /** @typedef {import("./affected.js").Step} Step */
-/** A step the job's check has to run. `usual`: seconds, null when nobody knows; `ran`: the smaller choice of its specs that did run.
- *  @typedef {{component: string|null, kind: "test"|"e2e", command: string, usual: number|null, ran?: {specs: number, of: number}}} Later */
+/** A step the job's check has to run. `usual`: seconds, null when nobody knows; `ran`: the smaller choice of its specs that did run;
+ *  `waits`: the tasks that still build its component.
+ *  @typedef {{component: string|null, kind: "test"|"e2e", command: string, usual: number|null, waits?: string[], ran?: {specs: number, of: number}}} Later */
 
 /** `share`: the cores of the pool for one of `maxParallel` tasks; `cores`: those a step gets; `counts`: the runs its usual time comes from.
  *  @typedef {{share: number, cores: (step: Step) => number, counts: import("./step-times.js").Counts}} VmBudget */
@@ -45,9 +47,10 @@ const ruleOf = (config, { component, kind }) => component !== null && Object.has
 /**
  * The steps of a task's check within the budget. Nothing is left out when the job has only this task, because its check is as good as the job's,
  * or when nobody can read the plan. A step that is red in the newest check of the job or of this task runs too, unless it is `never` in a task's
- * check: somebody repairs it, and green without it would send the job into the same red check again.
+ * check: somebody repairs it, and green without it would send the job into the same red check again. A UI step waits while other tasks build its
+ * component, also when it was red in this task's own check: the job's check and the runner saw the component finished, this one did not.
  * @param {{repo: string, jobDir: string, task: string, config: import("./config.js").ProjectConfig, steps: Step[], reusable: (step: Step) => unknown,
- *   fewer: Map<string, (share: number) => Step|null>, vm?: VmBudget}} check `config`: REPO's, so no branch can change its own budget; `fewer`: of chooseTests;
+ *   fewer: Map<string, (share: number, why?: string) => Step|null>, vm?: VmBudget}} check `config`: REPO's, so no branch can change its own budget; `fewer`: of chooseTests;
  *   `vm`: of a check in VMs, whose budget counts cores too
  * @returns {Promise<{steps: Step[], later: Later[]}>}
  */
@@ -57,34 +60,39 @@ export async function taskBudget({ repo, jobDir, task, config, steps, reusable, 
   try {
     if (parsePlanTasks(await readPlainText(join(jobDir, "plan.md")) ?? "").length < 2) return all;
   } catch { return all; }
-  const red = new Set([...await redSteps(jobDir, "check-"), ...await redSteps(jobDir, `check-${task}-`), ...await redInRunner(jobDir)]), usual = await usualTimes(repo, vm?.counts);
-  const inTask = (/** @type {Step} */ step) => ruleOf(config, step);
-  return withinBudget(steps, { minutes: config.taskBudget * (vm?.share ?? 1), cores: vm?.cores, usual, inTask, free: (step) => !!reusable(step) || (red.has(stepKey(step)) && inTask(step) !== "never"),
-    fewer: (step, seconds) => fewer.get(stepKey(step))?.(seconds / (usual.get(stepKey(step)) || 1)) ?? null });
+  const red = new Set([...await redSteps(jobDir, "check-"), ...await redInRunner(jobDir)]), ownRed = new Set(await redSteps(jobDir, `check-${task}-`)), usual = await usualTimes(repo, vm?.counts);
+  const inTask = (/** @type {Step} */ step) => ruleOf(config, step), builds = await stillBuilding(jobDir, { task, tests: false });
+  const waits = (/** @type {Step} */ step) => step.kind === "e2e" ? builds(step.component) : [];
+  const isRed = (/** @type {Step} */ step) => red.has(stepKey(step)) || (ownRed.has(stepKey(step)) && !waits(step).length);
+  return withinBudget(steps, { minutes: config.taskBudget * (vm?.share ?? 1), cores: vm?.cores, usual, inTask, waits, free: (step) => !!reusable(step) || (isRed(step) && inTask(step) !== "never"),
+    fewer: (step, seconds, waiting) => {
+      const choose = fewer.get(stepKey(step));
+      return (waiting ? choose?.(0, "others still build it: only specs this task changed") : choose?.(seconds / (usual.get(stepKey(step)) || 1))) ?? null;
+    } });
 }
 
 /** What a check says about the steps it left out. @param {Later[]} later @param {import("./config.js").ProjectConfig} config REPO's */
-export const laterLines = (later, config) => later.map(({ component, kind, usual, ran }) => {
+export const laterLines = (later, config) => later.map(({ component, kind, usual, waits = [], ran }) => {
   const never = ruleOf(config, { component, kind }) === "never";
-  const about = [...usual === null ? [] : [`usually ${duration(usual)}`], ...never ? ["inTask: never"] : []].join(", ");
+  const about = [...waits.length ? [`${waits.length > 1 ? `${waits.slice(0, -1).join(", ")} and ` : ""}${waits.at(-1)} still build${waits.length > 1 ? "" : "s"} it`] : [], ...usual === null ? [] : [`usually ${duration(usual)}`], ...never ? ["inTask: never"] : []].join(", ");
   return `  left for the job's check: ${oneLine(component ?? "repo")} ${kind}${about ? ` (${about})` : ""}${ran ? `, but for ${ran.specs} of ${ran.of} specs` : ""}`;
 });
 
 /**
  * @param {Step[]} steps
  * @param {{minutes: number, cores?: (step: Step) => number, usual: Map<string, number>, inTask: (step: Step) => "always"|"never"|undefined, free: (step: Step) => boolean,
- *   fewer: (step: Step, seconds: number) => Step|null}} opts `minutes`: of one core, 0 is off; `cores`: how many a step uses at once, 1 when left out; `usual`: seconds by stepKey; `free`: runs whatever it takes and
- *   uses no room; `fewer`: a smaller choice of a step's tests for the seconds that are left, null when there is none
+ *   waits?: (step: Step) => string[], fewer: (step: Step, seconds: number, waiting?: boolean) => Step|null}} opts `minutes`: of one core, 0 is off; `cores`: how many a step uses at once, 1 when left out; `usual`: seconds by stepKey; `free`: runs whatever it takes and
+ *   uses no room; `fewer`: a smaller choice of a step's tests for the seconds that are left, null when there is none; `waits`: the tasks that still build what it tests, `waiting`: it is for a step that waits for them
  * @returns {{steps: Step[], later: Later[]}} both in the order of the check
  */
-export function withinBudget(steps, { minutes, cores = () => 1, usual, inTask, free, fewer }) {
+export function withinBudget(steps, { minutes, cores = () => 1, usual, inTask, waits = () => [], free, fewer }) {
   if (minutes === 0) return { steps, later: [] };
   /** What becomes of the steps that do not simply run. @type {Map<Step, {step: Step|null, later: Later}>} */
   const left = new Map();
   /** @param {Step} step @param {Step|null} [small] */
   const leave = (step, small = null) => {
     const { component, command } = step, kind = /** @type {"test"|"e2e"} */ (step.kind);
-    left.set(step, { step: small, later: { component, kind, command, usual: usual.get(stepKey(step)) ?? null,
+    left.set(step, { step: small, later: { component, kind, command, usual: usual.get(stepKey(step)) ?? null, ...(waits(step).length ? { waits: waits(step) } : {}),
       ...(small?.picked ? { ran: { specs: small.picked.specs, of: small.picked.of } } : {}) } });
   };
   /** Its usual time, or the share of it for a choice of its specs. @param {Step} step @param {number} whole */
@@ -96,6 +104,7 @@ export function withinBudget(steps, { minutes, cores = () => 1, usual, inTask, f
     if ((step.kind !== "test" && step.kind !== "e2e") || free(step)) continue;
     const rule = inTask(step), whole = usual.get(stepKey(step));
     if (rule === "never") leave(step);
+    else if (rule !== "always" && waits(step).length) leave(step, fewer(step, 0, true));
     // Without a time nobody knows that it is too long: it runs, and then there is one.
     else if (rule !== "always" && whole !== undefined) timed.push({ step, whole, seconds: share(step, whole) * cores(step) });
   }

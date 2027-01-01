@@ -63,7 +63,7 @@ function spentLines({ days, checks, minutes, steps, again }) {
   return [`${last}: ${min(minutes)} in ${checks} check${checks === 1 ? "" : "s"}`,
     ...columns(steps.slice(0, MAX_STEPS).map((s) => [stepName(s), min(s.minutes), `${s.runs} run${s.runs === 1 ? "" : "s"}`, some(s.red, "red"), some(s.reused, "reused"), some(s.picked, "picked"),
       ...anyLeft ? [some(s.later, `left out${s.redLater ? `, ${s.redLater} red later` : ""}`)] : [],
-      s.median === null ? "" : `median ${duration(s.median)}`, cut(oneLine(s.command), 2 * MAX_CELL)])),
+      [s.median === null ? "" : `median ${duration(s.median)}`, s.tests ? `${s.tests} tests` : ""].filter(Boolean).join(", "), cut(oneLine(s.command), 2 * MAX_CELL)])),
     ...more.length ? [`and ${more.length} more step${more.length === 1 ? "" : "s"}: ${min(more.reduce((n, s) => n + s.minutes, 0))}`] : [],
     ...again.minutes >= 1 ? [`ran again unchanged: ${min(again.minutes)} on files that were green before${again.full >= 1 ? `, ${Math.round(again.full)} of them in --full checks, which repeat everything` : ""}`
       + ` (most: ${stepName(again.steps[0])} ${min(again.steps[0].minutes)})`] : []];

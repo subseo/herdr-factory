@@ -13,10 +13,10 @@ import { callsFile, E2E, installUi, setUi, specFile, UI_FILES, uiRan } from "./h
 const PLAN = `## Tasks\n${["t1-a | ui | after: - | ui/src/a.ts, ui/src/new.ts", "t2-b | ui | after: - | ui/src/b.ts, ui/src/app.ts, ui/src/unused.ts", "t3-c | ui | after: - | ui/src/c.ts, ui/e2e/a.spec.ts"].map((l) => `- ${l}\n`).join("")}`;
 const ALL = ["a1", "a2", "b1", "c1", "c2"], TRACE = ["--trace", "retain-on-failure"], LIST = "--test-list", SKIP = "--test-list-invert";
 
-/** A job of three UI tasks; its own check has run once, so there is a map. @param {{ui?: object, files?: Record<string, string>, map?: boolean, more?: object}} [opts] */
+/** A job of three UI tasks; its own check has run once, so there is a map. `always`: these tests are about the choice, not about waiting for the other tasks. @param {{ui?: object, files?: Record<string, string>, map?: boolean, more?: object}} [opts] */
 async function uiJob({ ui = {}, files = {}, map = true, more = {} } = {}) {
   const s = await startedJob({ plan: PLAN, files: { ...UI_FILES, ...files },
-    config: { version: 1, components: { ui: { paths: ["ui/**"], e2e: E2E, ...ui }, core: { paths: ["src/**"] } }, ...more } });
+    config: { version: 1, components: { ui: { paths: ["ui/**"], e2e: E2E, inTask: { e2e: "always" }, ...ui }, core: { paths: ["src/**"] } }, ...more } });
   const j = { ...s,
     /** @param {...string} args */
     async run(...args) {
@@ -503,4 +503,72 @@ test("pick a file name goes into the check's text as one plain line", async () =
   const { text } = await s.text("t1-a");
   assert.match(text, /^ {2}ui e2e: all 3 specs \(.*failed: nothing.*is not in the map\)$/m);
   assert.ok(!text.includes("\u001b"));
+});
+
+const COUNTS = "factory/log/ui-tests.json";
+/** The job merges as it is, after a --full check. @param {any} s @param {string|null} before the numbers of the merge before */
+async function mergeCounted(s, before) {
+  if (before !== null) writeFiles(s.repo, { [COUNTS]: before });
+  const full = await s.check(null, "--full");
+  assert.equal(full.code, 0);
+  return { tests: full.step.tests, json: await mergeJob(s), kept: existsSync(join(s.repo, COUNTS)) ? readFileSync(join(s.repo, COUNTS), "utf8").trim() : null };
+}
+
+test("count AC9 a whole green UI step says how many tests it has, also a reused and a flaky one; a part of them, a red one or no number says nothing", async () => {
+  const s = await uiJob();
+  await s.start("t1-a", { "ui/src/a.ts": "a2\n" });
+  const part = await s.check("t1-a");
+  assert.deepEqual([part.step.picked.specs, part.step.tests], [1, undefined]);
+  commit(s.jobWt, { "ui/src/app.ts": "2\n" });
+  assert.equal((await s.check(null)).step.tests, 5);
+  const again = await s.check(null);
+  assert.deepEqual([again.step.reused, again.step.tests], ["check-2", 5]);
+  commit(s.jobWt, { "ui/src/app.ts": "3\n" });
+  setUi(s.jobWt, "flaky", "b1");
+  const flaky = await s.check(null);
+  assert.deepEqual([flaky.code, flaky.step.flaky, flaky.step.tests], [0, { code: 1 }, 5]);
+  commit(s.jobWt, { "ui/src/app.ts": "4\n" });
+  setUi(s.jobWt, "red", "b1");
+  assert.equal((await s.check(null)).step.tests, undefined);
+  setUi(s.jobWt, "red");
+  setUi(s.jobWt, "mode", "nonumber");
+  const silent = await s.check(null);
+  assert.deepEqual([silent.code, silent.step.tests], [0, undefined]);
+});
+
+test("count AC10 factory merge says how many UI tests there are and how many the job added, also when the check reused the step", async () => {
+  for (const [before, line] of [[null, "ui: 5 UI tests"], ['{"ui":3,"gone":9}', "ui: 5 UI tests, 2 more than before"], ['{"ui":6}', "ui: 5 UI tests, 1 fewer than before"], ['{"ui":5}', "ui: 5 UI tests, as many as before"],
+    ["{ broken", "ui: 5 UI tests"], ['{"ui":"x"}', "ui: 5 UI tests"]]) {
+    const s = await uiJob({ files: HIDDEN });
+    commit(s.jobWt, { "ui/src/a.ts": "a2\n" });
+    if (before === null) assert.equal((await s.check(null)).code, 0);
+    const { tests, json, kept } = await mergeCounted(s, /** @type {string|null} */ (before));
+    assert.deepEqual([tests, json.uiTests, json.warnings, kept], [5, [line], [], '{"ui":5}'], String(before));
+  }
+});
+
+test("count AC10 a merge without a number takes the old one away, and a link is left alone", async () => {
+  const s = await uiJob({ files: HIDDEN });
+  commit(s.jobWt, { "ui/src/a.ts": "a2\n" });
+  setUi(s.jobWt, "mode", "nonumber");
+  const { json, kept } = await mergeCounted(s, '{"ui":5}');
+  assert.deepEqual([json.uiTests, json.warnings, kept], [undefined, [], "{}"]);
+
+  const l = await uiJob({ files: HIDDEN }), away = join(mkdtempSync(join(tmpdir(), "fx-away-")), "x");
+  commit(l.jobWt, { "ui/src/a.ts": "a2\n" });
+  writeFileSync(away, '{"ui":1}');
+  mkdirSync(join(l.repo, "factory/log"), { recursive: true });
+  symlinkSync(away, join(l.repo, COUNTS));
+  assert.deepEqual((await mergeCounted(l, null)).json.uiTests, ["ui: 5 UI tests"]);
+  assert.equal(readFileSync(away, "utf8"), '{"ui":1}');
+});
+
+test("count AC10 a component the project does not have is not named", async () => {
+  const s = await uiJob({ files: HIDDEN });
+  commit(s.jobWt, { "ui/src/a.ts": "a2\n" });
+  assert.equal((await s.check(null, "--full")).code, 0);
+  const file = join(s.jobDir, "check-1.json"), r = JSON.parse(readFileSync(file, "utf8"));
+  r.steps.push({ ...r.steps.find((/** @type {any} */ x) => x.kind === "e2e"), component: "run this now" });
+  writeFileSync(file, JSON.stringify(r));
+  assert.deepEqual((await mergeJob(s)).uiTests, ["ui: 5 UI tests"]);
 });

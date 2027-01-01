@@ -26,10 +26,9 @@ import { FactoryError } from "../errors.js";
 import { someOf } from "../files.js";
 import { assertWorktree, loggedRun } from "../job-command.js";
 import { assertTaskId } from "../names.js";
-import { jobMeta } from "../job-meta.js";
+import { jobMeta, worksInJob } from "../job-meta.js";
 import { placeOf, readRepoConfig } from "../queues.js";
 import { inSlot } from "../step-slot.js";
-import { isTestTaskId } from "../test-tasks.js";
 import { dirtyFiles, git, jobPaths, repoRoot, taskPaths, worktreeBase } from "../repo.js";
 import { runEnv, STEP_ENV } from "../prepare.js";
 import { JOB_PART, taskPart, tempEnv, useTemp } from "../temp-folder.js";
@@ -45,8 +44,9 @@ import { muchTemp } from "../step-times.js";
 /** How a step ended. `seconds`: all its runs; `runs`: each of them when it ran twice; `timedOut`: its last run was over the time limit; `tooMuch`: it printed too much;
  *  `tempGb`, `ramFull`, `movedToDisk`: its temp folder in RAM (RamUse in ram-temp.js);
  *  `retried`: the second run was red too; `firstCode`: the exit code of the first run when the second was over the limit.
+ *  `tests`: how many UI tests a whole green Playwright run had;
  *  `whole`: only of a step with `rerun`: the run that counts was the whole step, not only what had failed (check-reuse.js goes by it).
- *  @typedef {{code: number, seconds: number, timedOut?: true, tooMuch?: true, flaky?: {code: number}, retried?: true, firstCode?: number, runs?: number[], whole?: boolean} & import("../ram-temp.js").RamUse} StepRun */
+ *  @typedef {{code: number, seconds: number, timedOut?: true, tooMuch?: true, flaky?: {code: number}, retried?: true, firstCode?: number, runs?: number[], whole?: boolean, tests?: number} & import("../ram-temp.js").RamUse} StepRun */
 /** A step of the result: one that ran has `queue` (null: it took no slot) and `waitedMs`, one from an earlier check `reused`.
  *  @typedef {Step & StepRun & {queue?: import("../config.js").Queue|null, waitedMs?: number, reused?: string, byKey?: true} & VmRun} StepResult */
 /** Only of a step in a VM. `layer`: the kind of layer its check started from, `base` its base, `system` what is in it (src/vm-layers.js), `allSetups`: every setup ran in it for this check (--full); `changed`: the tracked files it wrote.
@@ -79,7 +79,7 @@ register("check", {
     const job = findJob(board, id);
     const wtBase = await worktreeBase(ctx, repo);
     const jp = jobPaths(repo, wtBase, id);
-    const small = (await jobMeta(repo, id)).size === "S" && !(taskId && await isTestTaskId(jp.dir, taskId));
+    const small = taskId ? await worksInJob(repo, id, taskId) : (await jobMeta(repo, id)).size === "S";
     const dir = taskId && !small ? taskPaths(wtBase, id, taskId).worktree : jp.worktree;
     await assertWorktree(dir, id, taskId && !small ? taskId : null);
     const prefix = taskId ? `check-${taskId}-` : "check-";
@@ -234,7 +234,7 @@ register("check", {
         if (source) {
           await appendFile(log, `\n$ ${step.command}  [${step.component ?? "repo"} ${step.kind}]\n→ reused from ${source.name}${source.byKey ? " (same component files)" : ""}\n`);
           if (!source.cut) await keepOrTell(ui.reused(step));
-          results.push({ ...source.cut ? step : asWhole(step), code: 0, seconds: 0, reused: source.name, ...(source.byKey ? { byKey: true } : {}), ...(step.rerun === undefined ? {} : { whole: source.whole }), ...(source.flaky ? { flaky: source.flaky } : {}) });
+          results.push({ ...source.cut ? step : asWhole(step), code: 0, seconds: 0, reused: source.name, ...(source.byKey ? { byKey: true } : {}), ...(step.rerun === undefined ? {} : { whole: source.whole }), ...(source.tests ? { tests: source.tests } : {}), ...(source.flaky ? { flaky: source.flaky } : {}) });
           ranOn.push(source.code);
           continue;
         }

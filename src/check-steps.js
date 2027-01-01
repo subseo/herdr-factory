@@ -72,7 +72,7 @@ export async function chooseSteps(ctx, { repo, dir, jobDir, job, taskId, small, 
 /**
  * What of them runs: without what the budget leaves for the job's check. Stops (exit 3) when main has changed a command that would run.
  * @template S @param {Ctx} ctx @param {Check} check
- * @param {{chosen: Step[], fewer: Map<string, (share: number) => Step|null>, all: boolean, repoConfig: ProjectConfig|null, defaults: ProjectConfig, vm?: import("./task-budget.js").VmBudget,
+ * @param {{chosen: Step[], fewer: Map<string, (share: number, why?: string) => Step|null>, all: boolean, repoConfig: ProjectConfig|null, defaults: ProjectConfig, vm?: import("./task-budget.js").VmBudget,
  *   reusableOf: (steps: Step[]) => Promise<(step: Step) => S|undefined>}} opts `repoConfig`: REPO's; null: it cannot be read, then `defaults`
  */
 export async function settleSteps(ctx, { repo, dir, jobDir, job, taskId, small, full, command }, { chosen, fewer, all, repoConfig, defaults, vm, reusableOf }) {

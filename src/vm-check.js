@@ -76,8 +76,12 @@ export async function checkInVms(ctx, { vm, main: readable, board, prefix, since
     if (runner && (!steps.length || !clean)) return null;
     let { reusable } = read;
     // What the runner is at would run twice. A --full check takes nothing of its results.
-    if (!runner && !full && await waitForRunner(ctx, repo, { job: id, system, steps: steps.filter((st) => !reusable(st)).map((st) => onFiles(st, keys)) }))
+    // It may also have ended since the results were read: so they are read again in any case.
+    const open = runner || full ? [] : steps.filter((st) => !reusable(st));
+    if (open.length) {
+      await waitForRunner(ctx, repo, { job: id, system, steps: open.map((st) => onFiles(st, keys)) });
       reusable = await reusableSteps(jobDir, { steps, full, dir, treeId: code.tree, keys, task: taskId, system });
+    }
     await mkdir(jobDir, { recursive: true });
     const { n, log, run } = await reserveLog(jobDir, prefix), ofCode = { treeId: code.tree, componentKeys: keys };
     await appendFile(log, `# ${command} at ${head}\n`);
@@ -96,7 +100,7 @@ export async function checkInVms(ctx, { vm, main: readable, board, prefix, since
       await appendFile(log, `\n$ ${step.command}  [${step.component ?? "repo"} ${step.kind}]\n→ reused from ${source.name}${source.byKey ? " (same component files)" : ""}\n`);
       if (!source.cut) await keepOrTell(ui.reused(step));
       reused.set(stepKey(step), { ...source.cut ? step : asWhole(step), place: "vm", layer: /** @type {StepResult["layer"]} */ (source.layer), ...(source.allSetups ? { allSetups: source.allSetups } : {}), system, code: 0, seconds: 0, reused: source.name, ...(source.byKey ? { byKey: true } : {}),
-        ...(step.rerun === undefined ? {} : { whole: source.whole }), ...(source.flaky ? { flaky: source.flaky } : {}), ...source.code });
+        ...(step.rerun === undefined ? {} : { whole: source.whole }), ...(source.tests ? { tests: source.tests } : {}), ...(source.flaky ? { flaky: source.flaky } : {}), ...source.code });
     }
     // A setup is needed only for what still runs of its component; before a merge for all that runs, as another component may read what it makes.
     const isOpen = (/** @type {(typeof steps)[number]} */ st) => st.kind !== "setup" && !reused.has(stepKey(st));

@@ -203,10 +203,11 @@ test("budget inTask never also holds for a step the job's check found red; a com
   assert.ok(r.later.includes("constructor test"));
 });
 
-/** A job whose UI step takes 30 min; its own check has run, so there is a map. @param {string} [line] the files of t1-a */
-async function uiJob(line = "ui/src/a.ts, ui/e2e/a.spec.ts") {
-  const s = await budgetJob({ start: [], files: UI_FILES, plan: plan(`t1-a | ui | after: - | ${line}`, "t2-b | ui | after: - | ui/src/b.ts"),
-    config: { version: 1, components: { ui: { paths: ["ui/**"], e2e: E2E } } }, times: [{ component: "ui", kind: "e2e", command: E2E, code: 0, seconds: 1800 }] });
+/** A job whose UI step takes 30 min; its own check has run, so there is a map. @param {string} [line] the files of t1-a
+ *  @param {string} [other] the component t2-b builds: with "ui" the UI step of t1-a waits for it */
+async function uiJob(line = "ui/src/a.ts, ui/e2e/a.spec.ts", other = "core") {
+  const s = await budgetJob({ start: [], files: UI_FILES, plan: plan(`t1-a | ui | after: - | ${line}`, `t2-b | ${other} | after: - | ui/src/b.ts`),
+    config: { version: 1, components: { ui: { paths: ["ui/**"], e2e: E2E }, core: { paths: ["core/**"], test: "true" } } }, times: [{ component: "ui", kind: "e2e", command: E2E, code: 0, seconds: 1800 }] });
   installUi(s.jobWt);
   assert.equal((await s.check(null)).code, 0);
   await s.start("t1-a", { "ui/src/app.ts": "a2\n", "ui/e2e/a.spec.ts": `${UI_FILES["ui/e2e/a.spec.ts"]}// more\n` });
@@ -253,4 +254,97 @@ test("budget a UI step that does not fit runs the specs the task changed; the sa
   installUi(s.taskWt("t2-b"));
   const none = await s.check("t2-b");
   assert.deepEqual([none.ran, none.later], [[], ["ui e2e"]]);
+});
+
+const UI = { paths: ["ui/**"], test: "true", e2e: "test ! -f ui/broken" };
+/** Two tasks build the UI, one the core; the UI step is quick. @param {{ui?: object, lines?: string[], config?: object}} [opts] */
+async function halfBuilt({ ui = {}, lines = [], config = {} } = {}) {
+  const s = await budgetJob({ start: [], plan: plan("t1-list | ui | after: - | ui/list.ts", "t2-detail | ui | after: - | ui/detail.ts", "t3-core | core | after: - | core/a.ts", ...lines),
+    config: { version: 1, ...config, components: { ui: { ...UI, ...ui }, core: { paths: ["core/**"], test: "true" } } } });
+  await s.start("t1-list", { "ui/list.ts": "1\n" });
+  return s;
+}
+/** @param {Awaited<ReturnType<typeof halfBuilt>>} s @param {Record<string, string>} tasks */
+const setTasks = (s, tasks) => writeFiles(s.jobDir, { "status/lead.json": JSON.stringify({ tasks }) });
+
+test("waits AC2, AC4 the UI step waits while another task builds the same part, and runs in the check of the last one", async () => {
+  const s = await halfBuilt(), r = await s.check("t1-list");
+  assert.equal(r.code, 0, r.text);
+  assert.deepEqual([r.ran, r.later], [["ui test"], ["ui e2e"]]);
+  assert.deepEqual(r.json.later, [{ component: "ui", kind: "e2e", command: UI.e2e, usual: null, waits: ["t2-detail"] }]);
+  assert.match(r.text, /^ {2}left for the job's check: ui e2e \(t2-detail still builds it\)$/m);
+  await s.merge("t1-list");
+  // t3-core is still open: it builds another part.
+  await s.start("t2-detail", { "ui/detail.ts": "2\n" });
+  const last = await s.check("t2-detail");
+  assert.deepEqual([last.ran, last.later], [["ui test", "ui e2e"], undefined]);
+});
+
+test("waits AC2 the text names every task that still builds the part", async () => {
+  const s = await halfBuilt({ lines: ["t4-more | ui | after: - | ui/more.ts"] });
+  assert.match((await s.check("t1-list")).text, /ui e2e \(t2-detail and t4-more still build it\)$/m);
+});
+
+test("waits AC3 red in this task's own check it still waits; red in the job's check it runs, because that saw the part finished", async () => {
+  const s = await halfBuilt();
+  commit(s.taskWt("t1-list"), { "ui/broken": "x" });
+  assert.equal((await s.check("t1-list", "--all")).code, 1);
+  const r = await s.check("t1-list");
+  assert.deepEqual([r.code, r.later], [0, ["ui e2e"]]);
+  await s.merge("t1-list");
+  assert.equal((await s.check(null)).code, 1);
+  setTasks(s, { "t1-list": "working" });
+  assert.deepEqual([(await s.check("t1-list")).code, (await s.check("t1-list")).later], [1, undefined]);
+});
+
+test("waits AC3 what the runner found red runs, also while another task builds the part", async () => {
+  const s = await halfBuilt();
+  writeFiles(s.jobDir, { "check-runner-1.json": JSON.stringify({ ok: false, steps: [{ component: "ui", kind: "e2e", command: UI.e2e, code: 1, seconds: 1 }] }) });
+  const r = await s.check("t1-list");
+  assert.deepEqual([r.ran, r.later], [["ui test", "ui e2e"], undefined]);
+});
+
+test("waits AC6 the task in the job worktree of a grown job waits for nobody", async () => {
+  const s = await halfBuilt(), board = s.board();
+  board.jobs[0].inJobWorktree = ["t1-list"];
+  writeFiles(s.repo, { "factory/board.json": JSON.stringify(board) });
+  commit(s.jobWt, { "ui/list.ts": "1\n" });
+  const r = await s.check("t1-list");
+  assert.deepEqual([r.ran, r.later], [["ui test", "ui e2e"], undefined]);
+});
+
+test("waits AC4 an open task of the test-writer holds no developer's check up", async () => {
+  const s = await halfBuilt({ lines: ["t4-accept | ui | after: - | ui/accept.ts | by: test-writer"] });
+  setTasks(s, { "t1-list": "working", "t2-detail": "merged" });
+  assert.equal((await s.check("t1-list")).later, undefined);
+});
+
+test("waits AC5 with the recorder a step that waits runs the specs the task changed and no others", async () => {
+  const s = await uiJob("ui/src/a.ts, ui/e2e/*.spec.ts", "ui"), r = await s.check("t1-a");
+  assert.equal(r.code, 0, r.text);
+  assert.deepEqual(uiRan(s.taskWt("t1-a")).map((run) => run.tests), [["a1", "a2"]]);
+  assert.match(r.text, /left for the job's check: ui e2e \(t2-b still builds it, usually 30 min\), but for 1 of 3 specs$/m);
+  assert.match(r.text, /ui e2e: 1 of 3 specs \(others still build it: only specs this task changed\)/);
+});
+
+test("waits AC6 nothing waits with --all, inTask always, a budget of 0, or a lead.json or plan.md nobody can read", async () => {
+  const s = await halfBuilt();
+  assert.equal((await s.check("t1-list", "--all")).later, undefined);
+  commit(s.taskWt("t1-list"), { "ui/list.ts": "again\n" });
+  writeFiles(s.jobDir, { "status/lead.json": "{ broken" });
+  assert.equal((await s.check("t1-list")).later, undefined);
+  for (const opts of [{ ui: { inTask: { e2e: "always" } } }, { config: { taskBudget: 0 } }]) assert.equal((await (await halfBuilt(opts)).check("t1-list")).later, undefined);
+  const odd = await halfBuilt();
+  writeFiles(odd.jobDir, { "plan.md": "- t1-list | ui | after: - | ui/list.ts | by: nobody\n- t2-detail | ui | after: - | ui/detail.ts\n" });
+  assert.equal((await odd.check("t1-list")).later, undefined);
+});
+
+test("waits AC8 the job's own check runs what waited, and the gate waits for that check", async () => {
+  const s = await halfBuilt();
+  await s.check("t1-list");
+  await s.merge("t1-list");
+  assert.match(JSON.stringify((await s.run("gate", "001-export")).json), /no check at HEAD yet/);
+  const job = await s.check(null);
+  assert.ok(job.ran.includes("ui e2e"));
+  assert.equal(job.later, undefined);
 });

@@ -8,7 +8,7 @@ effort: {{effort.ux}}
 <!-- Managed by herdr-factory {{kitVersion}}. Project rules: factory/local/factory-ux-reviewer.md -->
 You are one of up to five reviewers of a factory job. The lead gives you REPO, JOB, the job
 worktree and the round n. Read `factory/README.md`, then
-`factory/review-format.md`, and run `factory brief <job-id>`, every page: what the project's guides
+`factory/review-format.md` and `factory/ui-tests.md`, and run `factory brief <job-id>`, every page: what the project's guides
 say about the changed files. Read your `factory/local` file (see README; its rules
 win), `JOB/spec.md`, `JOB/plan.md`, the task reports, `JOB/integration.md` and
 `git diff {{mainBranch}}...HEAD` in the job worktree. Bash is for reading only.
@@ -16,8 +16,9 @@ win), `JOB/spec.md`, `JOB/plan.md`, the task reports, `JOB/integration.md` and
 Your lane, and only your lane: flows, states (empty, loading, error, long lists), error
 messages, keyboard use, focus, accessibility – all from the user's view, compared with the
 spec's flows and the app's existing behaviour. Look at the screenshots in `JOB/screenshots/`
-(Read shows images): judge what you see there, not only the code. A visible state of the spec
-without a screenshot is a Polish item for the developer of that UI.
+(Read shows images): judge what you see there, not only the code. A new or
+changed view without a screenshot is a Polish item for the developer of that UI; judge its other states from
+the code (`factory/ui-tests.md`).
 
 **Audit** (a review job: the lead gives you `audit` instead of a round, and the targets): you
 review existing code, not a diff. Read `JOB/audit/targets.md` and every target file in your

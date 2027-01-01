@@ -52,7 +52,7 @@ ungestagten Änderungen im Hauptcheckout. Plan: `docs/superpowers/plans/2026-12-
   |---|---|
   | `.claude/skills/factory/SKILL.md`, `names.txt` und die Dateien für seltene Abläufe (`intake.md`, `setup.md`, `capabilities.md`, …) | `factory/project.json` |
   | `.claude/agents/factory-*.md` | `factory/architecture.md` |
-  | `factory/README.md`, `factory/review-format.md` | `factory/backlog.md` |
+  | `factory/README.md`, `factory/review-format.md`, `factory/ui-tests.md` | `factory/backlog.md` |
   | `factory/.gitignore`, `factory/.gitattributes` | `factory/components/*.md`, `factory/local/*.md`, `factory/manager.json` |
 
 - **Lokale Anpassungen** stehen in `factory/local/<agent>.md`. Jede verwaltete Agent-Datei
@@ -2322,3 +2322,20 @@ Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Verglei
 - **Ein einzelner `factory test` ist nur in dem Platz zuerst dran, der für ihn frei bleibt.** Dieser Platz zählt nicht gegen die Checks. Vorher konnten viele kurze Tests hintereinander einen Job vor dem Merge aufhalten. Ist der Anteil zu klein für einen eigenen Platz, kommt ein Test gleich nach den Jobs vor dem Merge.
 - **Podman in der VM** startet ohne `CONTAINER_HOST`: Damit wäre es nur ein Client und hätte keinen Dienst. `/run` liegt in der VM auf der Platte, ein Layer bringt also das alte Socket mit. Darum wird vorher aufgeräumt und gewartet, bis der Dienst antwortet, nicht bis das Socket da ist (0.49.1). `test/vm-real.test.js` prüft es in einer echten VM.
 - **Eine volle Platte ist kein roter Test.** Unter der Hälfte dessen, was frei bleiben soll (10 GB, nie unter 5), endet der Lauf mit Exit 3. Auf btrfs zählt dabei auch, was es Dateien schon zugesagt, aber noch nicht verbucht hat (0.49.1, `bytes_may_use` und `bytes_reserved` in `/sys/fs/btrfs`): Während 8 GB geschrieben wurden, zeigte `statfs` erst nichts und nach 30 Sekunden die Hälfte, mit der Zusage stimmte es jede Sekunde. Ein großer Build schreibt in der Zeit viele GB. Verworfen: `Dirty` aus `/proc/meminfo`, es ist ungenauer und zählt auf ext4 doppelt. Vorher räumt jeder Check auch Layer anderer Projekte weg, die niemand benutzt: Sonst füllen ruhende Projekte die Platte für alle.
+
+## Weniger UI-Tests, und nicht für Halbfertiges (0.50.0, 2027-01-01)
+
+- **Was einen UI-Test bekommt, sagt eine Regel an einer Stelle** (`factory/ui-tests.md`). Vorher verlangten mehrere Prompts zusammen sehr viel: jedes sichtbare Verhalten als `[e2e]`, jeder Zustand als Screenshot, alle Themes. In einem Projekt
+  waren es so 2.908 UI-Tests, rund 39 % ihrer Zeit entfielen auf Varianten von Größe und Theme. Eine eigene Datei, weil die README sonst über die 30.000 Zeichen käme, ab denen die Ausgabe abgeschnitten wird.
+- **Die Regel des Projekts gewinnt, auch wenn sie mehr verlangt.** Die Factory weiß nicht, warum sie da steht.
+- **Der UI-Schritt wartet, solange andere Tasks denselben Teil bauen.** Gemessen: 119 von 181 UI-Läufen in Task-Checks kamen zu früh, 65 davon waren rot. Beim letzten Task waren es 2 von 46. Das entscheidet die CLI, nicht der Prompt: Auch der
+  Runner muss warten, und den startet kein Agent.
+- **Gelesen werden dafür `plan.md` und `lead.json`, die Agents schreiben.** Das ist hier erlaubt: Es kürzt nur den Check eines Tasks, nie einen, den Gate oder Merge lesen. Ist eine Datei nicht lesbar, wartet nichts.
+- **Keine Obergrenze für die Zahl der Tests.** Sonst packen Agents zwanzig Fälle in einen Test. `factory merge` nennt die Zahl und den Unterschied. Zeiten vergleicht es nicht: Die hängen auch an der Last des Rechners.
+- **Ein Job mit nur einem Task bekommt kein Budget.** Der Check des Jobs übernimmt sein grünes Ergebnis, Auslassen würde denselben Lauf nur verschieben.
+
+## Ein kleiner Job, der beim Bauen wächst (0.49.2, 2027-01-01)
+
+- **Wo ein Task gebaut wird, entscheidet sein Start.** Beginnt er in einem Job der Größe S, bleibt er im Job-Worktree, auch wenn der Job danach auf M oder L wächst. Vorher ging die CLI nach der Größe von jetzt und suchte einen Branch, den es nie gab.
+- **Das steht im Board (`inJobWorktree`, `taskMerges`), nicht in `lead.json` oder in den Merge-Betreffs.** Davon hängt ab, für welche Dateien der Task geradestehen muss. `JOB/` und Commit-Texte kann jeder Agent schreiben.
+- **Eine Datei gilt nur dann als die eines anderen Tasks, wenn dessen Merge sie gebracht hat** und seither kein eigener Commit des Jobs sie geändert hat. Was main oder der Basis-Job dort ändert, zählt nicht als Änderung des Tasks.

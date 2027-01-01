@@ -8,7 +8,7 @@ import { loadJobConfig } from "./config.js";
 import { tooMuchText } from "./ctx.js";
 import { NOT_A_FOLDER } from "./design.js";
 import { FactoryError } from "./errors.js";
-import { jobMeta } from "./job-meta.js";
+import { jobMeta, worksInJob } from "./job-meta.js";
 import { assertTaskId } from "./names.js";
 import { readRepoConfig } from "./queues.js";
 import { oneLine } from "./files.js";
@@ -16,7 +16,6 @@ import { git, irregularJobDir, jobPaths, repoRoot, taskPaths, worktreeBase } fro
 import { warmBuild } from "./seed.js";
 import { shWord } from "./send.js";
 import { JOB_PART, taskPart, useTemp } from "./temp-folder.js";
-import { isTestTaskId } from "./test-tasks.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 
@@ -59,7 +58,7 @@ export async function jobCommand(ctx, { id, task, words, usage, who, isInVm, els
   if (folder) throw new FactoryError(`${folder} ${NOT_A_FOLDER}: replace it with a real folder, then run the command again`, 3);
   const wtBase = await worktreeBase(ctx, repo);
   const jp = jobPaths(repo, wtBase, id);
-  const small = (await jobMeta(repo, id)).size === "S" && !(task && await isTestTaskId(jp.dir, task));
+  const small = task ? await worksInJob(repo, id, task) : (await jobMeta(repo, id)).size === "S";
   const inTask = task && !small;
   const own = inTask ? taskPaths(wtBase, id, task).worktree : jp.worktree, dir = elsewhere === undefined ? own : await throwaway(ctx, repo, elsewhere);
   await assertWorktree(own, id, inTask ? task : null);

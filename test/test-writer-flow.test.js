@@ -531,3 +531,13 @@ for (const size of ["S", "M"])
     await merge(s, "t3-accept");
     assert.deepEqual(await check(), [3, "main changed the command of core test: commit, run git merge factory/001-export, then factory check 001-export --task t3-accept"]);
   });
+
+test("size S grown to M: the test-writer still starts without the code of the developer in the job worktree", async () => {
+  const s = await job({ size: "S" });
+  const left = sha(s.jobWt);
+  await start(s, "t2-api");
+  commit(s.jobWt, { "src/api/a.js": "1\n" });
+  await ok(s, "status", "set", "001-export", "lead", "size=M");
+  assert.equal((await start(s, "t3-accept")).data.worktree, s.taskWt("t3-accept"));
+  assert.deepEqual([sha(s.taskWt("t3-accept")), theJob(s).testTasks["t3-accept"].base], [left, left]);
+});

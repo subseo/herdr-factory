@@ -233,14 +233,23 @@ test("AC6 pool: the room of a killed command stays taken while msb cannot remove
   await edit({});
   writeFileSync(join(vmHome(s.ctx), "vms", `${name}.json`), JSON.stringify({ ...dead, room: room.token }));
   msb.fail("^rm");
-  const next = s.take("2", "large");
-  assert.equal(await state(next), false);
-  assert.equal(s.ctx.errors.filter((e) => e.includes(`msb rm -f ${name}`)).length, 1);
-  assert.deepEqual(JSON.parse(readFileSync(pool, "utf8")).holders.map((/** @type {any} */ h) => h.job), ["1"]);
-  // At the end of its longest life the VM is gone by itself.
-  await edit({ until: 1 });
-  await (await next).release();
-  msb.fail("");
+  const end = new AbortController(), told = () => s.ctx.errors.filter((e) => e.includes(`msb rm -f ${name}`)).length;
+  const next = takeRoom(s.ctx, { size: "large", owner: { project: "/p", job: "2", task: null, rank: 2, since: 1 }, signal: end.signal });
+  try {
+    // On a busy machine its first look takes longer than `state` waits.
+    for (const until = Date.now() + 30_000; !told() && Date.now() < until;) await new Promise((r) => { setTimeout(r, 5); });
+    assert.equal(await state(next), false);
+    assert.equal(told(), 1);
+    assert.deepEqual(JSON.parse(readFileSync(pool, "utf8")).holders.map((/** @type {any} */ h) => h.job), ["1"]);
+    // At the end of its longest life the VM is gone by itself.
+    await edit({ until: 1 });
+    await (await next).release();
+  } finally {
+    // A red line above must not leave it waiting for ever: then the whole run never ends.
+    end.abort();
+    await next.catch(() => {});
+    msb.fail("");
+  }
   await room.release();
   await sweepVms(s.ctx);
 });
