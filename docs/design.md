@@ -52,7 +52,7 @@ ungestagten Änderungen im Hauptcheckout. Plan: `docs/superpowers/plans/2026-12-
   |---|---|
   | `.claude/skills/factory/SKILL.md`, `names.txt` und die Dateien für seltene Abläufe (`intake.md`, `setup.md`, `capabilities.md`, …) | `factory/project.json` |
   | `.claude/agents/factory-*.md` | `factory/architecture.md` |
-  | `factory/README.md`, `factory/review-format.md` | `factory/backlog.md` |
+  | `factory/README.md`, `factory/review-format.md`, `factory/ui-tests.md` | `factory/backlog.md` |
   | `factory/.gitignore`, `factory/.gitattributes` | `factory/components/*.md`, `factory/local/*.md`, `factory/manager.json` |
 
 - **Lokale Anpassungen** stehen in `factory/local/<agent>.md`. Jede verwaltete Agent-Datei
@@ -2333,3 +2333,9 @@ Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Verglei
 - **Gelesen werden dafür `plan.md` und `lead.json`, die Agents schreiben.** Das ist hier erlaubt: Es kürzt nur den Check eines Tasks, nie einen, den Gate oder Merge lesen. Ist eine Datei nicht lesbar, wartet nichts.
 - **Keine Obergrenze für die Zahl der Tests.** Sonst packen Agents zwanzig Fälle in einen Test. `factory merge` nennt die Zahl und den Unterschied. Zeiten vergleicht es nicht: Die hängen auch an der Last des Rechners.
 - **Ein Job mit nur einem Task bekommt kein Budget.** Der Check des Jobs übernimmt sein grünes Ergebnis, Auslassen würde denselben Lauf nur verschieben.
+
+## Ein kleiner Job, der beim Bauen wächst (0.49.2, 2027-01-01)
+
+- **Wo ein Task gebaut wird, entscheidet sein Start.** Beginnt er in einem Job der Größe S, bleibt er im Job-Worktree, auch wenn der Job danach auf M oder L wächst. Vorher ging die CLI nach der Größe von jetzt und suchte einen Branch, den es nie gab.
+- **Das steht im Board (`inJobWorktree`, `taskMerges`), nicht in `lead.json` oder in den Merge-Betreffs.** Davon hängt ab, für welche Dateien der Task geradestehen muss. `JOB/` und Commit-Texte kann jeder Agent schreiben.
+- **Eine Datei gilt nur dann als die eines anderen Tasks, wenn dessen Merge sie gebracht hat** und seither kein eigener Commit des Jobs sie geändert hat. Was main oder der Basis-Job dort ändert, zählt nicht als Änderung des Tasks.

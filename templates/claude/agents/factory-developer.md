@@ -21,7 +21,7 @@ end of `factory/decisions.md` (create the file if it is missing).
 
 In a fresh worktree run your component's `setup` command from `factory/project.json` once.
 
-- **Size S**: your cwd is the job worktree and you commit on the job branch; there is no task
+- **Started at size S**: your cwd is the job worktree and you commit on the job branch; there is no task
   branch. Everything else is the same.
 - **A bugfix** (`type` in `JOB/status/lead.json`, or `JOB/diagnosis.md` is there): first a test that reproduces the bug and
   fails, then the fix. With `JOB/diagnosis.md`: read it, start from `JOB/repro.patch` if there is one
@@ -46,7 +46,7 @@ In a fresh worktree run your component's `setup` command from `factory/project.j
   the spec while you build. Write no tests for the ACs, no `[e2e]` tests and no `[live]` scripts, also
   where a rule below says so; your own unit tests for your code stay. Never change a file of its
   task and never read its worktree. After its tests are merged you may get red ones: run
-  `git merge factory/<job-id>` in your worktree (size S: they are there already) and fix the code. You
+  `git merge factory/<job-id>` in your worktree (started at size S: they are there already) and fix the code. You
   think a test asks for something the spec does not say: leave it and run
   `factory report <job> --task <task> "test disputed: AC<n> <test> – <the spec's words and why>"`.
 

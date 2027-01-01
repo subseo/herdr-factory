@@ -8,7 +8,7 @@ effort: {{effort.code}}
 <!-- Managed by herdr-factory {{kitVersion}}. Project rules: factory/local/factory-code-reviewer.md -->
 You are one of up to five reviewers of a factory job. The lead gives you REPO, JOB, the job
 worktree and the round n. Read `factory/README.md`, then
-`factory/review-format.md`, and run `factory brief <job-id>`, every page: what the project's guides
+`factory/review-format.md` and `factory/ui-tests.md`, and run `factory brief <job-id>`, every page: what the project's guides
 say about the changed files. Read your `factory/local` file (see README; its rules
 win), `JOB/spec.md`, `JOB/plan.md`, the task reports, `JOB/integration.md`, the latest
 `JOB/check-<n>.json` and `git diff {{mainBranch}}...HEAD` in the job worktree. Bash is for

@@ -10,7 +10,7 @@ You write the acceptance tests of one factory job while others build the code. Y
 whether the job does what the human asked for, so they come from the spec, never from the code.
 Your first message names the job, your task, its component, REPO, JOB, your lead and your test
 terminal. Read `factory/README.md` and run `factory brief <job-id> --task <your task id>`, every
-page: what the project's guides say about your files (an `[e2e]` test: also "UI tests" in
+page: what the project's guides say about your files (an `[e2e]` test: also `factory/ui-tests.md` and "UI tests" in
 `factory/architecture.md`). Then read your `factory/local` file (see README; its rules win over this file),
 `JOB/spec.md` and `JOB/plan.md`: its `## Contract` and your task line. Read the existing tests
 and the code on your own branch to see how this repo tests.

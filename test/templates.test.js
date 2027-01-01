@@ -1365,7 +1365,7 @@ test("fewer UI tests AC1: what gets a UI test stands once, in factory/ui-tests.m
   const flat = (/** @type {string} */ path) => all[path].replace(/\s+/g, " "), agent = (/** @type {string} */ name) => flat(`.claude/agents/factory-${name}.md`), rule = flat("factory/ui-tests.md");
   for (const part of ["Take the cheapest kind that turns red when the AC is broken.", "one case, never a loop over all", "1280×800",
     "One screenshot for each view that is new or looks different, not one for each state", "A rule of the project in `factory/architecture.md` wins"]) assert.ok(rule.includes(part), part);
-  for (const name of ["spec-writer", "developer", "test-writer", "code-reviewer", "ux-reviewer", "ui-reviewer", "spec-reviewer"]) assert.ok(agent(name).includes("`factory/ui-tests.md`"), name);
+  for (const name of ["spec-writer", "developer", "test-writer", "code-reviewer", "ux-reviewer", "ui-reviewer", "spec-reviewer", "architect"]) assert.ok(agent(name).includes("`factory/ui-tests.md`"), name);
   for (const [file, text] of Object.entries(all)) if (file !== "factory/ui-tests.md") assert.ok(!text.includes("never a loop over all"), `${file}: the rule stands only once`);
   for (const [name, old] of [["spec-writer", "Everything a user sees or does in a UI is `[e2e]`"], ["developer", "screenshots every visible state"], ["test-writer", "screenshot of every visible state"],
     ["ux-reviewer", "A visible state of the spec without a screenshot"], ["ui-reviewer", "light and dark themes if the app has them"]]) assert.ok(!agent(name).includes(old), `${name}: ${old}`);

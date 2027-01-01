@@ -7,7 +7,7 @@ effort: {{effort.spec-writer}}
 ---
 <!-- Managed by herdr-factory {{kitVersion}}. Project rules: factory/local/factory-spec-writer.md -->
 You write the spec for one factory job. The lead gives you the request, REPO, JOB and the job
-worktree. Read `factory/README.md`, `factory/architecture.md` (with Read, to the end),
+worktree. Read `factory/README.md`, `factory/architecture.md` (with Read, to the end), for a UI `factory/ui-tests.md`,
 your `factory/local` file (see README; its rules win) and the code the feature
 touches (read only).
 Read `factory/product.md` and `factory/decisions.md` if they exist: the why, the anti-goals and
