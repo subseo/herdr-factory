@@ -51,7 +51,7 @@ src/*.js             config (project.json schema), board (with its lock), backlo
                      (running-checks.js), what ended runs left running (leftovers.js), the watch's lines about both
                      (check-watch.js), the results and
                      the finished steps a check keeps (check-partial.js), the code a check saw (code-state.js), which
-                     finished steps count for it (check-reuse.js), the rerun of only what failed (rerun.js), what a task's check leaves for the job's (task-budget.js), which tasks changed a component (task-changes.js), the UI tests of a task's check (ui-run.js; its rules in
+                     finished steps count for it (check-reuse.js), the rerun of only what failed (rerun.js), what a task's check leaves for the job's (task-budget.js), which tasks changed a component (task-changes.js), the UI step that waits for other tasks (ui-waits.js), the number of UI tests (ui-count.js), the UI tests of a task's check (ui-run.js; its rules in
                      pick-tests.js, what each test used in test-map.js, who imports a file in spec-imports.js, the red ones in red-tests.js),
                      measured step times and temp sizes (step-times.js), where the check time went (time-spent.js), the queue that fits them (step-queue.js), a test step's temp folder in RAM (ram-temp.js), changing project.json with one
                      commit (project-file.js), what repeats a red step in a check (last-failed.js),
@@ -77,7 +77,7 @@ src/*.js             config (project.json schema), board (with its lock), backlo
 templates/claude/    the kit's .claude/: skill (manager), agents (lead, developer, subagents),
                      hooks (log, no push, board guard, read-only, resume, manager hint)
 templates/agents/    the kit's .agents/: the manager's skill for Codex (skills/factory/SKILL.md)
-templates/factory/   the kit's factory/README.md, review-format.md, .gitignore, tools/ (runs in the project's own Playwright tests: only `node:` imports)
+templates/factory/   the kit's factory/README.md, review-format.md, ui-tests.md (what gets a UI test), .gitignore, tools/ (runs in the project's own Playwright tests: only `node:` imports)
 templates/project/   starting architecture.md and backlog.md for a new project (not managed)
 mod/                 the herdr panel (main.js, mod.json), installed by `factory mod install`
 test/                node:test suites (*.test.js), test/helpers/, test/fixtures/

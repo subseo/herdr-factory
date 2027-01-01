@@ -7,9 +7,22 @@ not written down (0.9.0 is everything up to 2026-12-15).
 After 0.44.0 every section has the same form, and the notes of the GitHub release are made from it: a
 summary, then what applies of Before you update, New, Changed, Fixed and Security.
 
-## 0.49.2 – 2027-01-01
+## 0.50.0 – 2027-01-01
 
-A small job that grows while it is built goes on without work by hand.
+Agents write fewer UI tests, and UI tests no longer run for a part that other tasks are still building. A small job that grows while it is built goes on without work by hand.
+
+### Before you update
+
+- Look at "UI tests" in your `factory/architecture.md`. Name the one theme and size the tests run in. If it asks for every theme or size, the agents still do that: your rule wins over the new one. Tests that are there stay until a job removes them.
+
+### New
+
+- `factory/ui-tests.md` says what gets a UI test: only what needs a browser, in one theme and one size, with one screenshot for each new or changed view. Before, the agents wrote one for everything a user sees, with a picture of every state, and the reviewers asked for more.
+- `factory merge` says how many UI tests there are and how many the job added: `ui: 2908 UI tests, 34 more than before`. `factory checks --spent` shows the number beside the step.
+
+### Changed
+
+- While another task of the job builds the same component, `factory check --task` leaves its `e2e` step for the job's check and names those tasks. The [runner](docs/manual.md#the-runner) waits for the last of them too. Before, these runs took a long time and most of the red ones were red only because the rest was missing. `--all`, `"inTask": { "e2e": "always" }` and `"taskBudget": 0` run the step as before. What a job needs before its review and its merge is unchanged.
 
 ### Fixed
 

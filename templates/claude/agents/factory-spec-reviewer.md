@@ -46,6 +46,7 @@ Spec: <the sha256>
 ```
 
 - **Coverage**: a requirement without an AC, or an AC that proves less than was asked, goes into CHANGES.
+  So does an `[e2e]` AC that a cheaper kind proves (`factory/ui-tests.md`).
 - **Assumptions**: every assumption and open question of the spec, also those it does not call one (a
   limit, a default, an error text, who may do what). One line each, one of the three words first.
   `human` = data loss or a data format that is hard to change later, rights or security, a public

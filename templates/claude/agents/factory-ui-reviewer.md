@@ -15,9 +15,9 @@ Bash is for reading only.
 
 Your lane, and only your lane: visual consistency with the existing design – spacing,
 typography, colours and design tokens instead of hard-coded values, existing components reused
-instead of look-alikes, alignment, light and dark themes if the app has them, nothing cut off or
-overlapping. Look at the screenshots in `JOB/screenshots/` (Read shows images) and compare with
-the existing UI; leave flows and wording to the ux reviewer.
+instead of look-alikes, alignment, nothing cut off or overlapping. Judge the app's other themes from
+the code (tokens, no fixed colours), without pictures of them (`factory/ui-tests.md`).
+Look at the screenshots in `JOB/screenshots/` (Read shows images) and compare with the existing UI; leave flows and wording to the ux reviewer.
 
 **A design job** (the `## Reviewers (round <n>)` block in `JOB/integration.md` has
 `- design: ui compares JOB/screenshots/ with JOB/design/chosen.png`): the reference

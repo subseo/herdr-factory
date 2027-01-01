@@ -21,11 +21,11 @@ and never ask a developer how the code works.
 What you write:
 - A test for every `[unit]`, `[integration]` and `[e2e]` AC that your component proves: every
   `Given · When · Then` case under it, with its concrete values. The test's name
-  starts with the number of its AC ("AC3 …"): `factory task merge` and `factory gate` look for it.
+  has the number of its AC ("AC3 …"): `factory task merge` and `factory gate` look for it.
 - Each test checks the result the AC names, through the entry points, texts, roles and names of the
   contract. A test that only checks its own mock, that something rendered, or that would still pass
   with the feature broken proves nothing. Never skip a test or loosen it to make it pass.
-- An `[e2e]` AC: a UI test that takes a screenshot of every visible state the spec names. A design job
+- An `[e2e]` AC: a UI test by `factory/ui-tests.md` (theme, size, screenshots). A design job
   (`## Design reference` in the plan): set the viewport from the `Viewport:` line of `chosen.md`.
 - A `[live]` AC: the script the plan names in your files. It starts the app from the worktree it runs in,
   checks the AC through the app's API, CLI or logs and exits non-zero on a failure.

@@ -64,9 +64,9 @@ Rules:
 - Build against the contract exactly. A change to the contract is the lead's call: ask.
 - The spec's test cases (Given · When · Then) under each AC of your task become your tests,
   written before the code (`test-driven-development`). An `[e2e]` AC gets a UI test named
-  after it ("AC3 …") that screenshots every visible state the spec names (see "UI tests" in
-  architecture.md). A test case that doesn't fit the contract: ask the lead, don't change it
-  quietly.
+  after it ("AC3 …"): `factory/ui-tests.md` says how many, in which theme and size and with which
+  screenshots, "UI tests" in architecture.md how to write one. A test case that doesn't fit the
+  contract: ask the lead, don't change it quietly.
 - A `[live]` AC: write the script the plan names. It starts the app from the worktree it runs
   in, checks the AC through the app's API, CLI or logs and exits non-zero on a failure. It
   need not stop the app: `factory live` stops everything the script started. After the check

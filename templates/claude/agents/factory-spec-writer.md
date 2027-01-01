@@ -38,9 +38,9 @@ Write `JOB/spec.md`:
   browser with a mocked backend, see "UI tests" in architecture.md), `[review]` (a reviewer
   checks it by reading the diff or running a command: docs, texts, config, wording), `[live]`
   (an agent checks it in the real running app with a script: start the app, check through its
-  API, CLI or logs, e.g. "no port is left open after Ctrl-C") or `[manual]`. Everything a user
-  sees or does in a UI is `[e2e]`. `[manual]` only for what needs a person's eyes or hands
-  (native dialogs, real audio, how a window behaves), with the reason – never a check an
+  API, CLI or logs, e.g. "no port is left open after Ctrl-C") or `[manual]`. Which UI behaviour
+  is `[e2e]` and which `[unit]`: `factory/ui-tests.md`. `[manual]` only for what needs a
+  person's eyes or hands (native dialogs, real audio, how a window behaves), with the reason – never a check an
   agent can do, and only when no `[unit]`, `[integration]`, `[e2e]` or `[live]` test can see it;
   another browser engine alone is no reason. With a test-writer `factory go` refuses an AC without a test kind.
 - **Test cases** under each AC: one to three lines `Given <state> · When <action> · Then <exact

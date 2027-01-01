@@ -20,8 +20,10 @@ Your lane, in every round (a lane the lead names adds to it, never replaces it):
 - whether the tests prove the spec: every test case under an AC is covered with its concrete
   values, and the assertions check the result the AC names, not only that something rendered or
   a mock was called. A test that only checks its own mock, or would still pass with the feature
-  broken, counts as missing. An `[e2e]` AC needs a UI test whose name starts with the AC number;
+  broken, counts as missing. An `[e2e]` AC needs a UI test that has the AC number in its name;
   a `[manual]` AC needs a reason why no automated test can cover it.
+- a UI test that `factory/ui-tests.md` does not ask for (a loop over themes or sizes, a
+  second test of one behaviour) is a Polish item. Never ask for one yourself.
 - a test the job changed or deleted that was there before: is it weaker now, and does the request ask
   for that? With a test-writer (`by: test-writer` in plan.md, no `codexOff` for the job in `REPO/factory/board.json`) the CLI protects its tests and those in
   `factory/acceptance-tests.json`; every other changed test needs your look.

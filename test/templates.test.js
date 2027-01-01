@@ -42,7 +42,7 @@ test("the kit has the skill, every agent, README, review-format and .gitignore",
   for (const a of AGENTS) assert.ok(dests.includes(`.claude/agents/${a}.md`), a);
   for (const f of [".claude/skills/factory/SKILL.md", ".claude/skills/factory/names.txt", ".claude/skills/factory/intake.md", ".claude/skills/factory/setup.md",
     ...ON_DEMAND.map((f) => `.claude/skills/factory/${f}`), "factory/README.md",
-    "factory/review-format.md", "factory/tools/test-map.mjs", "factory/tools/test-map.d.mts", "factory/.gitignore", "factory/.gitattributes"]) assert.ok(dests.includes(f), f);
+    "factory/review-format.md", "factory/ui-tests.md", "factory/tools/test-map.mjs", "factory/tools/test-map.d.mts", "factory/.gitignore", "factory/.gitattributes"]) assert.ok(dests.includes(f), f);
 });
 
 test("AC42 SKILL.md is at most 16000 characters and names each on-demand file with when to read it", () => {
@@ -1117,7 +1117,7 @@ test("AC20 the test-writer's rules: each agent has its own part, only for a job 
   const flat = (/** @type {string} */ name) => all[name.includes("/") ? name : `.claude/agents/factory-${name}.md`].replace(/\s+/g, " ");
   /** @type {Record<string, string[]>} */
   const phrases = {
-    "test-writer": ["`JOB/spec.md`", "`## Contract`", "never read another task's worktree", "starts with the number of its AC", "the result the AC names", "screenshot", "`[live]`",
+    "test-writer": ["`JOB/spec.md`", "`## Contract`", "never read another task's worktree", "has the number of its AC", "the result the AC names", "screenshot", "`[live]`",
       "red is right", "`test disputed`", "the line of the spec", "factory report <job> --task <task>", "git merge factory/<job-id>"],
     developer: ["With a test-writer (your first message names it)", "no tests for the ACs", "own unit tests", "never read its worktree", "git merge factory/<job-id>", "test disputed: AC"],
     architect: ["With a test-writer (the lead says so)", "| by: test-writer", "one test task per component", "entry points", "exact texts", "accessible roles and names", "no feature code",
@@ -1359,4 +1359,18 @@ test("checks in VMs: every agent knows how to run a test there, and the lead kno
   const said = "Runner: red on the job branch";
   assert.ok(all[".claude/agents/factory-lead.md"].includes(said));
   assert.ok(readFileSync(new URL("../src/runner.js", import.meta.url), "utf8").includes(said));
+});
+
+test("fewer UI tests AC1: what gets a UI test stands once, in factory/ui-tests.md; every agent that writes, asks for or judges one goes by it", () => {
+  const flat = (/** @type {string} */ path) => all[path].replace(/\s+/g, " "), agent = (/** @type {string} */ name) => flat(`.claude/agents/factory-${name}.md`), rule = flat("factory/ui-tests.md");
+  for (const part of ["Take the cheapest kind that turns red when the AC is broken.", "one case, never a loop over all", "1280×800",
+    "One screenshot for each view that is new or looks different, not one for each state", "A rule of the project in `factory/architecture.md` wins"]) assert.ok(rule.includes(part), part);
+  for (const name of ["spec-writer", "developer", "test-writer", "code-reviewer", "ux-reviewer", "ui-reviewer", "spec-reviewer"]) assert.ok(agent(name).includes("`factory/ui-tests.md`"), name);
+  for (const [file, text] of Object.entries(all)) if (file !== "factory/ui-tests.md") assert.ok(!text.includes("never a loop over all"), `${file}: the rule stands only once`);
+  for (const [name, old] of [["spec-writer", "Everything a user sees or does in a UI is `[e2e]`"], ["developer", "screenshots every visible state"], ["test-writer", "screenshot of every visible state"],
+    ["ux-reviewer", "A visible state of the spec without a screenshot"], ["ui-reviewer", "light and dark themes if the app has them"]]) assert.ok(!agent(name).includes(old), `${name}: ${old}`);
+  assert.ok(readFileSync(new URL("../templates/project/architecture.md", import.meta.url), "utf8").replace(/\s+/g, " ").includes("the one theme and size they run in"));
+  // What stays: the artboard's viewport, and a whole flow per capability.
+  assert.ok(agent("ui-reviewer").includes("no screenshot at the artboard's `Viewport:` is CHANGES"));
+  assert.ok(agent("capability-planner").includes("at least one [e2e] or [live] over the whole flow"));
 });
