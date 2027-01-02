@@ -1429,7 +1429,7 @@ core-minutes: a step that takes 3 minutes in 4 cores (12) fits, one that takes 1
 #### The runner
 
 Steps that the check of a task left out need not wait for the job's check. After each `factory task merge` the factory starts `factory runner` in a terminal of its own, when something was left out. It is a program, not an agent:
-- It runs these steps on the job branch as it is now, in VMs nobody else needs. When a check waits for room, it stops and starts the step again later. While the job's own check runs, it waits, and it repeats nothing that check has run on the same files.
+- It runs these steps on the job branch as it is now, in VMs nobody else needs. When a check waits for room, it stops and starts the step again later. While the job's own check runs, it waits, and it repeats nothing that check has run on the same files. When the job is merged, it stops what it still runs for it.
 - A UI step waits until the last task of its component is merged, the test-writer's too.
 - Green: the job's check takes the result over. Red: the lead gets a message with the log and the tasks that changed the files, once per fault, and the checks of the tasks no longer leave this step out.
 - When nothing is left it makes a newer base if a component changed on `main` since the last one (docs and what is below `factory/` do not count, but a changed `setup` or `build` does) and that one is 4 hours old. Then it ends.

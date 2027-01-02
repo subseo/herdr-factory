@@ -30,6 +30,9 @@ import { GaveWay, RUNNER_RANK, poolState } from "./vm-pool.js";
 /** A base is made anew for a newer main only after this time: it takes minutes of many cores. */
 const BASE_AGE_MS = 4 * 60 * 60_000;
 
+/** Nobody reads a result for a job in these stages any more. */
+const OVER = new Set(["merged", "split"]);
+
 /** What the newest checks of a job's merged tasks left out, by stepKey. Any agent can write those files: they only name steps, what runs is what the
  *  config says. A UI step waits until the last task of its component is merged, the test-writer's too.
  *  @param {Job} job @param {string} jobDir @returns {Promise<Set<string>>} */
@@ -120,6 +123,10 @@ export async function runRunner(ctx, repo) {
   /** @type {Set<string>} */
   const failed = new Set();
   let way = new AbortController();
+  /** The job it runs something for. @type {string|null} */
+  let at = null;
+  /** That job is merged. */
+  let isOver = false;
   let looks = false;
   const stop = ctx.every(LOOK_MS, async () => {
     // One look at a time: on a busy machine they would pile up, and nobody else would get the file.
@@ -131,8 +138,9 @@ export async function runRunner(ctx, repo) {
       state.seen = Date.now();
       return state.wanted;
     }).catch(() => true);
+    isOver = at !== null && await readBoard(repo).then((board) => !board.jobs.some((j) => j.id === at && !OVER.has(j.stage)), () => false);
     looks = false;
-    if (isNeeded && !wanted) way.abort();
+    if (isOver || (isNeeded && !wanted)) way.abort();
   });
 
   /** The job's own check runs most of what the tasks left out too. Its end says what is left: until then the runner waits. Only that check: a `factory test`
@@ -155,6 +163,7 @@ export async function runRunner(ctx, repo) {
     if (!vm) return false;
     const before = await runnerFound(jp.dir), isSeen = await seenByCheck(jp.dir), key = (/** @type {OnFiles} */ s) => JSON.stringify([job.id, s.key, s.files]);
     const signal = way.signal;
+    at = job.id;
     await inState(ctx, repo, (state) => { Object.assign(state, { job: job.id, running: [], wanted: false }); });
     const result = await checkInVms(ctx, { repo, dir: jp.worktree, jobDir: jp.dir, job, small: false, full: false, every: false, vm, main, board: await readBoard(repo), prefix: RUNNER, since: Date.now(), all: true,
       command: "factory runner", runner: { signal,
@@ -216,8 +225,12 @@ export async function runRunner(ctx, repo) {
       try { did = await next(); }
       catch (e) {
         if (!(e instanceof GaveWay)) throw e;
-        ctx.err("another check needs the room: starting again when there is some");
-      } finally { await inState(ctx, repo, (state) => { state.running = []; }); }
+        ctx.err(isOver ? "the job has ended: its steps are stopped" : "another check needs the room: starting again when there is some");
+      } finally {
+        at = null;
+        isOver = false;
+        await inState(ctx, repo, (state) => { state.running = []; });
+      }
       // Asked again meanwhile: whoever did that has started no other one.
       if (!did && await inState(ctx, repo, (state) => {
         if (state.asked !== asked) return false;

@@ -297,6 +297,23 @@ test("a check of the job that comes while the runner is in line: it gives its ro
   assertClean(s);
 });
 
+test("a job that is merged while the runner works for it: the runner stops at once and runs nothing more for it", async () => {
+  const at = join(mkdtempSync(join(tmpdir(), "fx-over-")), "began"), s = await runnerJob({ test: `touch ${at}; sleep 20` });
+  await s.task("t1-a", { "src/a.ts": "a\n", "lib/a.ts": "a\n" });
+  const c = s.ctx();
+  c.every = (_, fn) => { const t = setInterval(fn, 20).unref(); return () => clearInterval(t); };
+  const done = main(["runner", "--json"], c);
+  await until(() => existsSync(at));
+  const from = Date.now(), file = join(s.repo, "factory/board.json"), board = JSON.parse(readFileSync(file, "utf8"));
+  board.jobs.find((/** @type {any} */ j) => j.id === "001-export").stage = "merged";
+  writeFileSync(file, JSON.stringify(board));
+  assert.equal(await done, 0, c.errors.join("\n"));
+  assert.ok(Date.now() - from < 12_000, "it did not wait for the end of the test");
+  assert.match(c.errors.join("\n"), /the job has ended: its steps are stopped/);
+  assert.deepEqual([lastJson(c).ran, (await poolState(s.ctx())).running], [[], []]);
+  assertClean(s);
+});
+
 test("a factory test of the job is not its check: the runner goes on beside it", async () => {
   const s = await runnerJob(BUILT);
   await s.task("t1-a", { "src/a.ts": "a\n", "lib/a.ts": "a\n" });
