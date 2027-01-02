@@ -87,6 +87,7 @@ export async function installTools(ctx, name, vm, log, { endWhen, goOn = () => {
   const cwd = GUEST.root + "/", made = await runInVm(ctx, name, PREPARE, { root: true, cwd: "/", logFile: log });
   if (made.code !== 0) throw new FactoryError(`the image ${vm.image} could not be prepared: ${oneLine(made.stderr.trim()).slice(-300)}`, 3);
   for (const command of vm.setup) {
+    goOn();
     const r = await vmRun(ctx, name, command, { log, label: "vm setup", vm, root: true, cwd, timeoutMs: SETUP_MS, endWhen });
     goOn();
     if (r.diskFull) throw new FactoryError(`${fullText(vm)} – log: ${log}`, 3);

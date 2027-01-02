@@ -105,6 +105,9 @@ test("AC13 AC17 init writes vm that is off, try runs every step of main in VMs, 
   assert.equal((await s.run(["vm", "try"])).ok, true);
   assert.deepEqual(msb.vms(), []);
   assert.deepEqual((await s.run(["vm"])).layers.map((/** @type {any} */ l) => l.kind), ["tools", "base"]);
+  const shown = s.ctx();
+  await main(["vm"], shown);
+  assert.match(shown.output.join("\n"), /layer tools: a disk of .*\nlayer base [0-9a-f]{7}: a disk of /);
   await s.run(["vm", "on"]);
   assert.equal(s.vm().on, undefined);
   assert.equal((await s.run(["vm", "on"])).commit, null);

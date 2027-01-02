@@ -9,7 +9,7 @@ import { FactoryError } from "../src/errors.js";
 import { fakeCtx } from "./helpers/fake-ctx.js";
 import { commit, git, makeRepo } from "./helpers/git-repo.js";
 import { installMsb } from "./helpers/vm-setup.js";
-import { allLayers, layersOf, dropLayers, keepLayer, layersGb, sweepLayers, useBase, useLayer } from "../src/vm-layers.js";
+import { allLayers, clearLayers, layersOf, dropLayers, keepLayer, layersGb, sweepLayers, useBase, useLayer } from "../src/vm-layers.js";
 import { createVm, newVmName, removeVm, runInVm } from "../src/vm.js";
 
 const msb = installMsb();
@@ -483,6 +483,10 @@ test("tools AC4 AC5: after a week a base nobody waits for installs them again, a
   assert.equal(s.tools().length, 1);
   assert.notEqual(s.tools()[0], first);
   assert.equal(msb.layers().includes(first), false);
+  s.state((i) => { i.made = Date.now() - 8 * 24 * 60 * 60_000; });
+  from = msb.calls().length;
+  await (await base({}, { fresh: true })).release();
+  assert.deepEqual([ran(from), s.tools().length], [["tools"], 1], "also when main has not moved");
   from = msb.calls().length;
   const release = await base({ job: "release", own: git(s.repo, "rev-parse", "HEAD").trim() });
   assert.deepEqual([ran(from), release.layer.parent, s.tools().length], [["tools"], undefined, 1]);
@@ -521,4 +525,22 @@ test("tools: they stay as long as a base came from them, and go three days after
   s.state((i) => { i.usedAt = old; });
   await sweepLayers(s.ctx, s.repo);
   assert.deepEqual([s.layers().length, s.tools().length], [0, 0]);
+});
+
+test("tools: when they go while the base is saved, the base counts all it takes", async () => {
+  const s = await setup(), { run } = s.ctx;
+  msb.onDisk(7 * 2 ** 20);
+  s.ctx.run = async (cmd, args, opts) => {
+    const r = await run(cmd, args, opts);
+    // The second snapshot is the base's.
+    if (args[0] === "snapshot" && args[1] === "create" && s.tools().length && args[2] !== s.tools()[0]) {
+      s.ctx.run = run;
+      msb.onDisk(10 * 2 ** 20);
+      await clearLayers(s.ctx, s.repo);
+      assert.deepEqual(s.tools(), []);
+    }
+    return r;
+  };
+  await (await s.use()).release();
+  assert.deepEqual(await layersGb(s.ctx, s.repo), { own: 10, all: 10 });
 });

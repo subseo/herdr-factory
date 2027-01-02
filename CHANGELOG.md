@@ -27,7 +27,7 @@ The manager no longer warns about the folder its herdr space was started in, and
 - `factory vm` and the VMs tab showed too little on ext4: they counted what VM states share, and there they share nothing.
 - The runner built a new base for the VMs also when only the backlog or docs had changed on your main branch. Now it does that only when a component, or one of its `setup` or `build` commands, has changed.
 - While the runner installed the tools of a new VM base (`vm.setup`), it kept its room, so a check that came then waited for minutes. Now the runner gives its room back at once there too.
-- When the runner had waited behind a job's own check, it ran the same tests on the same code once more, with UI tests often for minutes on many cores. Now it leaves to that check what the check runs or has run.
+- When the runner had waited behind a job's own check, it ran the same tests on the same code once more, with UI tests often for minutes on many cores. Now it waits for the end of that check and runs only what is left.
 - When VM states were missing, removed by hand or because `~/.microsandbox` was moved to another disk, every check ended with "snapshot not found". Now the factory drops them from its list and makes a new base.
 - When `~/.microsandbox` is on a disk of its own, the factory looked only at the disk of your home folder. Now it looks at both.
 - After `/factory` in a new herdr space, the manager warned that the terminal and the space start in another folder, and told you to open a new space. That was wrong: herdr opens new tabs and panes where the current terminal is, also after a `cd`. The warning is gone.

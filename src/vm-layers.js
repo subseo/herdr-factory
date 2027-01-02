@@ -159,11 +159,9 @@ async function save(ctx, repo, vmName, vm, about, passing = false, parent = null
   // The file here keeps all that was ever written in the VM, also what is deleted there.
   const copyGb = gbOf(Math.max(usedKb, parent?.diskKb ?? 0));
   await assertDisk(ctx, repo, { copyGb: () => copyGb, isStart: false, system: about.system, keeps });
-  /** @type {Layer|null} */
-  let from = null;
   const held = await inState(ctx, repo, (state) => {
     // The tools may just have gone to make room.
-    from = parent && state.items.some((i) => i.name === parent.name) ? parent : null;
+    const from = parent && state.items.some((i) => i.name === parent.name) ? parent : null;
     /** @type {Item} */
     const item = { ...about, ...(from ? { parent: from.name } : {}), format: FORMAT, name, base: about.base ?? name, usedKb, made: Date.now(), ready: false, usedAt: Date.now(), users: [] };
     state.items.push(item);
@@ -175,9 +173,9 @@ async function save(ctx, repo, vmName, vm, about, passing = false, parent = null
     throw e;
   }
   const diskKb = held.layer.diskKb = await layerKb(ctx, name);
-  // So each part is some layer's own; passOn keeps that when the parent goes.
-  const ownKb = diskKb === null ? null : Math.max(0, diskKb - (/** @type {Layer|null} */ (from)?.diskKb ?? 0));
   await inState(ctx, repo, (state) => {
+    // So each part is some layer's own; passOn keeps that when the parent goes, which the tools may have done meanwhile.
+    const now = state.items.find((i) => i.name === name)?.parent, ownKb = diskKb === null ? null : Math.max(0, diskKb - (state.items.find((i) => i.name === now)?.diskKb ?? 0));
     for (const i of state.items) {
       if (i.name === name) Object.assign(i, { ready: true, diskKb, ownKb }, passing ? { old: true } : {});
       else if (about.kind === "tools" && i.kind === "tools" && i.system === about.system) i.old = true;
@@ -288,7 +286,7 @@ export async function useBase(ctx, wish, { fresh = false } = {}) {
     // Whoever gives way waits for room first: nobody waits for a build that is last in line.
     if (wish.signal) room ??= await baseRoom(ctx, wish);
     const got = await inState(ctx, repo, (state) => {
-      const item = state.items.findLast((i) => i.kind === "base" && i.ready && !i.old && i.system === system && i.locks === locks && i.own === own && (!own || i.main === main) && (!fresh || i.main === main));
+      const item = state.items.findLast((i) => i.kind === "base" && i.ready && !i.old && i.system === system && i.locks === locks && i.own === own && (!own || i.main === main) && (!fresh || (i.main === main && !isAged(toolsOf(state.items, vm)))));
       if (item) return hold(ctx, repo, item);
       if (state.building && isUsing(state.building)) return "wait";
       state.building = { key, id: ownId(), at: Date.now() };
@@ -391,9 +389,13 @@ async function buildBase(ctx, wish, { system, locks, main, room: given, renews }
 
 /** The tools a new base starts from. @param {Ctx} ctx @param {string} repo @param {VmSettings} vm @param {boolean} renews old ones do not count @returns {Promise<Held|null>} */
 const heldTools = (ctx, repo, vm, renews) => inState(ctx, repo, (state) => {
-  const item = state.items.findLast((i) => i.kind === "tools" && i.ready && !i.old && i.format === FORMAT && i.system === toolsKey(vm));
-  return item && !(renews && Date.now() - (item.made ?? 0) > TOOLS_AGE_MS) ? hold(ctx, repo, item) : null;
+  const item = toolsOf(state.items, vm);
+  return item && !(renews && isAged(item)) ? hold(ctx, repo, item) : null;
 });
+/** @param {Item[]} items @param {VmSettings} vm */
+const toolsOf = (items, vm) => items.findLast((i) => i.kind === "tools" && i.ready && !i.old && i.format === FORMAT && i.system === toolsKey(vm));
+/** @param {Item|undefined} tools */
+const isAged = (tools) => tools !== undefined && Date.now() - (tools.made ?? 0) > TOOLS_AGE_MS;
 
 /** Keeps the tools for the next base. They only save time, so nothing goes to make room for them, and without room the base is made all the same.
  *  @param {Ctx} ctx @param {string} repo @param {string} vmName @param {VmSettings} vm @returns {Promise<Layer|null>} */

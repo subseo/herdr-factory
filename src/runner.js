@@ -135,25 +135,31 @@ export async function runRunner(ctx, repo) {
     if (isNeeded && !wanted) way.abort();
   });
 
-  /** The job's own check runs what the tasks left out too, green or red: while it is at work, and for the files it has seen, the runner has nothing to add.
-   *  @param {Job} job @returns {Promise<boolean>} was there something to run */
+  /** The job's own check runs most of what the tasks left out too. Its end says what is left: until then the runner waits. Only that check: a `factory test`
+   *  or a live run of the job runs no step for it. @param {Job} job */
+  const isChecked = async (job) => {
+    const { running, waiting } = await poolState(ctx);
+    return [...running, ...waiting].some((h) => h.project === project && h.job === job.id && h.task === null && h.rank !== RUNNER_RANK && /\/check-\d+$/.test(h.work?.run ?? ""));
+  };
+  /** What it has run on the same files, green or red, the runner has nothing to add to. @param {string} jobDir @returns {Promise<(step: OnFiles) => boolean>} */
+  const seenByCheck = async (jobDir) => {
+    const all = [await runnerFound(jobDir, "check-"), await runnerFound(jobDir, "partial-check-")];
+    return (s) => s.files !== undefined && all.some((found) => found.get(s.key)?.files === s.files);
+  };
+
+  /** @param {Job} job @returns {Promise<boolean>} was there something to run */
   const runJob = async (job) => {
     const jp = jobPaths(repo, await worktreeBase(ctx, repo), job.id), left = await leftOut(job, jp.dir);
     if (!left.size || !await exists(jp.worktree) || await mergeOpen(ctx, jp.worktree)) return false;
     const main = await loadConfig(repo), vm = main.vm && jobVm(main, await loadJobConfig(repo, jp.worktree));
     if (!vm) return false;
-    const before = await runnerFound(jp.dir), key = (/** @type {OnFiles} */ s) => JSON.stringify([job.id, s.key, s.files]);
+    const before = await runnerFound(jp.dir), isSeen = await seenByCheck(jp.dir), key = (/** @type {OnFiles} */ s) => JSON.stringify([job.id, s.key, s.files]);
     const signal = way.signal;
     await inState(ctx, repo, (state) => { Object.assign(state, { job: job.id, running: [], wanted: false }); });
     const result = await checkInVms(ctx, { repo, dir: jp.worktree, jobDir: jp.dir, job, small: false, full: false, every: false, vm, main, board: await readBoard(repo), prefix: RUNNER, since: Date.now(), all: true,
       command: "factory runner", runner: { signal,
-        wants: (s) => left.has(s.key) && !done.has(key(s)) && !(before.get(s.key)?.red && before.get(s.key)?.files === s.files),
-        isDone: async (s) => {
-          const { running, waiting } = await poolState(ctx);
-          if ([...running, ...waiting].some((h) => h.project === project && h.job === job.id && h.task === null && h.rank !== RUNNER_RANK)) return true;
-          for (const prefix of ["check-", "partial-check-"]) if (s.files !== undefined && (await runnerFound(jp.dir, prefix)).get(s.key)?.files === s.files) return true;
-          return false;
-        },
+        wants: (s) => left.has(s.key) && !done.has(key(s)) && !isSeen(s) && !(before.get(s.key)?.red && before.get(s.key)?.files === s.files),
+        isTaken: async (s) => await isChecked(job) || (await seenByCheck(jp.dir))(s),
         begins: (system, step) => inState(ctx, repo, (state) => {
           state.system = system;
           state.running.push(step);
@@ -173,14 +179,23 @@ export async function runRunner(ctx, repo) {
   /** One thing to do. @returns {Promise<boolean>} was there one */
   const next = async () => {
     const board = await readBoard(repo), paused = await pausedJobs(ctx, repo, board);
+    let waits = false;
     for (const job of board.jobs) {
       if (AT_REST.has(job.stage) || paused.has(job.id) || failed.has(job.id)) continue;
+      if (await isChecked(job)) {
+        waits = true;
+        continue;
+      }
       try { if (await runJob(job)) return true; }
       catch (e) {
         if (e instanceof GaveWay) throw e;
         failed.add(job.id);
         ctx.err(`${job.id}: ${e instanceof Error ? e.message : e}`);
       }
+    }
+    if (waits) {
+      await ctx.sleep(LOOK_MS);
+      return true;
     }
     const config = await loadConfig(repo);
     if (failed.has("base") || !config.vm || !await isBaseDue(ctx, repo, config)) return false;

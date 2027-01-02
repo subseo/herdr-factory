@@ -1,7 +1,7 @@
 // The runner (AC14): what the checks of tasks left out runs in the background, and the job's own check takes its results.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main } from "../src/cli.js";
@@ -260,6 +260,50 @@ for (const isRed of [false, true]) test(`AC14 a check does not wait for a runner
   for (const room of rooms) await room.release();
   assert.deepEqual([await check, await runner], [isRed ? 1 : 0, 0]);
   assert.equal(s.ran(), isRed ? 2 : 1, "a check repeats a red step once itself");
+  assertClean(s);
+});
+
+/** Room somebody holds for the job itself. @param {any} s @param {string} run what it is: its log without `.log` @param {"small"|"medium"|"large"} [size] */
+const roomOfJob = (s, run, size = "small") => takeRoom(s.ctx(), { size, owner: { project: realpathSync(s.repo), job: "001-export", task: null, rank: 2, since: 1,
+  work: { run: join(s.jobDir, run), step: { component: null, kind: "test", command: "x" }, minutes: 5 } } });
+const BUILT = { build: "mkdir -p built && cp src/a.ts built/a", test: "cmp src/a.ts built/a" };
+
+test("the runner waits for the end of the job's own check, and then runs, with its build, what that check has not run", async () => {
+  const s = await runnerJob(BUILT);
+  await s.task("t1-a", { "src/a.ts": "a\n", "lib/a.ts": "a\n" });
+  const own = await roomOfJob(s, "check-7"), done = main(["runner", "--json"], s.ctx());
+  await new Promise((r) => { setTimeout(r, 400); });
+  assert.deepEqual([s.ran(), (await poolState(s.ctx())).waiting.length, existsSync(join(s.jobDir, "check-runner-1.log"))], [0, 0, false]);
+  await own.release();
+  assert.equal(await done, 0);
+  assert.deepEqual([s.ran(), s.found(1).ok, step(s.found(1), "build").code], [1, true, 0]);
+  assertClean(s);
+});
+
+test("a check of the job that comes while the runner is in line: it gives its room back and never runs a test without its build", async () => {
+  const s = await runnerJob(BUILT);
+  await s.task("t1-a", { "src/a.ts": "a\n", "lib/a.ts": "a\n" });
+  const ctx = s.ctx(), owner = { project: "/other", job: "002", task: null, rank: 1, since: 1 }, others = [await takeRoom(ctx, { size: "large", owner }), await takeRoom(ctx, { size: "medium", owner })];
+  const c = s.ctx(), done = main(["runner", "--json"], c);
+  await until(async () => (await poolState(ctx)).waiting.some((w) => w.rank === 4));
+  const own = await roomOfJob(s, "check-7");
+  for (const room of others) await room.release();
+  await until(() => /another check needs the room/.test(c.errors.join("\n")));
+  assert.equal(s.ran(), 0);
+  await own.release();
+  assert.equal(await done, 0);
+  const { n, ...found } = lastJson(c).ran.map((/** @type {any} */ r) => ({ n: r.name, ok: r.ok })).at(-1);
+  assert.deepEqual([found.ok, s.ran()], [true, 1], n);
+  assertClean(s);
+});
+
+test("a factory test of the job is not its check: the runner goes on beside it", async () => {
+  const s = await runnerJob(BUILT);
+  await s.task("t1-a", { "src/a.ts": "a\n", "lib/a.ts": "a\n" });
+  const own = await roomOfJob(s, "test-3");
+  await s.run(["runner"]);
+  assert.deepEqual([s.ran(), s.found(1).ok], [1, true]);
+  await own.release();
   assertClean(s);
 });
 
