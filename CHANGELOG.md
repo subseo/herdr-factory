@@ -24,6 +24,7 @@ The manager no longer warns about the folder its herdr space was started in, and
 
 - VM states that a newer one had replaced stayed on the disk until the whole task or job was done: microsandbox did not give them up, and the factory took that for an answer. On btrfs or XFS that cost little, on ext4 about the size of the base with every check. They go now as soon as nobody uses them, and those that are left go with the next check.
 - `factory vm` and the VMs tab showed too little on ext4: they counted what VM states share, and there they share nothing.
+- The runner built a new base for the VMs also when only the backlog or docs had changed on your main branch. Now it does that only when a component has changed.
 - When `~/.microsandbox` is on a disk of its own, the factory looked only at the disk of your home folder. Now the fuller of the two counts.
 - After `/factory` in a new herdr space, the manager warned that the terminal and the space start in another folder, and told you to open a new space. That was wrong: herdr opens new tabs and panes where the current terminal is, also after a `cd`. The warning is gone.
 

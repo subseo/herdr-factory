@@ -216,6 +216,21 @@ test("AC14 with nothing left to run it makes a newer base, at most every four ho
   assert.ok(!msb.layers().includes(old.name), "no layer needs the old one any more");
 });
 
+test("a main that has moved only outside the components, by a backlog line, needs no newer base", async () => {
+  const s = await runnerJob();
+  await s.check();
+  const { file } = layersOf(s.ctx(), s.repo), made = () => msb.calls().filter((a) => a[0] === "create").length;
+  const change = (/** @type {(item: any) => void} */ fn) => { const state = JSON.parse(readFileSync(file, "utf8")); state.items.forEach(fn); writeFileSync(file, JSON.stringify(state)); };
+  change((i) => { i.made = Date.now() - 5 * 60 * 60_000; });
+  commit(s.repo, { "factory/backlog.md": "- [ ] a line\n", "factory/history/001.json": "{}\n", "docs/x.md": "x\n" });
+  const from = made();
+  await s.run(["runner"]);
+  assert.equal(made(), from);
+  change((i) => { if (i.main) i.main = "0".repeat(40); });
+  await s.run(["runner"]);
+  assert.equal(made(), from + 1, "a commit git does not know says nothing");
+});
+
 test("AC14 a project without vm has no runner", async () => {
   const s = await vmJob({ ...config(), vm: undefined }, { plan: PLAN });
   const c = s.ctx();

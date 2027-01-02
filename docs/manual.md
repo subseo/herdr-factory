@@ -1431,7 +1431,7 @@ Steps that the check of a task left out need not wait for the job's check. After
 - It runs these steps on the job branch as it is now, in VMs nobody else needs. When a check waits for room, it stops and starts the step again later.
 - A UI step waits until the last task of its component is merged, the test-writer's too.
 - Green: the job's check takes the result over. Red: the lead gets a message with the log and the tasks that changed the files, once per fault, and the checks of the tasks no longer leave this step out.
-- When nothing is left it makes a newer base if `main` moved and the last one is 4 hours old. Then it ends.
+- When nothing is left it makes a newer base if a component changed on `main` since the last one (docs and what is below `factory/` do not count) and that one is 4 hours old. Then it ends.
 
 Its results are `JOB/check-runner-<n>.json` and `.log`. `factory gate` does not count them: it reads the check of the job. A project without `vm` has no runner.
 

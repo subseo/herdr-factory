@@ -3,7 +3,7 @@
 // (src/vm-check.js), only last in line, and it gives its room back as soon as another check waits for one.
 import { realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { stepKey } from "./affected.js";
+import { componentsFor, inComponent, stepKey } from "./affected.js";
 import { mergeOpen } from "./based-on.js";
 import { readBoard } from "./board.js";
 import { numbers, readResult } from "./check-partial.js";
@@ -65,12 +65,19 @@ export async function runnerAfterTask(ctx, repo, job, jobDir) {
   return config?.vm && (await leftOut(job, jobDir)).size ? startRunner(ctx, repo) : null;
 }
 
-/** The base to make anew: main has moved, and the last one is not too young. @param {Ctx} ctx @param {string} repo @param {import("./config.js").ProjectConfig|null} config REPO's */
+/** The base to make anew: main has other code than the last one (not only docs or a backlog line), and that one is not too young. @param {Ctx} ctx @param {string} repo @param {import("./config.js").ProjectConfig|null} config REPO's */
 async function isBaseDue(ctx, repo, config) {
   if (!config?.vm) return false;
   const system = systemKey(config.vm), base = (await allLayers(ctx, repo)).findLast((l) => l.kind === "base" && l.ready && !l.old && l.system === system);
   // Without one nobody has run a check in VMs yet: the first of them makes it.
-  return base !== undefined && base.main !== await mainSha(ctx, repo, config.mainBranch) && Date.now() - (base.made ?? 0) > BASE_AGE_MS;
+  if (base === undefined || Date.now() - (base.made ?? 0) <= BASE_AGE_MS) return false;
+  const main = await mainSha(ctx, repo, config.mainBranch);
+  if (base.main === main) return false;
+  const { code, stdout } = await ctx.run("git", ["diff", "--name-only", "--no-renames", "-z", String(base.main), main, "--"], { cwd: repo });
+  // A commit git no longer knows: then nobody can say what has changed.
+  if (code !== 0) return true;
+  // What the factory itself commits (backlog, history, settings) is in no build.
+  return componentsFor(config, stdout.split("\0").filter((f) => f && (!f.startsWith("factory/") || inComponent(config, f)))).length > 0;
 }
 
 /** After a job's merge: main has moved. @param {Ctx} ctx @param {string} repo @returns {Promise<string|null>} a warning */
