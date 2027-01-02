@@ -104,7 +104,7 @@ test("AC13 AC17 init writes vm that is off, try runs every step of main in VMs, 
   commit(s.repo, { "ui/tool": "x\n" });
   assert.equal((await s.run(["vm", "try"])).ok, true);
   assert.deepEqual(msb.vms(), []);
-  assert.deepEqual((await s.run(["vm"])).layers.map((/** @type {any} */ l) => l.kind), ["base"]);
+  assert.deepEqual((await s.run(["vm"])).layers.map((/** @type {any} */ l) => l.kind), ["tools", "base"]);
   await s.run(["vm", "on"]);
   assert.equal(s.vm().on, undefined);
   assert.equal((await s.run(["vm", "on"])).commit, null);

@@ -122,7 +122,7 @@ async function show(ctx, repo) {
     `VMs of this machine: ${used.cores} of ${share.cores} cores, ${used.memoryGb} of ${share.memoryGb} GB in use`,
     `layers: ${disk.own} GB of this project, ${disk.all} GB of all projects`,
     // A layer shares most of its disk with the one it comes from.
-    ...rows.map((l) => `layer ${l.kind}${l.job ? ` ${l.job}${l.task ? ` ${l.task}` : ""}` : ` ${String(l.main).slice(0, 7)}`}: a disk of ${gb(l.usedKb)}${l.inUse ? ", in use" : ""}`)].join("\n") };
+    ...rows.map((l) => `layer ${l.kind}${l.job ? ` ${l.job}${l.task ? ` ${l.task}` : ""}` : l.main ? ` ${String(l.main).slice(0, 7)}` : ""}: a disk of ${gb(l.usedKb)}${l.inUse ? ", in use" : ""}`)].join("\n") };
 }
 
 /** @type {Record<string, (ctx: Ctx, repo: string) => Result>} */

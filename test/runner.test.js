@@ -263,18 +263,43 @@ for (const isRed of [false, true]) test(`AC14 a check does not wait for a runner
   assertClean(s);
 });
 
-test("the runner gives its room back also while the tools of a new base are installed", async () => {
-  const at = mkdtempSync(join(tmpdir(), "fx-slow-")), slow = join(at, "slow"), begun = join(at, "begun");
-  const s = await vmJob({ ...config(), vm: { ...VM, setup: [`if [ -e ${slow} ]; then touch ${begun}; i=0; while [ -e ${slow} ] && [ $i -lt 160 ]; do sleep 0.05; i=$((i+1)); done; fi`] } }, { plan: PLAN });
+test("tools AC7: the runner that gives way behind the installation of the tools does not install them again", async () => {
+  const at = mkdtempSync(join(tmpdir(), "fx-slow-")), slow = join(at, "slow"), begun = join(at, "begun"), installed = join(at, "installed");
+  const build = `if [ -e ${slow} ]; then touch ${begun}; i=0; while [ -e ${slow} ] && [ $i -lt 160 ]; do sleep 0.05; i=$((i+1)); done; fi`;
+  const s = await vmJob({ ...config({ build }), vm: { ...VM, setup: [`echo x >> ${installed}`] } }, { plan: PLAN });
   await s.check();
-  const ctx = s.ctx(), { file } = layersOf(ctx, s.repo), items = () => JSON.parse(readFileSync(file, "utf8")).items;
-  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), items: items().map((/** @type {any} */ i) => ({ ...i, made: Date.now() - 5 * 60 * 60_000 })) }));
+  const ctx = s.ctx(), { file } = layersOf(ctx, s.repo), items = () => JSON.parse(readFileSync(file, "utf8")).items, times = () => readFileSync(installed, "utf8").trim().split("\n").length;
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), items: items().map((/** @type {any} */ i) => ({ ...i, made: Date.now() - 8 * 24 * 60 * 60_000 })) }));
   commit(s.repo, { "src/new.ts": "n\n" });
   writeFileSync(slow, "");
   const c = s.ctx();
   c.every = (_, fn) => { const t = setInterval(fn, 20).unref(); return () => clearInterval(t); };
   const done = main(["runner", "--json"], c);
   await until(() => existsSync(begun));
+  assert.equal(times(), 2, "they were over a week old");
+  const large = await takeRoom(ctx, { size: "large", owner: { project: "/other", job: "002", task: null, rank: 2, since: 1 } });
+  rmSync(slow);
+  await large.release();
+  assert.equal(await done, 0);
+  assert.match(c.errors.join("\n"), /another check needs the room/);
+  assert.equal(times(), 2);
+  assert.equal(items().findLast((/** @type {any} */ i) => i.kind === "base").main, git(s.repo, "rev-parse", "HEAD").trim());
+  assertClean(s);
+});
+
+test("the runner gives its room back also while the tools of a new base are installed", async () => {
+  const at = mkdtempSync(join(tmpdir(), "fx-slow-")), slow = join(at, "slow"), begun = join(at, "begun");
+  const s = await vmJob({ ...config(), vm: { ...VM, setup: [`if [ -e ${slow} ]; then touch ${begun}; i=0; while [ -e ${slow} ] && [ $i -lt 160 ]; do sleep 0.05; i=$((i+1)); done; fi`] } }, { plan: PLAN });
+  await s.check();
+  const ctx = s.ctx(), { file } = layersOf(ctx, s.repo), items = () => JSON.parse(readFileSync(file, "utf8")).items;
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), items: items().map((/** @type {any} */ i) => ({ ...i, made: Date.now() - 8 * 24 * 60 * 60_000 })) }));
+  commit(s.repo, { "src/new.ts": "n\n" });
+  writeFileSync(slow, "");
+  const c = s.ctx();
+  c.every = (_, fn) => { const t = setInterval(fn, 20).unref(); return () => clearInterval(t); };
+  const done = main(["runner", "--json"], c);
+  await until(() => existsSync(begun));
+  assert.ok(existsSync(begun), "tools of over a week are installed anew");
   const owner = { project: "/other", job: "002", task: null, rank: 2, since: 1 }, from = Date.now(), large = await takeRoom(ctx, { size: "large", owner });
   assert.ok(Date.now() - from < 6_000 && existsSync(slow), "it did not wait for the end of the installation");
   rmSync(slow);

@@ -2389,3 +2389,15 @@ Entwickelt und gemessen war alles auf btrfs. Auf ext4 füllte ein Projekt in ein
 - **Wer beim Speichern selbst eine VM hält, wartet nicht auf das Ende anderer**, nur auf Kopien, die gerade laufen. Sonst warten zwei aufeinander.
 - **Die Kopie zählt auf der Platte mit `~/.microsandbox`**, im Home-Ordner muss nur der eingestellte Platz frei bleiben. Fehlt es nur dort, wird kein Stand gelöscht, denn das gäbe dort nichts frei. Während etwas läuft, zählt die vollere von beiden: Die zweite kann als Datei auf der ersten liegen.
 - **Bei Platzmangel geht zuerst, was weder dieser Check noch main braucht und seit einem Tag niemand benutzt hat.** Jede andere Basis mit anderen VM-Einstellungen geht als Letztes: Sonst nehmen sich zwei Jobs bei jedem Check gegenseitig die Basis weg.
+
+### Die Werkzeuge haben eine eigene Schicht (0.52.1, 2027-01-02)
+
+Der Mensch wollte das: Jede neue Basis installierte alles aus `vm.setup` neu, in einem Projekt rund 7 Minuten, obwohl sich dort fast nie etwas ändert.
+
+- **Die Schicht `tools` entsteht nach `vm.setup`, vor `vm.start`.** Eine neue Basis startet davon. Ihr Schlüssel ist Image, `vm.setup` und `vm.diskGb`, nicht `vm.start`: Das läuft ohnehin in jeder VM.
+- **Eine Schicht für alles, nicht eine je Befehl.** Je Befehl würde nur das Neue installieren, kostet auf ext4 aber je Befehl eine volle Kopie. Eine neue Basis aus der alten zu bauen spart die zweite Schicht, behält aber alles, was je geschrieben wurde, und wächst ohne Ende.
+- **Nach einer Woche werden sie neu installiert, aber nur, wenn niemand wartet** (runner, `factory vm build`). Sonst blieben die Pakete für immer alt. Ein Check nimmt, was da ist.
+- **Ein Release nimmt sie nicht.** Dort soll nichts aus einem früheren Lauf in der VM sein, und es zeigt nebenbei, dass `vm.setup` noch geht.
+- **Sie sparen nur Zeit,** deshalb gehen sie bei Platzmangel vor jeder Basis, für sie wird nichts anderes gelöscht, und ohne Platz entsteht die Basis trotzdem.
+- **Der runner gibt seinen Platz auch während `vm.setup` her.** Vorher wartete ein Check dort minutenlang. Ist die Schicht einmal gespeichert, geht beim Abbruch nur noch der Build verloren.
+- **Der runner lässt dem Check des Jobs den Vortritt und wiederholt nichts.** Er fragt erst, wenn er seinen Platz hat: Gewartet hat er oft genau hinter dem Check, der dieselben Schritte laufen ließ. Auch ein roter Schritt auf denselben Dateien zählt als erledigt, denn den kennt der Lead schon.

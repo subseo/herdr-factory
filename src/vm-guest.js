@@ -74,14 +74,14 @@ export async function openVm(ctx, start, vm, log, signal) {
 }
 
 /** Each command must end: a service goes to the background. @param {Ctx} ctx @param {string} name @param {VmSettings} vm @param {string} log */
-async function startServices(ctx, name, vm, log) {
+export async function startServices(ctx, name, vm, log) {
   for (const command of vm.start) {
     const r = await vmRun(ctx, name, command, { log, label: "vm start", vm, root: true, cwd: GUEST.root + "/", timeoutMs: 5 * 60_000 });
     if (r.code !== 0) throw new FactoryError(`vm.start failed (${r.timedOut ? "still running after 5 min: put a service in the background with &" : `exit ${r.code}`}): ${r.last} – log: ${log}`, 3);
   }
 }
 
-/** Makes a fresh image ready: user, `vm.setup`, services. @param {Ctx} ctx @param {string} name @param {VmSettings} vm @param {string} log
+/** Makes a fresh image ready: user and `vm.setup`; the services start after it (startServices). @param {Ctx} ctx @param {string} name @param {VmSettings} vm @param {string} log
  *  @param {{endWhen?: Promise<unknown>, goOn?: () => void}} [stop] `endWhen`: ends the command that runs; `goOn`: throws when nothing more is to run */
 export async function installTools(ctx, name, vm, log, { endWhen, goOn = () => {} } = {}) {
   const cwd = GUEST.root + "/", made = await runInVm(ctx, name, PREPARE, { root: true, cwd: "/", logFile: log });
@@ -95,7 +95,6 @@ export async function installTools(ctx, name, vm, log, { endWhen, goOn = () => {
   // They run as root, but with the home of the steps' user: what they left there is theirs.
   if (vm.setup.length) await runInVm(ctx, name, `chown -R ${VM_USER.uid} ${GUEST.home}`, { root: true, cwd, logFile: log });
   if ((await runInVm(ctx, name, "git --version", { root: true, cwd })).code !== 0) throw new FactoryError("there is no git in the VM: add its installation to vm.setup in factory/project.json", 3);
-  await startServices(ctx, name, vm, log);
 }
 
 /**

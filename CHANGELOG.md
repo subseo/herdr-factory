@@ -9,7 +9,7 @@ summary, then what applies of Before you update, New, Changed, Fixed and Securit
 
 ## 0.52.1 – 2027-01-02
 
-The manager no longer warns about the folder its herdr space was started in, and turning on a staging branch shows which of your own scripts do not fit it. Checks in VMs no longer fill the disk with states nobody needs, which mattered most on ext4.
+The manager no longer warns about the folder its herdr space was started in, and turning on a staging branch shows which of your own scripts do not fit it. Checks in VMs no longer fill the disk with states nobody needs, which mattered most on ext4, and a new VM base no longer installs all your tools again.
 
 ### New
 
@@ -17,6 +17,7 @@ The manager no longer warns about the folder its herdr space was started in, and
 
 ### Changed
 
+- A new VM base no longer installs the tools of `vm.setup` again, which often took most of its time. They are kept in a layer of their own (`factory vm` shows it as `tools`), and each new base starts from it. They are installed again when the image, `vm.setup` or `vm.diskGb` changes, and once a week in the background; a release still installs them from nothing. The first base after the update makes that layer. On ext4 it takes about the size of your tools once more.
 - On a disk that writes every copy in full (ext4), a check in a VM now wants room for its VM and for the state it saves, and a test VM whose copy has no room waits until another VM has ended. Before, a check looked once at what was free and then started all its VMs, so a few of them could fill the disk. With a VM base of 48 GB that means 112 GB of free disk: `factory doctor` says when it is not there.
 - For want of room, VM states of other `vm` settings that nobody used for a day go first, also their base. Before, that base stayed for three days.
 
