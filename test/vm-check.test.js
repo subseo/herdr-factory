@@ -90,7 +90,7 @@ test("test VMs side by side never fill a disk that copies in full: the third wai
   await s.check();
   commit(s.jobWt, { "src/types.ts": "c\n" });
   writeFileSync(join(msb.state, "at-once"), "");
-  await onFullCopies(s, 110 + 48 * (others + 1), [], 0);
+  await onFullCopies(s, 120 + 48 * (others + 1), [], 0);
   const atOnce = readFileSync(join(msb.state, "at-once"), "utf8").trim().split("\n").map(Number);
   assert.deepEqual([atOnce.length, Math.max(...atOnce)], [3, 2]);
 });
@@ -100,7 +100,7 @@ test("a check that could not save its state for want of room does not begin: not
   await s.check();
   commit(s.jobWt, { "src/types.ts": "c\n" });
   const from = msb.calls().length, here = msb.layers().length - others;
-  assert.match(await onFullCopies(s, 90 + 48 * others, [], 3), /only \d+ GB are free on the disk, and checks in VMs need 106/);
+  assert.match(await onFullCopies(s, 90 + 48 * others, [], 3), /only \d+ GB are free on the disk, and checks in VMs need 112/);
   assert.equal(msb.calls().slice(from).filter((a) => a[0] === "create").length, 0);
   assert.ok(here >= 1);
 });

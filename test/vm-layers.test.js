@@ -299,10 +299,10 @@ test("layers: a disk that writes each copy in full holds every layer whole, and 
     await (await s.use()).release();
     await (await s.check("1", "t1", "x")).release();
     assert.deepEqual(await layersGb(s.ctx, s.repo), { own: 96, all: 96 });
-    free = 106;
+    free = 112;
     await (await s.use({ task: "t1" })).release();
-    free = 105;
-    await assert.rejects(s.use({ task: "t1" }), /only 105 GB are free on the disk, and checks in VMs need 106 \(10 that stay free, 96 for copies of the VM's disk\)/);
+    free = 111;
+    await assert.rejects(s.use({ task: "t1" }), /only 111 GB are free on the disk, and checks in VMs need 112 \(10 that stay free, 102 for copies of the VM's disk and what is written there\)/);
     msb.fileSystem("xfs");
     await (await s.use({ task: "t1" })).release();
   } finally { msb.fileSystem("btrfs"); }
@@ -333,12 +333,15 @@ test("layers: a state is saved only when its copy has room, and nothing half is 
   }
 });
 
-test("layers: for want of room those of other settings go first, also their base", async () => {
+test("layers: for want of room those of settings nobody used for a day go first, also their base", async () => {
   let free = () => 100;
   const s = await setup(PROJECT, { diskGb: () => free() });
   await (await s.use({}, { ...PROJECT, vm: { ...PROJECT.vm, setup: ["echo old"] } })).release();
   await (await s.check("1", "t1", "x")).release();
   assert.equal(s.layers().length, 3);
+  const { file } = layersOf(s.ctx, s.repo), state = JSON.parse(readFileSync(file, "utf8"));
+  state.items[0].usedAt -= 25 * 60 * 60_000;
+  writeFileSync(file, JSON.stringify(state));
   free = () => s.layers().length === 3 ? 15 : 25;
   await (await s.use({ task: "t1" })).release();
   assert.deepEqual((await allLayers(s.ctx, s.repo)).map((i) => i.kind), ["base", "task"]);
@@ -353,6 +356,18 @@ test("layers: for want of room a job with other settings takes main's base last,
   free = () => s.layers().length === 3 ? 15 : 25;
   await (await s.use({ job: "2" }, other)).release();
   assert.deepEqual(s.layers(), [main, theirs].sort(), "the task's state went, not main's base");
+});
+
+test("layers: for want of room two jobs with settings of their own keep their bases as long as a task's state makes enough room", async () => {
+  let free = () => 100;
+  const s = await setup(PROJECT, { diskGb: () => free() }), of = (/** @type {string} */ job) => ({ ...PROJECT, vm: { ...PROJECT.vm, setup: [`echo of ${job}`] } });
+  await (await s.check("1", "t1", "x")).release();
+  for (const job of ["2", "3"]) await (await s.use({ job }, of(job))).release();
+  free = () => s.layers().length === 4 ? 15 : 25;
+  const from = msb.calls().length;
+  for (const job of ["2", "3", "2", "3"]) await (await s.use({ job }, of(job))).release();
+  assert.equal(msb.calls().slice(from).filter((a) => a[0] === "create").length, 0);
+  assert.deepEqual((await allLayers(s.ctx, s.repo)).map((i) => i.kind), ["base", "base", "base"]);
 });
 
 test("layers: the room a start asks for is that of the layer it starts from, also after a bigger one had to go", async () => {

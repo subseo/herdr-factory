@@ -4,9 +4,10 @@ import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { FactoryError } from "./errors.js";
 import { oneLine, readJson, writeJsonAtomic } from "./files.js";
+import { withLock } from "./lock.js";
 import { isGone, ownId } from "./process-id.js";
 import { runningVms, vmHome } from "./vm.js";
-import { vmOfMachine } from "./vm-pool.js";
+import { GaveWay, vmOfMachine } from "./vm-pool.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** In GB: `stays` is to be free afterwards, `copies` is what gets written next. @typedef {{stays: number, copies: number}} Needs */
@@ -18,10 +19,13 @@ const STOP_GB = 5;
 /** @param {number} minFreeDiskGb @returns {number} in GB */
 export const leastWhileRunning = (minFreeDiskGb) => Math.max(STOP_GB, minFreeDiskGb / 2);
 
+/** What a build writes in its VM before its state is saved, in GB: nobody knows it before, so a share of the disk. @param {number} copyGb */
+const growsBy = (copyGb) => Math.ceil(copyGb / 8);
+
 /** What has to be free before a check starts: what the human wants, and room for its first VM; and for the state it saves beside that VM, or its build was for nothing.
  *  @param {number} minFreeDiskGb @param {number} copyGb the disk it copies, 0 where that costs nothing @returns {Needs} */
 export function startNeeds(minFreeDiskGb, copyGb) {
-  const first = { stays: minFreeDiskGb, copies: copyGb }, both = { stays: leastWhileRunning(minFreeDiskGb), copies: 2 * copyGb };
+  const first = { stays: minFreeDiskGb, copies: copyGb }, both = { stays: leastWhileRunning(minFreeDiskGb), copies: 2 * copyGb + growsBy(copyGb) };
   return both.stays + both.copies > first.stays + first.copies ? both : first;
 }
 
@@ -52,7 +56,7 @@ export async function shortOf(ctx, { stays, copies }) {
 
 /** @param {Short} short @param {Needs} needs */
 export const noRoom = ({ ofVms, left, need, where }, { stays, copies }) => new FactoryError(`only ${Math.floor(left)} GB are free on ${where}, and checks in VMs need ${need}${
-  ofVms && copies ? ` (${stays} that stay free, ${copies} for copies of the VM's disk)` : ""} (factory settings --vm-free-disk): make room (factory cleanup, or factory vm clean), then run the command again`, 3);
+  ofVms && copies ? ` (${stays} that stay free, ${copies} for copies of the VM's disk and what is written there)` : ""} (factory settings --vm-free-disk): make room (factory cleanup${ofVms ? ", or factory vm clean" : ""}), then run the command again`, 3);
 
 /** A copy of a disk costs nothing on these. */
 const COW = ["btrfs", "xfs", "apfs", "zfs", "bcachefs"];
@@ -77,7 +81,8 @@ async function otherCopies(dir, name) {
   for (const file of await readdir(dir)) {
     const c = file === `${name}.json` || !file.endsWith(".json") ? null : await readJson(join(dir, file), null).catch(() => null);
     if (typeof c?.gb !== "number") continue;
-    if (isGone(c)) await rm(join(dir, file), { force: true });
+    // Who works in a sandbox cannot be judged from here: then its age says it.
+    if (isGone(c) ?? Date.now() - c.at > 2 * WAITS_MS) await rm(join(dir, file), { force: true });
     else all.push(c);
   }
   return all;
@@ -85,30 +90,37 @@ async function otherCopies(dir, name) {
 
 /**
  * Writes a copy of a VM's disk once it has room; where copies cost nothing, at once. What others write just now counts as taken. Without room it waits, first come
- * first served, as long as VMs run that give theirs back; when none does, it is an error (exit 3), no red step.
- * @template T @param {Ctx} ctx @param {{name: string, gb: () => Promise<number>, holdsVm?: boolean}} copy `holdsVm`: the command keeps a VM meanwhile, so it waits for no other's end
+ * first served, as long as VMs run that give theirs back; when none does, it is an error (exit 3), no red step. Beside other VMs it leaves all the human wants free: they still
+ * write, and are ended when too little is left.
+ * @template T @param {Ctx} ctx @param {{name: string, gb: () => Promise<number>, holdsVm?: boolean, signal?: AbortSignal}} copy `holdsVm`: the command keeps a VM meanwhile, so it waits for no other's end; `signal`: ends the waiting (GaveWay)
  * @param {() => Promise<T>} write @returns {Promise<T>}
  */
-export async function whileCopying(ctx, { name, gb, holdsVm = false }, write) {
+export async function whileCopying(ctx, { name, gb, holdsVm = false, signal }, write) {
   const size = await copiesInFull(ctx) ? await gb() : 0;
   if (!size) return write();
-  const dir = join(vmHome(ctx), "copies"), file = join(dir, `${name}.json`), stays = leastWhileRunning((await vmOfMachine(ctx)).minFreeDiskGb);
+  const dir = join(vmHome(ctx), "copies"), file = join(dir, `${name}.json`), { minFreeDiskGb } = await vmOfMachine(ctx);
   /** @type {Copy} */
   const own = { ...ownId(), name, gb: size, at: Date.now(), isWriting: false };
   await mkdir(dir, { recursive: true });
   try {
     await writeJsonAtomic(file, own);
     for (let waited = 0; ; waited += LOOK_AGAIN_MS) {
-      const others = await otherCopies(dir, name), writing = others.filter((c) => c.isWriting);
-      const isNext = holdsVm || !others.some((c) => !c.isWriting && (c.at < own.at || (c.at === own.at && c.name < name)));
-      const needs = { stays, copies: size + writing.reduce((n, c) => n + c.gb, 0) }, short = await shortOf(ctx, needs);
-      if (isNext && !short) break;
-      const comesBack = writing.length > 0 || (!holdsVm && (!isNext || (await runningVms(ctx)).length > 0));
-      if (short && (!comesBack || waited >= WAITS_MS)) throw noRoom(short, needs);
+      if (signal?.aborted) throw new GaveWay();
+      const isLast = waited >= WAITS_MS;
+      // One looks and begins at a time: two would both take the same room.
+      const begins = await withLock(join(dir, "look.lock"), async () => {
+        const others = await otherCopies(dir, name), writing = others.filter((c) => c.isWriting), running = holdsVm ? [] : await runningVms(ctx);
+        const isNext = holdsVm || isLast || !others.some((c) => !c.isWriting && (c.at < own.at || (c.at === own.at && c.name < name)));
+        const stays = running.length || (writing.length && !holdsVm) ? minFreeDiskGb : leastWhileRunning(minFreeDiskGb);
+        const needs = { stays, copies: size + writing.reduce((n, c) => n + c.gb, 0) }, short = await shortOf(ctx, needs);
+        if (short && (isLast || !(writing.length || running.length || !isNext))) throw noRoom(short, needs);
+        if (isNext && !short) await writeJsonAtomic(file, { ...own, isWriting: true });
+        return isNext && !short;
+      }, "the list of copies stayed locked for 10 s: run the command again");
+      if (begins) break;
       if (!waited) ctx.err(`a VM needs ${size} GB of disk for its copy: waiting until there is room`);
       await ctx.sleep(LOOK_AGAIN_MS);
     }
-    await writeJsonAtomic(file, { ...own, isWriting: true });
     return await write();
   } finally { await rm(file, { force: true }); }
 }

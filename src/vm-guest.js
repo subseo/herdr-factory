@@ -64,10 +64,11 @@ export async function vmRun(ctx, name, command, { log, told = log, label, vm, ro
   return { ...ended, last };
 }
 
-/** Starts a VM with its services. @param {Ctx} ctx @param {import("./vm.js").NewVm} start @param {VmSettings} vm @param {string} log */
-export async function openVm(ctx, start, vm, log) {
+/** Starts a VM with its services. @param {Ctx} ctx @param {import("./vm.js").NewVm} start @param {VmSettings} vm @param {string} log
+ *  @param {AbortSignal} [signal] ends the wait for room on the disk (GaveWay) */
+export async function openVm(ctx, start, vm, log, signal) {
   const { from } = start;
-  if ("layer" in from) await whileCopying(ctx, { name: start.name, gb: async () => gbOf(await layerKb(ctx, from.layer)) }, () => createVm(ctx, start));
+  if ("layer" in from) await whileCopying(ctx, { name: start.name, gb: async () => gbOf(await layerKb(ctx, from.layer)), signal }, () => createVm(ctx, start));
   else await createVm(ctx, start);
   if (!("image" in start.from)) await startServices(ctx, start.name, vm, log);
 }

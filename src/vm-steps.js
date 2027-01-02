@@ -101,7 +101,7 @@ export async function runInVms(ctx, plan) {
     const room = await wait.take(ctx, { size: sizeOf(main, { component: null, kind: "build" }), owner: who({ component: null, kind: "setup, gate and build", command: "" }, minutes), minutes: minutes + SPARE_MINUTES, signal });
     try {
       // Setup always has the internet: it is what loads things.
-      return await inVm(ctx, { id, layer: held.layer.name, room, minutes, vm, network: vm.network === "off" ? "public" : vm.network, code, log }, async (name) => {
+      return await inVm(ctx, { id, layer: held.layer.name, room, minutes, vm, network: vm.network === "off" ? "public" : vm.network, code, log, signal }, async (name) => {
         const ran = await runBefore(ctx, { name, cores: room.cores, vm, main, code, log, keys, setups: has, signal }, all, async (step, ended, last) => {
           if (step.kind !== "setup" || asked.some((st) => st.component === step.component)) await finish({ ...step, ...about, ...ended, ...roomOf(room) });
           else if (ended.code !== 0) ctx.err(`the setup of ${oneLine(String(step.component))} is red in the VM (${last}): log ${log}`);
@@ -125,7 +125,7 @@ export async function runInVms(ctx, plan) {
     const folders = [ui?.folder, second?.folder].flatMap((f) => f === undefined ? [] : [f]).map((here, i) => ({ here, name: `f${i}`, there: `${GUEST.out}/f${i}` }));
     const thereOf = (/** @type {string} */ value) => folders.reduce((v, f) => v === f.here || v.startsWith(`${f.here}/`) ? f.there + v.slice(f.here.length) : v, value);
     /** One run, in a VM of its own. @param {string} command @param {Record<string, string>} env */
-    const runOnce = (command, env) => inVm(ctx, { id, layer, room, minutes: longest(minutes), vm, code, log: part, files: folders.map((f) => ({ from: f.here, to: f.there })) }, async (name) => {
+    const runOnce = (command, env) => inVm(ctx, { id, layer, room, minutes: longest(minutes), vm, code, log: part, files: folders.map((f) => ({ from: f.here, to: f.there })), signal }, async (name) => {
       const { last: _, ...ended } = await vmRun(ctx, name, command, { log: part, told: log, label: null, vm, limit: { cores: room.cores, minutes, signal },
         env: Object.fromEntries(Object.entries({ ...step.env, ...env }).map(([key, value]) => [key, thereOf(value)])) });
       runs += 1;

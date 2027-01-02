@@ -25,10 +25,10 @@ export const SPARE_MINUTES = 60;
  * Starts a VM from a layer with exactly this code, and removes it when `fn` is done.
  * @template T @param {Ctx} ctx
  * @param {{id: string, layer: string, room: {token: string, cores: number, memoryGb: number}, minutes: number, vm: VmSettings, network?: import("./vm.js").Network, code: CodeState, log: string,
- *   files?: {from: string, to: string}[]}} opts `id`: the repo's (layersOf); `files`: folders of this machine and where they go in the VM
+ *   files?: {from: string, to: string}[], signal?: AbortSignal}} opts `id`: the repo's (layersOf); `files`: folders of this machine and where they go in the VM
  * @param {(name: string) => Promise<T>} fn @returns {Promise<T>}
  */
-export async function inVm(ctx, { id, layer, room, minutes, vm, network = vm.network, code, log, files = [] }, fn) {
+export async function inVm(ctx, { id, layer, room, minutes, vm, network = vm.network, code, log, files = [], signal }, fn) {
   // In the folder the VM reads its code from: nothing else of this machine is there.
   const name = newVmName(id), token = `in-${randomBytes(4).toString("hex")}`, given = join(code.src, token);
   try {
@@ -40,7 +40,7 @@ export async function inVm(ctx, { id, layer, room, minutes, vm, network = vm.net
       await cp(from, join(given, String(i)), { recursive: true, preserveTimestamps: true, filter: (path) => lstat(path).then((s) => s.isDirectory() || s.isFile()) });
       copies.push(`mkdir -p ${shWord(to)} && cp -Rp ${GUEST.src}/${token}/${i}/. ${shWord(to)}/ && chown -R ${VM_USER.uid} ${shWord(to)}`);
     }
-    await openVm(ctx, { name, room: room.token, from: { layer }, cores: room.cores, memoryGb: room.memoryGb, minutes: minutes + SPARE_MINUTES, network, src: code.src, objects: code.objects }, vm, log);
+    await openVm(ctx, { name, room: room.token, from: { layer }, cores: room.cores, memoryGb: room.memoryGb, minutes: minutes + SPARE_MINUTES, network, src: code.src, objects: code.objects }, vm, log, signal);
     await bringIn(ctx, name, code, { logFile: log });
     // What a build step left there is no step's result.
     await runInVm(ctx, name, [`find ${GUEST.out}/ -mindepth 1 -delete`, ...copies].join("\n"), { root: true, cwd: `${GUEST.root}/`, logFile: log });

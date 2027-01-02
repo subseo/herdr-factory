@@ -120,7 +120,10 @@ async function vmChecks(ctx, config, repo, check, hints) {
   }
   const disk = await copiesInFull(ctx), copy = disk ? await baseSize(ctx, repo) : 0;
   const share = await vmOfMachine(ctx).catch((e) => /** @type {Error} */ (e).message);
-  const short = typeof share === "string" ? null : await shortOf(ctx, startNeeds(share.minFreeDiskGb, copy));
+  const lacks = typeof share === "string" ? null : await shortOf(ctx, startNeeds(share.minFreeDiskGb, copy));
+  // A check removes what nobody uses before it stops for want of room.
+  const unused = disk ? gbOf((await allLayers(ctx, repo).catch(() => [])).filter((l) => l.kind !== "base" && !l.users.length).reduce((n, l) => n + (l.diskKb ?? 0), 0)) : 0;
+  const short = lacks?.ofVms && lacks.left + unused >= lacks.need ? null : lacks;
   check(typeof share === "string" ? "microVMs" : `microVMs (${share.cores} cores, ${share.memoryGb} GB)`, !why && typeof share !== "string" && !short,
     why ?? (typeof share === "string" ? share : `only ${Math.floor(short?.left ?? 0)} GB are free on ${short?.where}: checks in VMs stop below ${short?.need} (factory cleanup, factory vm clean)`));
   if (why) return;

@@ -41,6 +41,8 @@ const IDLE_MS = 3 * 24 * 60 * 60_000;
 /** Who holds a layer and cannot be judged (in a sandbox) is gone after this time. */
 const UNKNOWN_MS = 24 * 60 * 60_000;
 const BUILD_MS = 60 * 60_000;
+/** For want of room a base of settings that neither this check nor main has goes early only when nobody used it for so long: an open job may still have them. */
+const RESTS_MS = 24 * 60 * 60_000;
 
 const hash = (/** @type {unknown} */ v) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
 const real = (/** @type {string} */ path) => { try { return realpathSync(path); } catch { return path; } };
@@ -140,16 +142,16 @@ function hold(ctx, repo, item) {
 
 /**
  * Saves a VM as a layer and holds it. It is in the list before the snapshot is made, so one that is killed meanwhile leaves nothing unknown.
- * @param {Ctx} ctx @param {string} repo @param {string} vmName @param {VmSettings} vm @param {Omit<Layer, "name"|"usedKb"|"base"> & {base?: string}} about @param {boolean} [passing] @param {Layer|null} [parent] the layer its VM came from @returns {Promise<Held>}
+ * @param {Ctx} ctx @param {string} repo @param {string} vmName @param {VmSettings} vm @param {Omit<Layer, "name"|"usedKb"|"base"> & {base?: string}} about @param {boolean} [passing] @param {Layer|null} [parent] the layer its VM came from @param {boolean} [keeps] no layer goes to make room for it @returns {Promise<Held>}
  */
-async function save(ctx, repo, vmName, vm, about, passing = false, parent = null) {
+async function save(ctx, repo, vmName, vm, about, passing = false, parent = null, keeps = false) {
   const name = `${VM_PREFIX}${layersOf(ctx, repo).id}-l${randomBytes(5).toString("hex")}`;
   const { usedKb, isFull } = await diskOf(ctx, vmName);
   // No VM would start from it.
   if (isFull) throw new FactoryError(fullText(vm), 3);
   // The file here keeps all that was ever written in the VM, also what is deleted there.
   const copyGb = gbOf(Math.max(usedKb, parent?.diskKb ?? 0));
-  await assertDisk(ctx, repo, { copyGb: () => copyGb, isStart: false, system: about.system });
+  await assertDisk(ctx, repo, { copyGb: () => copyGb, isStart: false, system: about.system, keeps });
   const held = await inState(ctx, repo, (state) => {
     /** @type {Item} */
     const item = { ...about, ...(parent ? { parent: parent.name } : {}), format: FORMAT, name, base: about.base ?? name, usedKb, made: Date.now(), ready: false, usedAt: Date.now(), users: [] };
@@ -193,8 +195,8 @@ async function otherRepos(ctx, repo) {
 }
 
 /**
- * Stops before a disk is full. First the layers nobody uses go, one kind after the other until there is room: this repo's of settings that neither this check nor main has, its
- * others, those of other repos, their bases, and last this repo's base for main when this check has other settings: a job after it needs that one.
+ * Stops before a disk is full. First the layers nobody uses go, one kind after the other until there is room: this repo's that rest, of settings that neither this check nor
+ * main has, its job and task layers, those of other repos, their bases, and last this repo's bases of other settings: the next job may need them.
  * @param {Ctx} ctx @param {string} repo @param {{copyGb: (items: Item[]) => number, isStart?: boolean, system: string, keeps?: boolean}} next `copyGb`: the disk that is copied
  *   next, by the layers that are left; `isStart`: false for a check that runs, which may go down to where withSpace ends one; `system`: this check's; `keeps`: nothing is removed
  */
@@ -209,7 +211,7 @@ async function assertDisk(ctx, repo, { copyGb, isStart = true, system, keeps = f
   if (!now) return;
   const main = await loadConfig(repo).then((c) => c.vm && systemKey(c.vm), () => null), others = await otherRepos(ctx, repo);
   const isBuild = (/** @type {Item} */ i) => i.kind !== "base";
-  const rounds = [() => collect(ctx, repo, (i) => i.system !== system && i.system !== main), () => collect(ctx, repo, isBuild),
+  const rounds = [() => collect(ctx, repo, (i) => i.system !== system && i.system !== main && Date.now() - i.usedAt > RESTS_MS), () => collect(ctx, repo, isBuild),
     // Their list may be locked: that is no reason to stop here.
     ...[isBuild, () => true].flatMap((which) => others.map((other) => () => collect(ctx, other.repo, which).catch(() => {}))), () => collect(ctx, repo, (i) => i.system !== system)];
   for (const round of rounds) {
@@ -356,7 +358,7 @@ async function buildBase(ctx, wish, { system, locks, main, room: given }) {
         goOn();
       }
     }
-    return await save(ctx, repo, name, vm, { kind: "base", system, locks, main, ...(wish.own ? { own: wish.job } : {}), setups });
+    return await save(ctx, repo, name, vm, { kind: "base", system, locks, main, ...(wish.own ? { own: wish.job } : {}), setups }, false, null, signal !== undefined);
   } finally {
     await endVm(ctx, name);
     await room.release();

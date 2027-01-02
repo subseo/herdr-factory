@@ -17,8 +17,8 @@ The manager no longer warns about the folder its herdr space was started in, and
 
 ### Changed
 
-- On a disk that writes every copy in full (ext4), a check in a VM now wants room for its VM and for the state it saves, and a test VM whose copy has no room waits until another VM has ended. Before, a check looked once at what was free and then started all its VMs, so a few of them could fill the disk. With a VM base of 48 GB that means 106 GB of free disk: `factory doctor` says when it is not there.
-- For want of room, VM states made with `vm` settings that nobody has any more go first, also their base. Before, that base stayed for three days.
+- On a disk that writes every copy in full (ext4), a check in a VM now wants room for its VM and for the state it saves, and a test VM whose copy has no room waits until another VM has ended. Before, a check looked once at what was free and then started all its VMs, so a few of them could fill the disk. With a VM base of 48 GB that means 112 GB of free disk: `factory doctor` says when it is not there.
+- For want of room, VM states of other `vm` settings that nobody used for a day go first, also their base. Before, that base stayed for three days.
 
 ### Fixed
 
