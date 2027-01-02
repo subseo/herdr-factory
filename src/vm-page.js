@@ -3,7 +3,7 @@ import { isObject } from "./files.js";
 import { measuredSizes } from "./step-size.js";
 import { duration, measuredSteps, MIN_RUNS } from "./step-queue.js";
 import { readUserSettings } from "./user-settings.js";
-import { freeForVms } from "./vm.js";
+import { freeForVms } from "./vm-disk.js";
 import { layersGb } from "./vm-layers.js";
 import { boundsOf, defaultsOf, forChecks, poolState, sizeOf, vmOfMachine } from "./vm-pool.js";
 

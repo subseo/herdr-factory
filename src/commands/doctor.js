@@ -24,7 +24,8 @@ import { git, hasCommits, isTracked, repoRoot, untrack, worktreeBase, worktrees 
 import { shWord } from "../send.js";
 import { duration, measuredSteps, MIN_RUNS, missingQueues } from "../step-queue.js";
 import { measuredSizes, missingSizes } from "../step-size.js";
-import { copiesInFull, freeForVms, vmProblem } from "../vm.js";
+import { vmProblem } from "../vm.js";
+import { copiesInFull, gbOf, shortOf, startNeeds } from "../vm-disk.js";
 import { allLayers } from "../vm-layers.js";
 import { vmOfMachine } from "../vm-pool.js";
 import { tempHint } from "../temp-folder.js";
@@ -103,11 +104,8 @@ async function stepTimeHints(config, repo, steps) {
   return hints;
 }
 
-/** What each VM copies on such a disk: this project's newest base. @param {Ctx} ctx @param {string} repo */
-async function baseSize(ctx, repo) {
-  const base = (await allLayers(ctx, repo).catch(() => [])).findLast((l) => l.kind === "base" && l.ready && !l.old && !l.own && typeof l.diskKb === "number");
-  return base ? `: the base it copies has ${Math.max(1, Math.round(/** @type {number} */ (base.diskKb) / 1024 ** 2))} GB` : "";
-}
+/** What each VM copies on such a disk, in GB: this project's newest base; 0: nobody knows yet. @param {Ctx} ctx @param {string} repo */
+const baseSize = async (ctx, repo) => gbOf((await allLayers(ctx, repo).catch(() => [])).findLast((l) => l.kind === "base" && l.ready && !l.old && !l.own && typeof l.diskKb === "number")?.diskKb);
 
 /**
  * Can the checks run in microVMs, when the project wants that, and which settings have no effect then?
@@ -120,13 +118,13 @@ async function vmChecks(ctx, config, repo, check, hints) {
     else if (!why) hints.push("hint: the checks run on this machine itself: factory vm init moves them into microVMs, which leave no files and have fixed cores and memory");
     return;
   }
-  const free = await freeForVms(ctx);
+  const disk = await copiesInFull(ctx), copy = disk ? await baseSize(ctx, repo) : 0;
   const share = await vmOfMachine(ctx).catch((e) => /** @type {Error} */ (e).message);
-  check(typeof share === "string" ? "microVMs" : `microVMs (${share.cores} cores, ${share.memoryGb} GB)`, !why && typeof share !== "string" && (free ?? Infinity) >= share.minFreeDiskGb,
-    why ?? (typeof share === "string" ? share : `only ${Math.floor(free ?? 0)} GB are free on the disk: checks in VMs stop below ${share.minFreeDiskGb} (factory cleanup, factory vm clean)`));
+  const short = typeof share === "string" ? null : await shortOf(ctx, startNeeds(share.minFreeDiskGb, copy));
+  check(typeof share === "string" ? "microVMs" : `microVMs (${share.cores} cores, ${share.memoryGb} GB)`, !why && typeof share !== "string" && !short,
+    why ?? (typeof share === "string" ? share : `only ${Math.floor(short?.left ?? 0)} GB are free on ${short?.where}: checks in VMs stop below ${short?.need} (factory cleanup, factory vm clean)`));
   if (why) return;
-  const disk = await copiesInFull(ctx);
-  if (disk) hints.push(`hint: ${disk} cannot copy a disk without its content (btrfs, XFS and APFS can): each VM and each state a check saves takes longer and more space${await baseSize(ctx, repo)}`);
+  if (disk) hints.push(`hint: ${disk} cannot copy a disk without its content (btrfs, XFS and APFS can): each VM and each state a check saves takes longer and more space${copy ? `: the base it copies has ${copy} GB` : ""}`);
   /** @type {Record<string, any>} */
   const raw = await readJson(join(repo, "factory/project.json"), {});
   // Only what somebody has chosen: factory init writes the defaults too.
@@ -340,7 +338,7 @@ register("doctor", {
     hints.push(...bigGuideHint(await readPlainText(join(repo, "factory/architecture.md"))));
     if (config && config.releaseBranch !== null) {
       await releaseBranchChecks(ctx, repo, config.releaseBranch, check, hints);
-      const users = mainUsersNote(inSteps(await mainUsers(ctx, repo, config.releaseBranch), await readPlainText(join(repo, "factory/project.json")) ?? ""), config.releaseBranch, config.mainBranch);
+      const users = mainUsersNote(inSteps(await mainUsers(ctx, repo, config.releaseBranch), config), config.releaseBranch, config.mainBranch);
       hints.push(...listHints(config), ...users ? [`hint: ${users}`] : []);
     }
     if (config) {

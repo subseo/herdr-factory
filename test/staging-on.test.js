@@ -198,6 +198,19 @@ test("staging on names the scripts that compare with the release branch; doctor 
   assert.match((await doctor())[0], /^hint: factory\/project\.json goes by main: /);
 });
 
+test("doctor names a script by its path in a command: not one that only stands in paths, nor part of a longer name; the human's git settings change nothing", async () => {
+  const s = await project(), uses = "git diff --quiet main...HEAD\n";
+  commit(s.repo, { "package.json": `{"scripts":{\n"changelog":"git log origin/main..HEAD"}}\n`, "a.sh": uses, "tools/b.sh": uses, "scripts/long.sh": `${"git diff ".repeat(4000)}mainly\n`,
+    "factory/project.json": JSON.stringify({ ...CONFIG, gate: ["bash scripts/a.sh && ./tools/b.sh"], components: { ...CONFIG.components, root: { paths: ["package.json"], test: "true" } } }) });
+  for (const [key, value] of [["grep.lineNumber", "true"], ["grep.column", "true"], ["color.grep", "always"]]) git(s.repo, "config", key, value);
+  const start = Date.now(), { notes } = (await on(s)).data;
+  assert.match(notes.find((/** @type {string} */ n) => n.includes("go by main")), /^a\.sh, package\.json, tools\/b\.sh go by main/);
+  assert.ok(Date.now() - start < 20_000, "a long line is not read");
+  const c = s.ctx();
+  await main(["doctor", "--json"], c);
+  assert.deepEqual(lastJson(c).hints.filter((/** @type {string} */ h) => / go(es)? by main/.test(h)).map((/** @type {string} */ h) => h.split(" go")[0]), ["hint: tools/b.sh"]);
+});
+
 test("staging on without such a script says nothing of it", async () => {
   const s = await project();
   commit(s.repo, DOES_NOT);

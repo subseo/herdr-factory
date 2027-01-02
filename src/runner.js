@@ -7,7 +7,8 @@ import { componentsFor, inComponent, stepKey } from "./affected.js";
 import { mergeOpen } from "./based-on.js";
 import { readBoard } from "./board.js";
 import { numbers, readResult } from "./check-partial.js";
-import { jobVm, loadConfig, loadJobConfig } from "./config.js";
+import { mainConfigAt } from "./check-changes.js";
+import { buildsOf, jobVm, loadConfig, loadJobConfig } from "./config.js";
 import { exists, oneLine, someOf } from "./files.js";
 import { hcRun } from "./herdr.js";
 import { ownId } from "./process-id.js";
@@ -65,6 +66,9 @@ export async function runnerAfterTask(ctx, repo, job, jobDir) {
   return config?.vm && (await leftOut(job, jobDir)).size ? startRunner(ctx, repo) : null;
 }
 
+/** The commands a base is made with. @param {import("./config.js").ProjectConfig|null} config */
+const warmedBy = (config) => config && JSON.stringify(Object.entries(config.components).map(([name, c]) => [name, c.setup, buildsOf(c)]));
+
 /** The base to make anew: main has other code than the last one (not only docs or a backlog line), and that one is not too young. @param {Ctx} ctx @param {string} repo @param {import("./config.js").ProjectConfig|null} config REPO's */
 async function isBaseDue(ctx, repo, config) {
   if (!config?.vm) return false;
@@ -73,11 +77,13 @@ async function isBaseDue(ctx, repo, config) {
   if (base === undefined || Date.now() - (base.made ?? 0) <= BASE_AGE_MS) return false;
   const main = await mainSha(ctx, repo, config.mainBranch);
   if (base.main === main) return false;
-  const { code, stdout } = await ctx.run("git", ["diff", "--name-only", "--no-renames", "-z", String(base.main), main, "--"], { cwd: repo });
+  const { code, stdout } = await ctx.run("git", ["diff", "--name-only", "--no-renames", "-z", "--end-of-options", String(base.main), main, "--"], { cwd: repo });
   // A commit git no longer knows: then nobody can say what has changed.
   if (code !== 0) return true;
-  // What the factory itself commits (backlog, history, settings) is in no build.
-  return componentsFor(config, stdout.split("\0").filter((f) => f && (!f.startsWith("factory/") || inComponent(config, f)))).length > 0;
+  const files = stdout.split("\0").filter(Boolean);
+  // What the factory itself commits (backlog, history) is in no build; of its settings, only the commands that make the base are.
+  if (componentsFor(config, files.filter((f) => !f.startsWith("factory/") || inComponent(config, f))).length) return true;
+  return files.includes("factory/project.json") && warmedBy(await mainConfigAt(ctx, repo, String(base.main))) !== warmedBy(config);
 }
 
 /** After a job's merge: main has moved. @param {Ctx} ctx @param {string} repo @returns {Promise<string|null>} a warning */

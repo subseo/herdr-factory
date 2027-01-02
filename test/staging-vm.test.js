@@ -70,4 +70,9 @@ test("factory doctor says how much each VM copies on a disk that cannot copy wit
   for (const i of state.items) if (i.kind === "base") i.diskKb = 46 * 1024 ** 2;
   writeFileSync(file, JSON.stringify(state));
   assert.match(await hint(), /longer and more space: the base it copies has 46 GB$/);
+  const c = s.ctx(), real = c.run;
+  c.run = async (cmd, args, opts) => cmd === "stat" && args[0] === "-f" ? { code: 0, stdout: "ext2/ext3\n", stderr: "" } : real(cmd, args, opts);
+  c.freeDiskGb = async () => 101;
+  await main(["doctor"], c);
+  assert.match(c.output.join("\n"), /only 101 GB are free on the disk: checks in VMs stop below 102 /, "as a check asks for it");
 });

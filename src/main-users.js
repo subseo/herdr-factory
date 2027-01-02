@@ -1,6 +1,5 @@
 // Which scripts of a project compare with its main branch. With a staging branch that is the last release: such a script sees every job since then as one change, and a VM
 // has no branch of that name. Best effort, for a note: it reads lines, not programs.
-import { posix } from "node:path";
 import { oneLine, someOf } from "./files.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
@@ -18,21 +17,26 @@ const COMMENT = /^\s*(?:#|\/\/|\*|\/\*)/;
 function comparesWith(branch) {
   const word = branch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), end = "(?![\\w/-]|\\.\\w)", start = "(?<![\\w./-])";
   const compares = new RegExp(`\\bgit\\b.*(?:\\b(?:merge-base|diff)\\b.*${start}${word}${end}|${start}${word}\\.\\.|(?<![\\w/-])(?:refs/heads|refs/remotes/origin|origin)/${word}${end})`);
-  return (line) => !COMMENT.test(line) && compares.test(line);
+  // A longer line is no script somebody wrote, and would take the pattern long.
+  return (line) => line.length <= 1000 && !COMMENT.test(line) && compares.test(line);
 }
 
 /** The tracked files that do, sorted, factory/project.json too. [] when git does not say. @param {Ctx} ctx @param {string} repo @param {string} branch @returns {Promise<string[]>} */
 export async function mainUsers(ctx, repo, branch) {
   const lines = async (/** @type {string[]} */ ...where) => {
-    const { code, stdout } = await ctx.run("git", ["grep", "-I", "-z", "-F", "-e", branch, "--", ...where], { cwd: repo });
+    const { code, stdout } = await ctx.run("git", ["grep", "-I", "-z", "-F", "--no-line-number", "--no-column", "--no-color", "-e", branch, "--", ...where], { cwd: repo });
     return code ? [] : stdout.split("\n").filter(Boolean).map((l) => l.split("\0"));
   };
   const compares = comparesWith(branch), found = [...await lines(...SCRIPTS, ...OTHERS), ...await lines(`:(top)${CONFIG}`)];
   return [...new Set(found.filter(([file, text]) => !TEST.test(file) && compares(text ?? "")).map(([file]) => file))].sort();
 }
 
-/** Those a step runs: the settings themselves, and each file they name. @param {string[]} files @param {string} settings the text of factory/project.json */
-export const inSteps = (files, settings) => files.filter((f) => f === CONFIG || settings.includes(posix.normalize(f)));
+/** Those a step names: the settings themselves, and each file whose path stands in a command. @param {string[]} files @param {import("./config.js").ProjectConfig} config */
+export function inSteps(files, { gate, release, components }) {
+  const words = [gate, release.steps.map((s) => s.command), Object.values(components).map((c) => [c.setup, c.gate, c.build, c.test, c.e2e])].flat(3)
+    .filter((c) => typeof c === "string").flatMap((c) => c.split(/[\s"'`;&|()<>=]+/)).map((w) => w.replace(/^(?:\.\/)+/, ""));
+  return files.filter((f) => f === CONFIG || words.includes(f));
+}
 
 /** What to say of them; null for none. @param {string[]} files @param {string} branch the release branch @param {string} staging @returns {string|null} */
 export const mainUsersNote = (files, branch, staging) => !files.length ? null

@@ -229,6 +229,14 @@ test("a main that has moved only outside the components, by a backlog line, need
   change((i) => { if (i.main) i.main = "0".repeat(40); });
   await s.run(["runner"]);
   assert.equal(made(), from + 1, "a commit git does not know says nothing");
+  change((i) => { i.made = Date.now() - 5 * 60 * 60_000; });
+  const project = JSON.parse(readFileSync(join(s.repo, "factory/project.json"), "utf8"));
+  commit(s.repo, { "factory/project.json": JSON.stringify({ ...project, minFreeGb: 3 }) });
+  await s.run(["runner"]);
+  assert.equal(made(), from + 1, "a setting no build reads");
+  commit(s.repo, { "factory/project.json": JSON.stringify({ ...project, components: { ...project.components, lib: { ...project.components.lib, setup: "true" } } }) });
+  await s.run(["runner"]);
+  assert.equal(made(), from + 2, "a base has each component's setup");
 });
 
 test("AC14 a project without vm has no runner", async () => {

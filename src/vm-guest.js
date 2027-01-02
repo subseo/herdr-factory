@@ -8,7 +8,8 @@ import { FactoryError } from "./errors.js";
 import { oneLine } from "./files.js";
 import { loggedRun } from "./job-command.js";
 import { STEP_ENV } from "./prepare.js";
-import { GUEST, VM_USER, createVm, runInVm } from "./vm.js";
+import { GUEST, VM_USER, createVm, layerKb, runInVm } from "./vm.js";
+import { gbOf, whileCopying } from "./vm-disk.js";
 import { limitText, withLimits, withSpace } from "./vm-limits.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
@@ -65,7 +66,9 @@ export async function vmRun(ctx, name, command, { log, told = log, label, vm, ro
 
 /** Starts a VM with its services. @param {Ctx} ctx @param {import("./vm.js").NewVm} start @param {VmSettings} vm @param {string} log */
 export async function openVm(ctx, start, vm, log) {
-  await createVm(ctx, start);
+  const { from } = start;
+  if ("layer" in from) await whileCopying(ctx, { name: start.name, gb: async () => gbOf(await layerKb(ctx, from.layer)) }, () => createVm(ctx, start));
+  else await createVm(ctx, start);
   if (!("image" in start.from)) await startServices(ctx, start.name, vm, log);
 }
 

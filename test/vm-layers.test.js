@@ -299,10 +299,10 @@ test("layers: a disk that writes each copy in full holds every layer whole, and 
     await (await s.use()).release();
     await (await s.check("1", "t1", "x")).release();
     assert.deepEqual(await layersGb(s.ctx, s.repo), { own: 96, all: 96 });
-    free = 68;
+    free = 106;
     await (await s.use({ task: "t1" })).release();
-    free = 67;
-    await assert.rejects(s.use({ task: "t1" }), /only 67 GB are free on the disk, and checks in VMs need 68 \(20 that stay free, 48 for a copy of the VM's disk\)/);
+    free = 105;
+    await assert.rejects(s.use({ task: "t1" }), /only 105 GB are free on the disk, and checks in VMs need 106 \(10 that stay free, 96 for copies of the VM's disk\)/);
     msb.fileSystem("xfs");
     await (await s.use({ task: "t1" })).release();
   } finally { msb.fileSystem("btrfs"); }
@@ -311,16 +311,18 @@ test("layers: a disk that writes each copy in full holds every layer whole, and 
 test("layers: a state is saved only when its copy has room, and nothing half is left", async () => {
   let free = 1000;
   const s = await setup(PROJECT, { diskGb: () => free }), { ctx, repo } = s;
+  // The VM deleted some of what it came with: its file here keeps that.
+  msb.onDisk(48 * 2 ** 20);
   const from = await s.use({ task: "t1" }), name = newVmName("abcd1234");
   await createVm(ctx, { name, from: { layer: from.layer.name }, cores: 1, memoryGb: 1, minutes: 5, network: "off", src: s.home, objects: s.home });
   const keep = () => keepLayer(ctx, { repo, vm: /** @type {any} */ (validateConfig(PROJECT).vm), from: from.layer, vmName: name, job: "1", task: "t1", setups: {}, tree: "t" });
   msb.fileSystem("ext2/ext3");
   msb.used(30 * 2 ** 20);
   try {
-    free = 39;
-    await assert.rejects(keep(), (/** @type {any} */ e) => e.code === 3 && /need 40 \(10 that stay free, 30 for a copy/.test(e.message));
+    free = 57;
+    await assert.rejects(keep(), (/** @type {any} */ e) => e.code === 3 && /need 58 \(10 that stay free, 48 for copies/.test(e.message));
     assert.equal(s.layers().length, 1);
-    free = 40;
+    free = 58;
     await (await keep()).release();
     assert.equal(s.layers().length, 2);
   } finally {
@@ -340,4 +342,69 @@ test("layers: for want of room those of other settings go first, also their base
   free = () => s.layers().length === 3 ? 15 : 25;
   await (await s.use({ task: "t1" })).release();
   assert.deepEqual((await allLayers(s.ctx, s.repo)).map((i) => i.kind), ["base", "task"]);
+});
+
+test("layers: for want of room a job with other settings takes main's base last, so the two do not take it from each other each time", async () => {
+  let free = () => 100;
+  const s = await setup(PROJECT, { diskGb: () => free() }), other = { ...PROJECT, vm: { ...PROJECT.vm, setup: ["echo of the branch"] } };
+  await (await s.check("1", "t1", "x")).release();
+  await (await s.use({ job: "2" }, other)).release();
+  const [main, , theirs] = (await allLayers(s.ctx, s.repo)).map((i) => i.name);
+  free = () => s.layers().length === 3 ? 15 : 25;
+  await (await s.use({ job: "2" }, other)).release();
+  assert.deepEqual(s.layers(), [main, theirs].sort(), "the task's state went, not main's base");
+});
+
+test("layers: the room a start asks for is that of the layer it starts from, also after a bigger one had to go", async () => {
+  let free = () => 1000;
+  const s = await setup(PROJECT, { diskGb: () => free() });
+  msb.fileSystem("ext2/ext3");
+  try {
+    msb.onDisk(48 * 2 ** 20);
+    await (await s.use()).release();
+    msb.onDisk(80 * 2 ** 20);
+    await (await s.check("1", "t1", "x")).release();
+    free = () => s.layers().length === 2 ? 50 : 130;
+    const held = await s.use({ task: "t1" });
+    assert.equal(held.layer.kind, "base");
+    await held.release();
+  } finally { msb.fileSystem("btrfs"); }
+});
+
+test("layers: nothing is removed when only the disk of the home folder is short", async () => {
+  const s = await setup(), own = join(s.home, ".microsandbox");
+  await (await s.check("1", "t1", "x")).release();
+  mkdirSync(own);
+  s.ctx.freeDiskGb = async (path) => path === own ? 900 : 15;
+  await assert.rejects(s.use({ task: "t1" }), /only 15 GB are free on the disk of your home folder, and checks in VMs need 20 \(factory/);
+  assert.equal(s.layers().length, 2);
+});
+
+test("layers: a list that names what the factory has not made for this repo removes none of it", async () => {
+  const s = await setup(), { file, id } = layersOf(s.ctx, s.repo);
+  await (await s.use()).release();
+  const state = JSON.parse(readFileSync(file, "utf8")), names = ["fx-mine", "fx-00000000-l0123456789", `fx-${id}-0123456789`];
+  for (const name of names) {
+    mkdirSync(join(msb.state, "layers", name));
+    state.items.push({ ...state.items[0], name, old: true });
+  }
+  writeFileSync(file, JSON.stringify(state));
+  await sweepLayers(s.ctx, s.repo);
+  assert.deepEqual(names.filter((n) => !msb.layers().includes(n)), []);
+  for (const name of names) rmSync(join(msb.state, "layers", name), { recursive: true });
+});
+
+test("layers: what a state shared goes to one that stays, not to one that goes with it", async () => {
+  const s = await setup();
+  msb.onDisk(1000 * 2 ** 20);
+  await (await s.use()).release();
+  msb.onDisk(1300 * 2 ** 20);
+  await (await s.check("1", null, "job")).release();
+  msb.onDisk(1310 * 2 ** 20);
+  for (const task of ["t1", "t2"]) await (await s.check("1", task, "x")).release();
+  const { file } = layersOf(s.ctx, s.repo), state = JSON.parse(readFileSync(file, "utf8"));
+  for (const i of state.items) if (i.kind === "job" || i.task === "t1") i.old = true;
+  writeFileSync(file, JSON.stringify(state));
+  await sweepLayers(s.ctx, s.repo);
+  assert.deepEqual(await layersGb(s.ctx, s.repo), { own: 1310, all: 1310 });
 });

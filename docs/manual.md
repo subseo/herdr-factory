@@ -1390,7 +1390,7 @@ rm -rf /run/podman.sock /run/containers /run/libpod; (env -u CONTAINER_HOST podm
 so it compiles only what changed. A `--full` check always starts from the base and runs every `setup`; the other checks run one again when its command, a lockfile or manifest of its component, or a file the command names has changed.
 These states are called layers; they lie in `~/.microsandbox`, share most of their space (not on ext4), and go when a newer one of the same task or job replaces them, with their task or job, or when a
 newer base replaces them. Each keeps what was written in those before it, so a layer that takes more than twice the space of the base is not built on: the next check starts from the base. `factory vm` lists them, `factory vm build` makes a new base, `factory vm clean` removes all of this project but those in use.
-Each check also removes layers of repos that are gone, and of other projects what nobody used for 3 days. It wants 20 GB of free disk before it starts (`minFreeDiskGb`), on ext4 also the size of the copy it makes next, and removes unused layers of this project and of others before it stops for want of it. A state is saved only when its copy has room. When `~/.microsandbox` is on a disk of its own, the fuller one of that and your home folder's counts.
+Each check also removes layers of repos that are gone, and of other projects what nobody used for 3 days. It wants 20 GB of free disk before it starts (`minFreeDiskGb`), and removes unused layers of this project and of others before it stops for want of it. On ext4 it also wants room for its VM and for the state it saves (with a base of 48 GB: 106 GB free; `factory doctor` says when that is not there), and a test VM whose copy has no room waits until another VM has ended. When `~/.microsandbox` is on a disk of its own, the copies count there, and your home folder's disk only has to keep its free space.
 When less than half of that is free while a VM runs (10 GB; never under 5), its run ends with exit 3, and so does one that fails on a disk that is full by then: that is no red step. On btrfs, what programs write
 counts at once: `df` shows it up to a minute late, so it may show more room than the factory.
 
@@ -1431,7 +1431,7 @@ Steps that the check of a task left out need not wait for the job's check. After
 - It runs these steps on the job branch as it is now, in VMs nobody else needs. When a check waits for room, it stops and starts the step again later.
 - A UI step waits until the last task of its component is merged, the test-writer's too.
 - Green: the job's check takes the result over. Red: the lead gets a message with the log and the tasks that changed the files, once per fault, and the checks of the tasks no longer leave this step out.
-- When nothing is left it makes a newer base if a component changed on `main` since the last one (docs and what is below `factory/` do not count) and that one is 4 hours old. Then it ends.
+- When nothing is left it makes a newer base if a component changed on `main` since the last one (docs and what is below `factory/` do not count, but a changed `setup` or `build` does) and that one is 4 hours old. Then it ends.
 
 Its results are `JOB/check-runner-<n>.json` and `.log`. `factory gate` does not count them: it reads the check of the job. A project without `vm` has no runner.
 
@@ -1774,7 +1774,7 @@ where your main checkout stands, switches the checkout to it, and commits `"main
 (the old one stays in `refs/factory/before-staging`). It also puts a hook into `.git/hooks/pre-push` that refuses every push to `main`, yours too; a hook that is already there stays, and the command prints the lines to add.
 Nothing is pushed. Cut off in the middle, the same command goes on. Afterwards start the manager again. `factory doctor` says when the hook is missing, and how to protect the branch on GitHub too.
 
-**Your own scripts.** `factory staging on` names the scripts of your repo that compare something with `main` (`git merge-base main HEAD`, `main..HEAD`, `origin/main`), and `factory doctor` goes on naming those a step in `factory/project.json` runs. `main` is the last release now, and in a VM there is no such branch. Two kinds need a change:
+**Your own scripts.** `factory staging on` names the scripts of your repo that compare something with `main` (`git merge-base main HEAD`, `main..HEAD`, `origin/main`), and `factory doctor` goes on naming those whose path stands in a step of `factory/project.json`. `main` is the last release now, and in a VM there is no such branch. Two kinds need a change:
 
 - A script that looks for what a job changed asks about `staging` instead.
 - A script that leaves out a step when nothing has changed for it (`bash scripts/unaffected.sh 'src/**' || pnpm test`) goes out of the step. The factory sees exit 0 and takes the step for green, also in a repair and after `factory job full`, which promise that everything ran: a repair would make `staging` green with the red test never run. `factory check` chooses the steps itself, by the `paths` of each component, and says what it left out. Long tests of scripts or packages become a component of their own.

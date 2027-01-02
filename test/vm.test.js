@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeCtx } from "./helpers/fake-ctx.js";
 import { installMsb } from "./helpers/vm-setup.js";
-import { createVm, freeForVms, listLayers, removeLayer, removeVm, runInVm, saveLayer, sweepVms, vmHome, vmReady, newVmName } from "../src/vm.js";
+import { createVm, listLayers, removeLayer, removeVm, runInVm, saveLayer, sweepVms, vmHome, vmReady, newVmName } from "../src/vm.js";
 
 const msb = installMsb();
 const setup = () => {
@@ -80,18 +80,6 @@ test("vm: a layer goes also when a newer one was made from it, and the newer one
   assert.equal((await runInVm(ctx, three, "cat built")).stdout, "warm\n");
   for (const name of [one, two, three]) await removeVm(ctx, name);
   await removeLayer(ctx, high);
-});
-
-test("vm: what is free is that of the fuller disk, when the VMs have one of their own", async () => {
-  const { ctx, home } = setup(), own = join(home, ".microsandbox");
-  ctx.freeDiskGb = async (path) => path === own ? 30 : path === home ? 50 : null;
-  assert.equal(await freeForVms(ctx), 50, "it has no folder yet");
-  mkdirSync(own);
-  assert.equal(await freeForVms(ctx), 30);
-  ctx.freeDiskGb = async (path) => path === own ? 300 : 50;
-  assert.equal(await freeForVms(ctx), 50, "the disk of the VMs may be a file on the other one");
-  ctx.freeDiskGb = async () => null;
-  assert.equal(await freeForVms(ctx), null);
 });
 
 test("vm: writes do not wait for this machine's disk, only a layer is on it before it is saved", async () => {

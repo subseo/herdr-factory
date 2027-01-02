@@ -1479,7 +1479,9 @@ Spec: `docs/superpowers/specs/2026-12-19-band-layout-design.md`.
   umgezogen; die nächste Shell daneben landete in project-c. herdr kann den Ordner eines Space
   nicht ändern. Deshalb warnt `factory manager claim` (Exit bleibt 0), wenn Start-Ordner oder
   Space-Ordner nicht das Repo sind, und nennt den Weg: ein neuer Space mit `--folder` Repo, dort
-  `/factory`, den alten schließen. Der Manager gibt die Warnung an den Menschen weiter.
+  `/factory`, den alten schließen. Der Manager gibt die Warnung an den Menschen weiter. **Seit 0.52.1
+  ist das überholt und die Warnung weg:** herdr öffnet neue Tabs und Panes dort, wo das fokussierte
+  Terminal gerade steht, auch nach einem `cd` (mit herdr-app 0.1.21 geprüft).
 - **Band nach `factory update`.** Eine laufende Claude-Session behält das Band, das sie geladen hat,
   und zeichnete nach dem Update gar keins mehr. `factory update` sagt deshalb, wenn sich eine
   Band-Datei geändert hat: `/reload-plugins` in den laufenden Sessions.
@@ -2296,7 +2298,7 @@ Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Verglei
   (ein Schema, ein eigenes Skript). Die anderen Checks sparen es, solange Kommando, Manifeste und die im Kommando genannten Dateien gleich sind;
   ihre Ergebnisse zählen deshalb nicht für `--full`. Eine Grenze bleibt: Das Setup läuft auf der Basis, in der das Setup von main schon lief. Macht es etwas nicht mehr, liegt dort noch das Alte. Eine Basis ohne Setups hieße, jeden Merge kalt zu bauen.
 - **Der Platz im Pool gehört der VM, nicht dem Kommando (0.48.1).** Ihre Datei nennt ihn. Entfernt `msb` sie nicht, bleibt genau dieser Platz belegt, bis der nächste Check sie wegbekommt oder ihre längste Laufzeit vorbei ist.
-- **Ein Stand, der mehr als doppelt so viel Platte braucht wie die Basis, wird nicht weitergebaut (0.48.1).** Jeder Stand liegt auf dem vorigen und behält alles, was dort je geschrieben wurde. Gemessen wird auf dem Rechner, denn in der VM
+- **Ein Stand, der mehr als doppelt so viel Platte braucht wie die Basis, wird nicht weitergebaut (0.48.1).** Jeder Stand behält alles, was in denen vor ihm je geschrieben wurde. Gemessen wird auf dem Rechner, denn in der VM
   sieht die Platte immer gleich voll aus. Gemessen an einem großen Rust-Projekt: 8 Stände, 297 GB in 75 Minuten.
 - **Tests laufen nie in der VM, aus der ein Stand gespeichert wird.** Sonst sähe ein Test, was ein anderer hinterlassen hat.
 - **Ein Schritt, der versionierte Dateien schreibt, ist rot.** Spätere Schritte wären sonst grün für Code, den das Worktree nicht hat.
@@ -2382,5 +2384,8 @@ Entwickelt und gemessen war alles auf btrfs. Auf ext4 füllte ein Projekt in ein
 - **Ein abgelöster Stand geht sofort, auch wenn ein neuerer aus ihm entstanden ist.** `msb snapshot remove --all` verweigert das, `--checkpoint one --force` nicht: Jeder Stand hat seine eigene Kopie der Platte, der neuere startet weiter (mit dem echten msb 0.8.7 geprüft, `test/vm-real.test.js`). Übrig bleibt eine leere Gruppe, die `--all` danach löscht.
 - **Was er mit dem nächsten geteilt hat, zählt ab dann bei diesem** (`passOn`). Sonst würde die Anzeige auf btrfs mit jedem Check kleiner als das, was wirklich belegt ist.
 - **Ob eine Kopie Platz kostet, sagt das Dateisystem** (`copiesInFull`), nicht eine Messung: btrfs, XFS, APFS, ZFS und bcachefs teilen, alle anderen gelten als volle Kopie.
-- **Vor dem Start muss der freie Platz plus eine Kopie da sein, vor dem Speichern die Hälfte plus eine Kopie.** Die Hälfte ist dieselbe Grenze, unter der ein laufender Check endet. Zwei Kopien, die im selben Moment beginnen, sehen einander nicht: Dagegen hilft nur mehr freier Platz oder ein Dateisystem, das teilt.
-- **Es zählt die vollere von zwei Platten**, der mit dem Home-Ordner und der mit `~/.microsandbox`: Die zweite kann als Datei auf der ersten liegen.
+- **Vor dem Start muss Platz für die VM und für den Stand sein, den der Check danach speichert** (`startNeeds`). Mit nur einer Kopie begann ein Check, baute minutenlang und scheiterte erst beim Speichern, beim nächsten Versuch genauso.
+- **Jede Kopie wird dort geprüft, wo sie beginnt** (`whileCopying` in `src/vm-disk.js`), nicht nur am Anfang des Checks: Test-VMs laufen nebeneinander, und drei zu je 48 GB füllen jede Reserve. Was gerade geschrieben wird, steht in `copies/` und zählt als belegt. Fehlt Platz, wartet die Kopie, der Reihe nach, bis eine andere VM ihren zurückgibt. Läuft keine, endet der Check mit Exit 3.
+- **Wer beim Speichern selbst eine VM hält, wartet nicht auf das Ende anderer**, nur auf Kopien, die gerade laufen. Sonst warten zwei aufeinander.
+- **Die Kopie zählt auf der Platte mit `~/.microsandbox`**, im Home-Ordner muss nur der eingestellte Platz frei bleiben. Fehlt es nur dort, wird kein Stand gelöscht, denn das gäbe dort nichts frei. Während etwas läuft, zählt die vollere von beiden: Die zweite kann als Datei auf der ersten liegen.
+- **Bei Platzmangel geht zuerst, was weder dieser Check noch main braucht.** Die Basis von main geht als Letztes, wenn der Check andere VM-Einstellungen hat: Sonst nehmen sich zwei Jobs bei jedem Check gegenseitig die Basis weg.

@@ -2,7 +2,8 @@
 // machine, its memory without what is only cached files, and whether something was killed because there was none left. So a busy machine neither
 // ends a run nor makes it look slow: it counts what the run used, not how long it took.
 import { FactoryError } from "./errors.js";
-import { freeForVms, runInVm } from "./vm.js";
+import { runInVm } from "./vm.js";
+import { freeForVms, leastWhileRunning } from "./vm-disk.js";
 import { GaveWay, vmOfMachine } from "./vm-pool.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
@@ -88,12 +89,6 @@ export async function withLimits(ctx, name, { cores, minutes, clockMs = longest(
   return { ...ended, ...(why ? { code: 124, timedOut: true, limit: why } : {}), ...useOf(samples) };
 }
 
-/** With less free disk than half of what is to stay free (minFreeDiskGb), and never under this, what runs in a VM ends: else everything on the
- *  machine stands still. Several builds write some GB between two looks. */
-const STOP_GB = 5;
-/** @param {number} minFreeDiskGb @returns {number} in GB */
-export const leastWhileRunning = (minFreeDiskGb) => Math.max(STOP_GB, minFreeDiskGb / 2);
-
 /**
  * Ends what runs in a VM before this machine's disk is full. That says nothing about the code, so it is an error (exit 3), not a red step.
  * @template {{code: number, timedOut?: true, tooMuch?: true}} T @param {Ctx} ctx @param {Promise<unknown>|undefined} endWhen what else ends it @param {(endWhen: Promise<unknown>) => Promise<T>} run @param {string} [log] where its output is @returns {Promise<T>}
@@ -105,7 +100,7 @@ export async function withSpace(ctx, endWhen, run, log) {
   let end = () => {};
   const isFull = /** @type {Promise<void>} */ (new Promise((resolve) => { end = resolve; }));
   const look = async () => {
-    const free = await freeForVms(ctx), least = await vmOfMachine(ctx).then((vm) => leastWhileRunning(vm.minFreeDiskGb), () => STOP_GB);
+    const free = await freeForVms(ctx), least = await vmOfMachine(ctx).then((vm) => leastWhileRunning(vm.minFreeDiskGb), () => leastWhileRunning(0));
     if (left !== null || free === null || free >= least) return;
     left = free;
     end();
