@@ -73,7 +73,8 @@ export const gbOf = (kb) => Math.ceil((kb ?? 0) / 2 ** 20);
 const LOOK_AGAIN_MS = 3000;
 /** So long a VM waits for others to end and give their disk back. */
 const WAITS_MS = 60 * 60_000;
-/** One copy that is being written or waits for room. @typedef {import("./process-id.js").ProcessId & {name: string, gb: number, at: number, isWriting: boolean}} Copy */
+/** One copy that is being written or waits for room; `isPatient`: of the runner, which lets every other one go first.
+ *  @typedef {import("./process-id.js").ProcessId & {name: string, gb: number, at: number, isWriting: boolean, isPatient?: boolean}} Copy */
 
 /** Those of other commands and steps that are still at it. @param {string} dir @param {string} name @returns {Promise<Copy[]>} */
 async function otherCopies(dir, name) {
@@ -88,11 +89,14 @@ async function otherCopies(dir, name) {
   return all;
 }
 
+/** The copies that wait for room now. @param {Ctx} ctx @returns {Promise<Copy[]>} */
+export const waitingCopies = async (ctx) => (await otherCopies(join(vmHome(ctx), "copies"), "").catch(() => [])).filter((c) => !c.isWriting);
+
 /**
  * Writes a copy of a VM's disk once it has room; where copies cost nothing, at once. What others write just now counts as taken. Without room it waits, first come
  * first served, as long as VMs run that give theirs back; when none does, it is an error (exit 3), no red step. Beside other VMs it leaves all the human wants free: they still
  * write, and are ended when too little is left.
- * @template T @param {Ctx} ctx @param {{name: string, gb: () => Promise<number>, holdsVm?: boolean, signal?: AbortSignal}} copy `holdsVm`: the command keeps a VM meanwhile, so it waits for no other's end; `signal`: ends the waiting (GaveWay)
+ * @template T @param {Ctx} ctx @param {{name: string, gb: () => Promise<number>, holdsVm?: boolean, signal?: AbortSignal}} copy `holdsVm`: the command keeps a VM meanwhile, so it waits for no other's end; `signal`: of the runner, ends the waiting (GaveWay)
  * @param {() => Promise<T>} write @returns {Promise<T>}
  */
 export async function whileCopying(ctx, { name, gb, holdsVm = false, signal }, write) {
@@ -100,7 +104,8 @@ export async function whileCopying(ctx, { name, gb, holdsVm = false, signal }, w
   if (!size) return write();
   const dir = join(vmHome(ctx), "copies"), file = join(dir, `${name}.json`), { minFreeDiskGb } = await vmOfMachine(ctx);
   /** @type {Copy} */
-  const own = { ...ownId(), name, gb: size, at: Date.now(), isWriting: false };
+  const own = { ...ownId(), name, gb: size, at: Date.now(), isWriting: false, ...(signal ? { isPatient: true } : {}) };
+  const isBefore = (/** @type {Copy} */ c) => !c.isPatient !== !own.isPatient ? !c.isPatient : c.at < own.at || (c.at === own.at && c.name < name);
   await mkdir(dir, { recursive: true });
   try {
     await writeJsonAtomic(file, own);
@@ -110,7 +115,7 @@ export async function whileCopying(ctx, { name, gb, holdsVm = false, signal }, w
       // One looks and begins at a time: two would both take the same room.
       const begins = await withLock(join(dir, "look.lock"), async () => {
         const others = await otherCopies(dir, name), writing = others.filter((c) => c.isWriting), running = holdsVm ? [] : await runningVms(ctx);
-        const isNext = holdsVm || isLast || !others.some((c) => !c.isWriting && (c.at < own.at || (c.at === own.at && c.name < name)));
+        const isNext = holdsVm || isLast || !others.some((c) => !c.isWriting && isBefore(c));
         const stays = running.length || (writing.length && !holdsVm) ? minFreeDiskGb : leastWhileRunning(minFreeDiskGb);
         const needs = { stays, copies: size + writing.reduce((n, c) => n + c.gb, 0) }, short = await shortOf(ctx, needs);
         if (short && (isLast || !(writing.length || running.length || !isNext))) throw noRoom(short, needs);

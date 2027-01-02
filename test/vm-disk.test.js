@@ -9,7 +9,7 @@ import { installMsb } from "./helpers/vm-setup.js";
 import { ownId } from "../src/process-id.js";
 import { vmHome } from "../src/vm.js";
 import { GaveWay } from "../src/vm-pool.js";
-import { freeForVms, shortOf, startNeeds, whileCopying } from "../src/vm-disk.js";
+import { freeForVms, shortOf, startNeeds, waitingCopies, whileCopying } from "../src/vm-disk.js";
 
 const msb = installMsb();
 /** A machine whose disk holds what was copied: `free` less of it. @param {number} free */
@@ -104,6 +104,25 @@ test("disk: who gives way stops waiting for room", async () => on("ext2/ext3", a
   m.ctx.sleep = async () => way.abort();
   await assert.rejects(whileCopying(m.ctx, { name: "fx-a", gb: async () => 48, signal: way.signal }, async () => {}), GaveWay);
   assert.deepEqual(m.copies().filter((f) => f.endsWith(".json")), []);
+}));
+
+test("disk: a check goes before the runner, also when that waits for room already", async () => on("ext2/ext3", async () => {
+  const m = machine(40), way = new AbortController();
+  /** @type {string[]} */
+  const began = [];
+  m.vm("fx-other");
+  const copy = (/** @type {string} */ name, /** @type {object} */ more = {}) => whileCopying(m.ctx, { name, gb: async () => 30, ...more }, async () => { began.push(name); m.take(30); });
+  const runner = copy("fx-a", { signal: way.signal });
+  for (let i = 0; i < 2000 && !(await waitingCopies(m.ctx)).length; i++) await m.ctx.sleep(1);
+  assert.deepEqual((await waitingCopies(m.ctx)).map((c) => [c.name, c.isPatient]), [["fx-a", true]]);
+  const check = copy("fx-b");
+  for (let i = 0; i < 2000 && (await waitingCopies(m.ctx)).length < 2; i++) await m.ctx.sleep(1);
+  m.disk.free = 75;
+  await check;
+  assert.deepEqual(began, ["fx-b"]);
+  m.disk.free = 75;
+  await runner;
+  assert.deepEqual(began, ["fx-b", "fx-a"]);
 }));
 
 test("disk: who was killed while it copied or waited holds nobody up", async () => on("ext2/ext3", async () => {

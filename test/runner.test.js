@@ -1,7 +1,7 @@
 // The runner (AC14): what the checks of tasks left out runs in the background, and the job's own check takes its results.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main } from "../src/cli.js";
@@ -295,6 +295,74 @@ test("a check of the job that comes while the runner is in line: it gives its ro
   const { n, ...found } = lastJson(c).ran.map((/** @type {any} */ r) => ({ n: r.name, ok: r.ok })).at(-1);
   assert.deepEqual([found.ok, s.ran()], [true, 1], n);
   assertClean(s);
+});
+
+test("while the check of one job runs, the runner does not look at the others again and again, and a job that went wrong gets its turn after the next merge", async () => {
+  const s = await runnerJob();
+  await s.task("t1-a", { "src/a.ts": "a\n", "lib/a.ts": "a\n" });
+  const file = join(s.repo, "factory/board.json"), board = JSON.parse(readFileSync(file, "utf8")), other = join(s.repo, "factory/jobs/002-other"), project = join(s.jobWt, "factory/project.json"), good = readFileSync(project, "utf8");
+  board.jobs.push({ ...board.jobs[0], id: "002-other", branch: "factory/002-other" });
+  writeFileSync(file, JSON.stringify(board));
+  cpSync(s.jobDir, other, { recursive: true });
+  const check = await takeRoom(s.ctx(), { size: "small", owner: { project: realpathSync(s.repo), job: "002-other", task: null, rank: 2, since: 1, work: { run: join(other, "check-3"), step: { component: null, kind: "test", command: "x" }, minutes: 5 } } });
+  writeFileSync(project, "{");
+  const c = s.ctx();
+  let looks = 0;
+  c.sleep = async () => { looks += 1; await new Promise((r) => { setTimeout(r, 2); }); };
+  const done = main(["runner", "--json"], c);
+  await until(() => looks > 3);
+  const calls = c.calls.length, from = looks;
+  await until(() => looks > from + 20);
+  assert.equal(c.calls.length, calls, "no git and no msb while it waits");
+  assert.equal(c.errors.filter((e) => e.startsWith("001-export: ")).length, 1, c.errors.join("\n"));
+  writeFileSync(project, good);
+  await startRunner(s.ctx(), s.repo);
+  await until(() => s.ran() === 1);
+  assert.equal(s.ran(), 1, "the other job's check still runs");
+  await check.release();
+  assert.equal(await done, 0);
+});
+
+test("a check that waits for disk gets that of the runner's VM", async () => {
+  const { s, c, done, go } = await longStep(), dir = join(s.home, ".cache/factory/vm/copies"), copy = join(dir, "fx-check.json");
+  mkdirSync(dir, { recursive: true });
+  // Of another process that lives.
+  writeFileSync(copy, JSON.stringify({ ...ownId(), pid: process.ppid, start: null, name: "fx-check", gb: 48, at: Date.now() - 3000, isWriting: false }));
+  await new Promise((r) => { setTimeout(r, 300); });
+  assert.deepEqual(c.errors, [], "it may have room: it came just now");
+  await until(() => /another check needs the room/.test(c.errors.join("\n")));
+  assert.match(c.errors.join("\n"), /another check needs the room/);
+  await until(() => s.ran() === 2);
+  await new Promise((r) => { setTimeout(r, 300); });
+  assert.equal(s.ran(), 2, "once for each copy");
+  rmSync(copy);
+  go();
+  assert.equal(await done, 0);
+  assert.equal(lastJson(c).ran.at(-1).ok, true);
+  assertClean(s);
+});
+
+test("a job that is merged while a new base is built: the base is not for that job, so its build goes on", async () => {
+  const at = mkdtempSync(join(tmpdir(), "fx-base-")), slow = join(at, "slow"), begun = join(at, "begun");
+  const s = await runnerJob({ build: `if [ -e ${slow} ]; then echo x >> ${begun}; i=0; while [ -e ${slow} ] && [ $i -lt 160 ]; do sleep 0.05; i=$((i+1)); done; fi` });
+  await s.task("t1-a", { "src/a.ts": "a\n", "lib/a.ts": "a\n" });
+  await s.run(["runner"]);
+  const { file } = layersOf(s.ctx(), s.repo), state = JSON.parse(readFileSync(file, "utf8"));
+  for (const i of state.items) i.made = Date.now() - 5 * 60 * 60_000;
+  writeFileSync(file, JSON.stringify(state));
+  commit(s.repo, { "src/new.ts": "n\n" });
+  writeFileSync(slow, "");
+  const c = s.ctx();
+  c.every = (_, fn) => { const t = setInterval(fn, 20).unref(); return () => clearInterval(t); };
+  const done = main(["runner", "--json"], c);
+  await until(() => existsSync(begun));
+  const board = join(s.repo, "factory/board.json"), b = JSON.parse(readFileSync(board, "utf8"));
+  b.jobs[0].stage = "merged";
+  writeFileSync(board, JSON.stringify(b));
+  await new Promise((r) => { setTimeout(r, 500); });
+  rmSync(slow);
+  assert.equal(await done, 0);
+  assert.equal(readFileSync(begun, "utf8"), "x\n", c.errors.join("\n"));
 });
 
 test("a job that is merged while the runner works for it: the runner stops at once and runs nothing more for it", async () => {
