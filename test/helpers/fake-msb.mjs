@@ -23,6 +23,11 @@ if (program === "du") {
   if (r) process.exit(r.status ?? 1);
   end(0, `${kb}\t${args.at(-1)}`);
 }
+if (program === "stat") {
+  const fs = join(state, "fs");
+  if (args[0] === "-f") end(0, existsSync(fs) ? readFileSync(fs, "utf8") : "btrfs");
+  process.exit(spawnSync("/usr/bin/stat", args, { stdio: "inherit" }).status ?? 1);
+}
 if (program === "df") end(0, `Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda 9999999 ${read(join(state, "df"), 1_000_000)} ${read(join(state, "df-free"), 9_000_000)} 1% /`);
 if (program !== "msb") process.exit(0); // systemctl, useradd, chown, setcap …
 appendFileSync(join(state, "calls.jsonl"), `${JSON.stringify(args)}\n`);
@@ -61,9 +66,16 @@ if (group && second === "create") {
 }
 if (group && second === "remove") {
   if (!existsSync(layer(rest[0]))) end(1, "error: io error: No such file or directory (os error 2)");
-  // msb keeps the history of every snapshot that is left.
+  // One member with --force: its disk goes, its empty group stays until --all. What came from it has all it needs.
+  if (opts["--checkpoint"]) {
+    if (!opts["--force"]) end(1, "error: indexed children");
+    rmSync(join(layer(rest[0]), "root"), { recursive: true, force: true });
+    writeFileSync(join(layer(rest[0]), "empty"), "");
+    end(0);
+  }
+  // msb keeps a whole group as long as the history of another one needs it.
   const on = readdirSync(join(state, "layers")).find((name) => read(join(layer(name), "parents.json"), []).includes(rest[0]));
-  if (on) end(1, `error: snapshot integrity check failed: cannot remove snapshot group: surviving checkpoint ${on} depends on its history`);
+  if (on && !existsSync(join(layer(rest[0]), "empty"))) end(1, `error: snapshot integrity check failed: cannot remove snapshot group: surviving checkpoint ${on} depends on its history`);
   rmSync(layer(rest[0]), { recursive: true, force: true });
   end(0);
 }

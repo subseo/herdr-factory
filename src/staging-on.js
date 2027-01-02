@@ -11,6 +11,7 @@ import { fetchBranch, remoteOf } from "./git-remote.js";
 import { LOCK, applyKit } from "./kit/apply.js";
 import { TEMPLATES_DIR, templateVars } from "./kit/render.js";
 import { putHook } from "./main-hook.js";
+import { mainUsers, mainUsersNote } from "./main-users.js";
 import { activeNight } from "./night.js";
 import { lockProjectFile, readProjectFile, writeProjectFile } from "./project-file.js";
 import { currentBranch, git, mainSha, worktrees } from "./repo.js";
@@ -97,8 +98,8 @@ export async function turnStagingOn(ctx, repo) {
       if (!moved) throw e;
     });
   }
-  const hook = await putHook(ctx, repo, main);
-  if (hook) notes.push(hook);
+  const hook = await putHook(ctx, repo, main), users = mainUsersNote(await mainUsers(ctx, repo, main), main, STAGING);
+  notes.push(...[hook, users].filter((n) => n !== null));
   await updateBoard(repo, (b) => { delete b.stagingSetup; });
   await wantCheck(ctx, repo, `${STAGING} is new`);
   const warning = await startStagingCheck(ctx, repo);

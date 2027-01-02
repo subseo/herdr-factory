@@ -2,14 +2,12 @@
 // board.json by hand, which the board guard denies; here the CLI sets it inside the board lock.
 // Run it in the main checkout (the manager's session), not in a job or task worktree.
 import { realpath } from "node:fs/promises";
-import { basename, sep } from "node:path";
 import { register } from "../cli.js";
 import { readBoard, updateBoard } from "../board.js";
 import { loadConfig } from "../config.js";
 import { FactoryError } from "../errors.js";
-import { oneLine } from "../files.js";
 import { isActive } from "./job.js";
-import { hcList, herdrSpaces, whereIs } from "../herdr.js";
+import { hcList } from "../herdr.js";
 import { cleanedLine, sweepBeside } from "../old-data.js";
 import { repoRoot } from "../repo.js";
 import { startRelease } from "../release.js";
@@ -23,36 +21,6 @@ const USAGE = "factory manager claim [--takeover] [--harness claude|codex]";
 const real = (p) => realpath(p).catch(() => p);
 /** The board's managerAddress, null when unset or not a string. @param {unknown} v */
 const addressOf = (v) => typeof v === "string" && v ? v : null;
-
-/** A shell word in single quotes. @param {string} s */
-const quoted = (s) => `'${s.replaceAll("'", "'\\''")}'`;
-
-/**
- * herdr starts a split or tab in the focused terminal's start folder and a new terminal in its
- * space's folder (empty: home), not where a `cd` went: a manager started elsewhere sends the
- * human's next shell into another repo. A folder inside REPO is fine. Best effort: an answer it
- * cannot read gives no warning, and nothing here fails the claim, which is already written.
- * @param {import("../ctx.js").Ctx} ctx @param {string} repo @param {string} address @returns {Promise<string[]>}
- */
-async function folderWarnings(ctx, repo, address) {
-  try {
-    const want = await real(repo);
-    const inRepo = async (/** @type {string} */ p) => { const r = await real(p); return r === want || r.startsWith(want + sep); };
-    const fix = `herdr-app do space.new ${quoted(JSON.stringify({ name: basename(repo), folder: repo, argv: ["claude"] }))}, type /factory there, then close the old space`;
-    /** @type {string[]} */ const warnings = [];
-    const start = (await hcList(ctx).catch(() => [])).find((t) => t.address === address)?.cwd;
-    if (typeof start === "string" && start && !(await inRepo(start)))
-      warnings.push(`this terminal was started in ${oneLine(start)}, not in ${repo}: herdr opens new panes and tabs beside it there. Start the manager in a terminal opened in ${repo}: ${fix}`);
-    const space = whereIs((await herdrSpaces(ctx)) ?? [], address)?.space;
-    // A remote space's folder is on another machine: nothing to compare here.
-    if (space && !space.machine && typeof space.folder === "string") {
-      const folder = space.folder || ctx.home;
-      if (!(await inRepo(folder)))
-        warnings.push(`the herdr space ${oneLine(space.name ?? space.id)} starts new terminals in ${oneLine(folder)}, not in ${repo}: ${fix}`);
-    }
-    return warnings;
-  } catch { return []; }
-}
 
 register("manager claim", {
   summary: "Make this terminal the manager: set managerAddress in board.json under the lock",
@@ -84,7 +52,8 @@ register("manager claim", {
       b.managerAddress = address;
       b.managerHarness = harness;
     });
-    const warnings = await folderWarnings(ctx, repo, address);
+    /** @type {string[]} */
+    const warnings = [];
     // After a reboot herdr resumes the leads, not the watch; and jobs may run from before a kit update.
     const now = await readBoard(repo);
     if (now.auto.on || now.jobs.some((j) => isActive(j.stage)) || await loadConfig(repo).then((config) => waitsForQuiet(now, config), () => false)) {

@@ -57,7 +57,7 @@ src/*.js             config (project.json schema), board (with its lock), backlo
                      commit (project-file.js), what repeats a red step in a check (last-failed.js),
                      the user settings file (~/.config/factory/settings.json), presets
                      (presets.json), pi and pi's trust.json, Codex's trust and its TOML (codex-trust.js, toml.js), the agent launcher (harness.js),
-                     the git-level push guard (push-guard.js), the git version check,
+                     the git-level push guard (push-guard.js), the scripts that compare with the release branch (main-users.js), the git version check,
                      the design check (design.js, design-pick.js, design-chosen.js), review
                      job targets (review-target.js) and audit findings (findings.js), the
                      manager check (manager.js), the lock, file checks (files.js), a job's
@@ -71,7 +71,7 @@ src/*.js             config (project.json schema), board (with its lock), backlo
                      (old-data.js, remove.js) and which terminals are a job's (job-terminals.js), warm build folders (seed.js), a job that builds on the branch of one in review (based-on.js), the night run: its rules (night.js), who decides and its end
                      (night-run.js), the evening's questions (night-questions.js), the report (night-report.js); checks in microVMs: the only module that calls
                      `msb` (vm.js), a worktree's state for a VM (vm-code.js), commands in a VM (vm-guest.js), what comes out of one (vm-out.js), disks that are kept
-                     (vm-layers.js), cores and memory (vm-pool.js), time limits and what a run used (vm-limits.js), the size of a step's VM (step-size.js), the build VM
+                     (vm-layers.js), cores and memory (vm-pool.js), free disk and the copies of a VM's disk (vm-disk.js), time limits and what a run used (vm-limits.js), the size of a step's VM (step-size.js), the build VM
                      (vm-run.js), what the band's VMs tab shows (vm-page.js), the test VMs (vm-steps.js), a check (vm-check.js), factory test (vm-test.js), a design render (vm-design.js), one command for live and
                      test (vm-command.js), what task checks left out, in the background (runner.js, runner-state.js);
                      the staging branch: what the board knows of it and what is due (staging.js), its check (staging-check.js), a check of one commit without a job (commit-check.js), what each check runs

@@ -13,7 +13,7 @@ import { longest } from "./vm-limits.js";
 import { SPARE_MINUTES, buildSteps, inVm, minutesOf, runBefore, staleSetups } from "./vm-run.js";
 import { keepLayer, layersOf, useLayer } from "./vm-layers.js";
 import { bringOut } from "./vm-out.js";
-import { sizeOf, takeRoom } from "./vm-pool.js";
+import { GaveWay, sizeOf, takeRoom } from "./vm-pool.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
 /** @typedef {import("./affected.js").Step} Step */
@@ -26,9 +26,9 @@ import { sizeOf, takeRoom } from "./vm-pool.js";
 /** A test step that did not run, and why. @typedef {{component: string|null, kind: string, command: string, why: string}} NotRun */
 /**
  * `config`: the checked code's; `main`: REPO's, which says how long and in which size; `steps`: those to run, each setup and test step once; `run`: the
- * log's path without `.log`; `extras`: of a test step, asked once; its `files` names the folder with what the last run left; `signal`: ends all of it (GaveWay); `own`: see Wish in src/vm-layers.js; `begins`: told when a test step has its room; `done`: told of each result, one after the other; `files`: the folder with what the step left, null: none.
+ * log's path without `.log`; `extras`: of a test step, asked once; its `files` names the folder with what the last run left; `signal`: ends all of it (GaveWay); `own`: see Wish in src/vm-layers.js; `begins`: told when a test step has its room; `isTaken`: of the runner, asked then: a test step somebody else has run or is at is left out, and when that are all, it gives way (GaveWay); `done`: told of each result, one after the other; `files`: the folder with what the step left, null: none.
  * @typedef {{repo: string, config: ProjectConfig, main: ProjectConfig, vm: import("./config.js").VmSettings, code: import("./vm-code.js").CodeState, full: boolean, own?: string, steps: Step[],
- *   owner: import("./vm-pool.js").Owner, log: string, run: string, extras: (step: Step, files: () => string) => Extras, done: (result: StepResult, files: string|null) => Promise<void>, signal?: AbortSignal, begins?: (step: Step) => Promise<void>}} Plan
+ *   owner: import("./vm-pool.js").Owner, log: string, run: string, extras: (step: Step, files: () => string) => Extras, done: (result: StepResult, files: string|null) => Promise<void>, signal?: AbortSignal, begins?: (step: Step) => Promise<void>, isTaken?: (step: Step) => Promise<boolean>}} Plan
  */
 
 const isTest = (/** @type {{kind: string}} */ st) => st.kind === "test" || st.kind === "e2e";
@@ -89,6 +89,10 @@ export async function runInVms(ctx, plan) {
     results.set(stepKey(result), result);
     await plan.done(result, files);
   });
+  const areTaken = async (/** @type {Step[]} */ tests) => {
+    for (const step of tests) if (!await plan.isTaken?.(step)) return false;
+    return plan.isTaken !== undefined;
+  };
   /** Everything before the tests. @returns {Promise<Held>} the layer they start from */
   const build = async () => {
     const keys = setupKeys(config, await code.files()), has = full ? {} : held.layer.setups, asked = steps.filter((st) => st.kind === "setup"), gates = steps.filter((st) => st.kind === "gate");
@@ -100,8 +104,10 @@ export async function runInVms(ctx, plan) {
     const minutes = minutesOf(main, all);
     const room = await wait.take(ctx, { size: sizeOf(main, { component: null, kind: "build" }), owner: who({ component: null, kind: "setup, gate and build", command: "" }, minutes), minutes: minutes + SPARE_MINUTES, signal });
     try {
+      // Never go on without the build: a test that is free again a moment later would run on old code.
+      if (await areTaken(steps.filter(isTest))) throw new GaveWay();
       // Setup always has the internet: it is what loads things.
-      return await inVm(ctx, { id, layer: held.layer.name, room, minutes, vm, network: vm.network === "off" ? "public" : vm.network, code, log }, async (name) => {
+      return await inVm(ctx, { id, layer: held.layer.name, room, minutes, vm, network: vm.network === "off" ? "public" : vm.network, code, log, signal }, async (name) => {
         const ran = await runBefore(ctx, { name, cores: room.cores, vm, main, code, log, keys, setups: has, signal }, all, async (step, ended, last) => {
           if (step.kind !== "setup" || asked.some((st) => st.component === step.component)) await finish({ ...step, ...about, ...ended, ...roomOf(room) });
           else if (ended.code !== 0) ctx.err(`the setup of ${oneLine(String(step.component))} is red in the VM (${last}): log ${log}`);
@@ -125,7 +131,7 @@ export async function runInVms(ctx, plan) {
     const folders = [ui?.folder, second?.folder].flatMap((f) => f === undefined ? [] : [f]).map((here, i) => ({ here, name: `f${i}`, there: `${GUEST.out}/f${i}` }));
     const thereOf = (/** @type {string} */ value) => folders.reduce((v, f) => v === f.here || v.startsWith(`${f.here}/`) ? f.there + v.slice(f.here.length) : v, value);
     /** One run, in a VM of its own. @param {string} command @param {Record<string, string>} env */
-    const runOnce = (command, env) => inVm(ctx, { id, layer, room, minutes: longest(minutes), vm, code, log: part, files: folders.map((f) => ({ from: f.here, to: f.there })) }, async (name) => {
+    const runOnce = (command, env) => inVm(ctx, { id, layer, room, minutes: longest(minutes), vm, code, log: part, files: folders.map((f) => ({ from: f.here, to: f.there })), signal }, async (name) => {
       const { last: _, ...ended } = await vmRun(ctx, name, command, { log: part, told: log, label: null, vm, limit: { cores: room.cores, minutes, signal },
         env: Object.fromEntries(Object.entries({ ...step.env, ...env }).map(([key, value]) => [key, thereOf(value)])) });
       runs += 1;
@@ -147,6 +153,7 @@ export async function runInVms(ctx, plan) {
       return ended;
     });
     try {
+      if (await areTaken([step])) return;
       await plan.begins?.(step);
       await oneByOne(() => appendFile(log, `\n# ${oneLine(String(step.component))} ${step.kind} has begun: until it has ended, its output is in ${part}\n`));
       const { noList, ...ended } = await runStep(step, { logFile: part, runOnce, look: async () => "", nextRun: room.nextRun, second, ui, whyWhole });

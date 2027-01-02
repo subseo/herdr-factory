@@ -23,6 +23,8 @@ export const VM_USER = { name: "factory", uid: 1000 };
 export const VM_PREFIX = "fx-";
 /** The names the factory gives: those of newVmName, and of the layers (src/vm-layers.js). What the human has called fx-something is not its to remove. */
 const OURS = /^fx-[0-9a-f]{8}-l?[0-9a-f]{10}$/;
+/** Is it a layer the factory has made for the repo with this id? @param {string} name @param {string} id */
+export const isLayerOf = (name, id) => OURS.test(name) && name.startsWith(`${VM_PREFIX}${id}-l`);
 /** The versions this was tried with. */
 const VERSION = /^msb 0\.8\.\d+/;
 const TOOL = "microsandbox 0.8";
@@ -124,11 +126,15 @@ export async function saveLayer(ctx, name, layer) {
   if (r.code !== 0) throw new FactoryError(`the VM could not be saved: ${reason(r)} – run factory doctor`, 3);
 }
 
-/** VMs that run from it go on: each has a disk of its own. msb refuses while another layer stands on it: remove the newest first.
- *  @param {Ctx} ctx @param {string} layer @returns {Promise<boolean>} is it gone */
+/** VMs that run from it go on, and so do layers made from it: each has a disk of its own. @param {Ctx} ctx @param {string} layer @returns {Promise<boolean>} is it gone */
 export async function removeLayer(ctx, layer) {
-  const r = await ctx.run("msb", ["snapshot", "remove", "--all", layer]);
-  return r.code === 0 || /not found|No such file/.test(r.stderr);
+  const all = async () => {
+    const r = await ctx.run("msb", ["snapshot", "remove", "--all", layer]);
+    return r.code === 0 || /not found|No such file/.test(r.stderr);
+  };
+  if (await all()) return true;
+  // msb keeps a whole group while another layer came from it, but gives up its one member; what is left then is an empty group.
+  return (await ctx.run("msb", ["snapshot", "remove", layer, "--checkpoint", MEMBER, "--force"])).code === 0 && all();
 }
 
 /** What a layer takes of this machine's disk, with all it stands on; layers share that, so two of them take less than their sum.
@@ -160,6 +166,16 @@ export async function endVm(ctx, name) {
     const owner = await readJson(ownerFile(ctx, name), null).catch(() => null);
     return writeOwner(ctx, name, { ...ownId(), ...(isObject(owner) ? owner : {}), left: true }).catch(() => {});
   }
+}
+
+/** The VMs of commands that are still at work, by their owner files. One that could not be removed is not among them: it gives nothing back soon. @param {Ctx} ctx @returns {Promise<string[]>} */
+export async function runningVms(ctx) {
+  const dir = join(vmHome(ctx), "vms"), all = [];
+  for (const file of await readdir(dir).catch(() => /** @type {string[]} */ ([]))) {
+    const owner = await readJson(join(dir, file), null).catch(() => null);
+    if (isObject(owner) && !owner.left && !isGone(/** @type {any} */ (owner))) all.push(file.replace(/\.json$/, ""));
+  }
+  return all;
 }
 
 /** Does a VM still need this room of the pool? Only owner files say it, so it asks nobody. @param {Ctx} ctx @param {string} room */

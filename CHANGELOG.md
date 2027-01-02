@@ -7,6 +7,32 @@ not written down (0.9.0 is everything up to 2026-12-15).
 After 0.44.0 every section has the same form, and the notes of the GitHub release are made from it: a
 summary, then what applies of Before you update, New, Changed, Fixed and Security.
 
+## 0.52.1 – 2027-01-02
+
+The manager no longer warns about the folder its herdr space was started in, and turning on a staging branch shows which of your own scripts do not fit it. Checks in VMs no longer fill the disk with states nobody needs, which mattered most on ext4, and a new VM base no longer installs all your tools again.
+
+### New
+
+- `factory staging on` names the scripts that compare something with your main branch, and `factory doctor` those whose path stands in a step of `factory/project.json`. With a staging branch, main is the last release: such a script then runs everything, or takes the wrong changes, and nobody said so. The manual says what to change, and why a script that leaves out steps by itself must go: [A staging branch](docs/manual.md#a-staging-branch).
+
+### Changed
+
+- A new VM base no longer installs the tools of `vm.setup` again, which often took most of its time. They are kept in a layer of their own (`factory vm` shows it as `tools`), and each new base starts from it. They are installed again when the image, `vm.setup` or `vm.diskGb` changes, and once a week in the background; a release still installs them from nothing. The first base after the update makes that layer. On ext4 it takes about the size of your tools once more.
+- On a disk that writes every copy in full (ext4), a check in a VM now wants room for its VM and for the state it saves, and a test VM whose copy has no room waits until another VM has ended. Before, a check looked once at what was free and then started all its VMs, so a few of them could fill the disk. With a VM base of 48 GB that means 112 GB of free disk: `factory doctor` says when it is not there.
+- For want of room, VM states of other `vm` settings that nobody used for a day go first, also their base. Before, that base stayed for three days.
+
+### Fixed
+
+- VM states that a newer one had replaced stayed on the disk until the whole task or job was done: microsandbox did not give them up, and the factory took that for an answer. On btrfs or XFS that cost little, on ext4 about the size of the base with every check. They go now as soon as nobody uses them, and those that are left go with the next check.
+- `factory vm` and the VMs tab showed too little on ext4: they counted what VM states share, and there they share nothing.
+- The runner built a new base for the VMs also when only the backlog or docs had changed on your main branch. Now it does that only when a component, or one of its `setup` or `build` commands, has changed.
+- While the runner installed the tools of a new VM base (`vm.setup`), it kept its room, so a check that came then waited for minutes. Now the runner gives its room back at once there too.
+- When the runner had waited behind a job's own check, it ran the same tests on the same code once more, with UI tests often for minutes on many cores. Now it waits for the end of that check and runs only what is left.
+- The runner went on with the tests of a job that was merged meanwhile, and new jobs waited for its cores. Now it stops them within seconds.
+- When VM states were missing, removed by hand or because `~/.microsandbox` was moved to another disk, every check ended with "snapshot not found". Now the factory drops them from its list and makes a new base.
+- When `~/.microsandbox` is on a disk of its own, the factory looked only at the disk of your home folder. Now it looks at both.
+- After `/factory` in a new herdr space, the manager warned that the terminal and the space start in another folder, and told you to open a new space. That was wrong: herdr opens new tabs and panes where the current terminal is, also after a `cd`. The warning is gone.
+
 ## 0.52.0 – 2027-01-01
 
 You say how closely you follow the work, and the factory tests each job accordingly: little when you look at it yourself, more when nobody does, and all tests of what it touches where a fault would cost most.

@@ -67,6 +67,21 @@ test("vm: a layer holds the disk, a VM starts from it, and it goes", async () =>
   await removeVm(ctx, two);
 });
 
+test("vm: a layer goes also when a newer one was made from it, and the newer one still starts", async () => {
+  const { ctx, opts } = setup(), [one, two, three] = [1, 2, 3].map(() => newVmName("abcd1234")), [low, high] = ["fx-abcd1234-laaaaaaaaaa", "fx-abcd1234-lbbbbbbbbbb"];
+  await createVm(ctx, { name: one, from: image, ...opts });
+  await runInVm(ctx, one, "mkdir -p /fx/work && echo warm > /fx/work/built", { cwd: "/fx/" });
+  await saveLayer(ctx, one, low);
+  await createVm(ctx, { name: two, from: { layer: low }, ...opts });
+  await saveLayer(ctx, two, high);
+  assert.equal(await removeLayer(ctx, low), true);
+  assert.deepEqual(await listLayers(ctx), [high]);
+  await createVm(ctx, { name: three, from: { layer: high }, ...opts });
+  assert.equal((await runInVm(ctx, three, "cat built")).stdout, "warm\n");
+  for (const name of [one, two, three]) await removeVm(ctx, name);
+  await removeLayer(ctx, high);
+});
+
 test("vm: writes do not wait for this machine's disk, only a layer is on it before it is saved", async () => {
   const { ctx, opts } = setup(), name = newVmName("abcd1234"), from = msb.calls().length;
   await createVm(ctx, { name, from: image, ...opts });

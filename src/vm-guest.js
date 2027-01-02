@@ -8,7 +8,8 @@ import { FactoryError } from "./errors.js";
 import { oneLine } from "./files.js";
 import { loggedRun } from "./job-command.js";
 import { STEP_ENV } from "./prepare.js";
-import { GUEST, VM_USER, createVm, runInVm } from "./vm.js";
+import { GUEST, VM_USER, createVm, layerKb, runInVm } from "./vm.js";
+import { gbOf, whileCopying } from "./vm-disk.js";
 import { limitText, withLimits, withSpace } from "./vm-limits.js";
 
 /** @typedef {import("./ctx.js").Ctx} Ctx */
@@ -63,33 +64,38 @@ export async function vmRun(ctx, name, command, { log, told = log, label, vm, ro
   return { ...ended, last };
 }
 
-/** Starts a VM with its services. @param {Ctx} ctx @param {import("./vm.js").NewVm} start @param {VmSettings} vm @param {string} log */
-export async function openVm(ctx, start, vm, log) {
-  await createVm(ctx, start);
+/** Starts a VM with its services. @param {Ctx} ctx @param {import("./vm.js").NewVm} start @param {VmSettings} vm @param {string} log
+ *  @param {AbortSignal} [signal] ends the wait for room on the disk (GaveWay) */
+export async function openVm(ctx, start, vm, log, signal) {
+  const { from } = start;
+  if ("layer" in from) await whileCopying(ctx, { name: start.name, gb: async () => gbOf(await layerKb(ctx, from.layer)), signal }, () => createVm(ctx, start));
+  else await createVm(ctx, start);
   if (!("image" in start.from)) await startServices(ctx, start.name, vm, log);
 }
 
 /** Each command must end: a service goes to the background. @param {Ctx} ctx @param {string} name @param {VmSettings} vm @param {string} log */
-async function startServices(ctx, name, vm, log) {
+export async function startServices(ctx, name, vm, log) {
   for (const command of vm.start) {
     const r = await vmRun(ctx, name, command, { log, label: "vm start", vm, root: true, cwd: GUEST.root + "/", timeoutMs: 5 * 60_000 });
     if (r.code !== 0) throw new FactoryError(`vm.start failed (${r.timedOut ? "still running after 5 min: put a service in the background with &" : `exit ${r.code}`}): ${r.last} – log: ${log}`, 3);
   }
 }
 
-/** Makes a fresh image ready: user, `vm.setup`, services. @param {Ctx} ctx @param {string} name @param {VmSettings} vm @param {string} log */
-export async function installTools(ctx, name, vm, log) {
+/** Makes a fresh image ready: user and `vm.setup`; the services start after it (startServices). @param {Ctx} ctx @param {string} name @param {VmSettings} vm @param {string} log
+ *  @param {{endWhen?: Promise<unknown>, goOn?: () => void}} [stop] `endWhen`: ends the command that runs; `goOn`: throws when nothing more is to run */
+export async function installTools(ctx, name, vm, log, { endWhen, goOn = () => {} } = {}) {
   const cwd = GUEST.root + "/", made = await runInVm(ctx, name, PREPARE, { root: true, cwd: "/", logFile: log });
   if (made.code !== 0) throw new FactoryError(`the image ${vm.image} could not be prepared: ${oneLine(made.stderr.trim()).slice(-300)}`, 3);
   for (const command of vm.setup) {
-    const r = await vmRun(ctx, name, command, { log, label: "vm setup", vm, root: true, cwd, timeoutMs: SETUP_MS });
+    goOn();
+    const r = await vmRun(ctx, name, command, { log, label: "vm setup", vm, root: true, cwd, timeoutMs: SETUP_MS, endWhen });
+    goOn();
     if (r.diskFull) throw new FactoryError(`${fullText(vm)} – log: ${log}`, 3);
     if (r.code !== 0) throw new FactoryError(`vm.setup failed (${r.timedOut ? "over 60 min" : `exit ${r.code}`}): ${r.last} – log: ${log}`, 3);
   }
   // They run as root, but with the home of the steps' user: what they left there is theirs.
   if (vm.setup.length) await runInVm(ctx, name, `chown -R ${VM_USER.uid} ${GUEST.home}`, { root: true, cwd, logFile: log });
   if ((await runInVm(ctx, name, "git --version", { root: true, cwd })).code !== 0) throw new FactoryError("there is no git in the VM: add its installation to vm.setup in factory/project.json", 3);
-  await startServices(ctx, name, vm, log);
 }
 
 /**

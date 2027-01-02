@@ -1,12 +1,13 @@
 // factory check in a project with `vm`: every step runs in a microVM (test/helpers/fake-msb.mjs plays them), nothing on this machine.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/cli.js";
 import { commit, git, writeFiles } from "./helpers/git-repo.js";
 import { CONFIG } from "./helpers/job-setup.js";
-import { VM, core, msb, step, vmJob } from "./helpers/vm-job.js";
+import { layersOf } from "../src/vm-layers.js";
+import { VM, assertClean, core, msb, step, vmJob } from "./helpers/vm-job.js";
 
 const LOCK = "package-lock.json";
 
@@ -74,6 +75,37 @@ test("AC7 two test VMs are there at the same time", async () => {
   assert.equal((await s.check()).r.ok, true);
 });
 
+/** A disk on which every VM and every layer takes 48 GB. @param {Awaited<ReturnType<typeof vmJob>>} s @param {number} total @param {string[]} args @param {number} code */
+async function onFullCopies(s, total, args, code) {
+  const c = s.ctx();
+  c.freeDiskGb = async () => total - 48 * (msb.vms().length + msb.layers().length);
+  msb.fileSystem("ext2/ext3");
+  msb.onDisk(48 * 2 ** 20);
+  try { assert.equal(await main(["check", "001-export", ...args, "--json"], c), code, [...c.output, ...c.errors].join("\n")); } finally { msb.fileSystem("btrfs"); }
+  return [...c.errors, ...c.output].join("\n");
+}
+
+test("test VMs side by side never fill a disk that copies in full: the third waits for the end of one, and the check is green", async () => {
+  const count = `ls ${msb.state}/vms | wc -l >> ${msb.state}/at-once; sleep 0.3`, test = (/** @type {string} */ name) => ({ paths: ["src/**"], test: `${count}; : ${name}` });
+  const s = await vmJob({ ...CONFIG, vm: VM, components: { a: test("a"), b: test("b"), c: test("c") } }), others = msb.layers().length;
+  await s.check();
+  commit(s.jobWt, { "src/types.ts": "c\n" });
+  writeFileSync(join(msb.state, "at-once"), "");
+  await onFullCopies(s, 120 + 48 * (others + 1), [], 0);
+  const atOnce = readFileSync(join(msb.state, "at-once"), "utf8").trim().split("\n").map(Number);
+  assert.deepEqual([atOnce.length, Math.max(...atOnce)], [3, 2]);
+});
+
+test("a check that could not save its state for want of room does not begin: nothing is built for nothing", async () => {
+  const s = await vmJob(core({ build: "echo built >> built.log" })), others = msb.layers().length;
+  await s.check();
+  commit(s.jobWt, { "src/types.ts": "c\n" });
+  const from = msb.calls().length, here = msb.layers().length - others;
+  assert.match(await onFullCopies(s, 90 + 48 * others, [], 3), /only \d+ GB are free on the disk, and checks in VMs need 112/);
+  assert.equal(msb.calls().slice(from).filter((a) => a[0] === "create").length, 0);
+  assert.ok(here >= 1);
+});
+
 test("AC4 setup runs only when its lockfile changed, and is in the layer after that", async () => {
   const s = await vmJob({ ...CONFIG, vm: VM, components: { core: { paths: ["src/**", LOCK], setup: `cat ${LOCK} >> installed.log`, test: "cat installed.log" } } }, { files: { [LOCK]: "one\n" } });
   assert.equal(step((await s.check()).r, "setup").reused, "the layer");
@@ -111,4 +143,15 @@ test("with staging a job's check in VMs goes by its level too, and says what it 
   writeFileSync(file, JSON.stringify(board));
   const full = (await s.check(["--merge"])).r;
   assert.deepEqual([full.full, full.steps.map((/** @type {any} */ x) => x.component)], [true, ["core", "app"]]);
+});
+
+test("a layer that msb no longer has, removed by hand or on a disk that is gone, leaves the list: a check makes its base anew", async () => {
+  const s = await vmJob(core({}));
+  await s.check();
+  const { file } = layersOf(s.ctx(), s.repo), names = () => JSON.parse(readFileSync(file, "utf8")).items.map((/** @type {any} */ i) => i.name).sort();
+  for (const name of msb.layers()) rmSync(join(msb.state, "layers", name), { recursive: true });
+  commit(s.jobWt, { "src/more.ts": "m\n" });
+  await s.check();
+  assert.deepEqual(names(), msb.layers());
+  assertClean(s);
 });

@@ -167,3 +167,52 @@ test("doctor names the two lists that say how much is tested before a merge into
   set(both({ shared: ["src/**"] }));
   assert.equal(await hints(), 0);
 });
+
+const GOES_BY_MAIN = {
+  "scripts/skip.sh": "#!/bin/sh\nbase=$(git merge-base --all refs/heads/main HEAD)\n",
+  "scripts/since.mjs": 'const { stdout } = await run("git", ["log", "--format=%H", "main..HEAD"]);\n',
+  "scripts/last.py": 'subprocess.run("git -C repo diff origin/main -- app", shell=True)\n',
+};
+const DOES_NOT = {
+  "scripts/other.sh": "#!/bin/sh\n# compared with git diff main before\ngit diff main-2 -- x\ngit log -- src/main.rs main.ts\ngit show feature/main\ngit checkout -q -b main\nmain \"$@\"\n",
+  "scripts/tests/skip.test.sh": "git merge-base main HEAD\n", "test/fixtures/a.sh": "git diff main\n", "ui/a.test.ts": 'git("diff", "main");\n',
+  "scripts/live/own_repo.py": 'project.git("log", "--merges", "main")\nproject.git("show", "main:a.md")\nif "refs/heads/main" in moves: pass\n',
+  "docs/git.md": "git diff main\n", ".github/workflows/ci.yml": "run: git diff origin/main\n", ".claude/hooks/own.mjs": "git diff main\n",
+};
+
+test("staging on names the scripts that compare with the release branch; doctor only those the steps of factory/project.json run, until they are gone", async () => {
+  const s = await project(), config = { ...CONFIG, gate: ["bash scripts/skip.sh 'src/**' || true"] };
+  const doctor = async () => { const c = s.ctx(); await main(["doctor", "--json"], c); return lastJson(c).hints.filter((/** @type {string} */ h) => / go(es)? by main/.test(h)); };
+  commit(s.repo, { ...GOES_BY_MAIN, ...DOES_NOT, "factory/project.json": JSON.stringify(config) });
+  assert.deepEqual(await doctor(), [], "without a staging branch main is what they think it is");
+  const r = await on(s), notes = r.data.notes.filter((/** @type {string} */ n) => n.includes("go by main"));
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /^scripts\/last\.py, scripts\/since\.mjs, scripts\/skip\.sh go by main: that is the last release now, and in a VM there is no such branch/);
+  assert.match(notes[0], /factory check chooses the steps itself/);
+  const [hint, ...more] = await doctor();
+  assert.match(hint, /^hint: scripts\/skip\.sh goes by main: /);
+  assert.deepEqual(more, []);
+  commit(s.repo, { "scripts/skip.sh": "#!/bin/sh\nexit 1\n" });
+  assert.deepEqual(await doctor(), []);
+  commit(s.repo, { "factory/project.json": JSON.stringify({ ...JSON.parse(readFileSync(join(s.repo, "factory/project.json"), "utf8")), gate: ["git diff --quiet main...HEAD -- src || true"] }) });
+  assert.match((await doctor())[0], /^hint: factory\/project\.json goes by main: /);
+});
+
+test("doctor names a script by its path in a command: not one that only stands in paths, nor part of a longer name; the human's git settings change nothing", async () => {
+  const s = await project(), uses = "git diff --quiet main...HEAD\n";
+  commit(s.repo, { "package.json": `{"scripts":{\n"changelog":"git log origin/main..HEAD"}}\n`, "a.sh": uses, "tools/b.sh": uses, "scripts/long.sh": `${"git diff ".repeat(4000)}mainly\n`,
+    "factory/project.json": JSON.stringify({ ...CONFIG, gate: ["bash scripts/a.sh && ./tools/b.sh"], components: { ...CONFIG.components, root: { paths: ["package.json"], test: "true" } } }) });
+  for (const [key, value] of [["grep.lineNumber", "true"], ["grep.column", "true"], ["color.grep", "always"]]) git(s.repo, "config", key, value);
+  const start = Date.now(), { notes } = (await on(s)).data;
+  assert.match(notes.find((/** @type {string} */ n) => n.includes("go by main")), /^a\.sh, package\.json, tools\/b\.sh go by main/);
+  assert.ok(Date.now() - start < 20_000, "a long line is not read");
+  const c = s.ctx();
+  await main(["doctor", "--json"], c);
+  assert.deepEqual(lastJson(c).hints.filter((/** @type {string} */ h) => / go(es)? by main/.test(h)).map((/** @type {string} */ h) => h.split(" go")[0]), ["hint: tools/b.sh"]);
+});
+
+test("staging on without such a script says nothing of it", async () => {
+  const s = await project();
+  commit(s.repo, DOES_NOT);
+  assert.ok(!(await on(s)).data.notes.some((/** @type {string} */ n) => n.includes("by main")));
+});

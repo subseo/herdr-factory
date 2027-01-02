@@ -1479,7 +1479,9 @@ Spec: `docs/superpowers/specs/2026-12-19-band-layout-design.md`.
   umgezogen; die nächste Shell daneben landete in project-c. herdr kann den Ordner eines Space
   nicht ändern. Deshalb warnt `factory manager claim` (Exit bleibt 0), wenn Start-Ordner oder
   Space-Ordner nicht das Repo sind, und nennt den Weg: ein neuer Space mit `--folder` Repo, dort
-  `/factory`, den alten schließen. Der Manager gibt die Warnung an den Menschen weiter.
+  `/factory`, den alten schließen. Der Manager gibt die Warnung an den Menschen weiter. **Seit 0.52.1
+  ist das überholt und die Warnung weg:** herdr öffnet neue Tabs und Panes dort, wo das fokussierte
+  Terminal gerade steht, auch nach einem `cd` (mit herdr-app 0.1.21 geprüft).
 - **Band nach `factory update`.** Eine laufende Claude-Session behält das Band, das sie geladen hat,
   und zeichnete nach dem Update gar keins mehr. `factory update` sagt deshalb, wenn sich eine
   Band-Datei geändert hat: `/reload-plugins` in den laufenden Sessions.
@@ -2296,7 +2298,7 @@ Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Verglei
   (ein Schema, ein eigenes Skript). Die anderen Checks sparen es, solange Kommando, Manifeste und die im Kommando genannten Dateien gleich sind;
   ihre Ergebnisse zählen deshalb nicht für `--full`. Eine Grenze bleibt: Das Setup läuft auf der Basis, in der das Setup von main schon lief. Macht es etwas nicht mehr, liegt dort noch das Alte. Eine Basis ohne Setups hieße, jeden Merge kalt zu bauen.
 - **Der Platz im Pool gehört der VM, nicht dem Kommando (0.48.1).** Ihre Datei nennt ihn. Entfernt `msb` sie nicht, bleibt genau dieser Platz belegt, bis der nächste Check sie wegbekommt oder ihre längste Laufzeit vorbei ist.
-- **Ein Stand, der mehr als doppelt so viel Platte braucht wie die Basis, wird nicht weitergebaut (0.48.1).** Jeder Stand liegt auf dem vorigen und behält alles, was dort je geschrieben wurde. Gemessen wird auf dem Rechner, denn in der VM
+- **Ein Stand, der mehr als doppelt so viel Platte braucht wie die Basis, wird nicht weitergebaut (0.48.1).** Jeder Stand behält alles, was in denen vor ihm je geschrieben wurde. Gemessen wird auf dem Rechner, denn in der VM
   sieht die Platte immer gleich voll aus. Gemessen an einem großen Rust-Projekt: 8 Stände, 297 GB in 75 Minuten.
 - **Tests laufen nie in der VM, aus der ein Stand gespeichert wird.** Sonst sähe ein Test, was ein anderer hinterlassen hat.
 - **Ein Schritt, der versionierte Dateien schreibt, ist rot.** Spätere Schritte wären sonst grün für Code, den das Worktree nicht hat.
@@ -2374,3 +2376,28 @@ Anlass: Derselbe Check brauchte je nach Last ganz verschieden lange, ein Verglei
 - **Wer auf `standard` schaltet, gibt frei, was nur auf seinen Blick wartet.** Was der Approver von Hand geprüft haben will, wartet weiter. Der Text des nächsten Releases nennt, was niemand angesehen hat.
 - **Ein strengerer Modus gilt sofort, ein lockerer nur für neue Jobs.** Sonst könnte ein kurzer Wechsel einen Job durchlassen, der in der Nacht gebaut wurde.
 - **Staging wird auch geprüft, wenn es still ist.** Nach 30 Minuten ohne Arbeit und mit ausgelassenen Schritten läuft der Check. Dann stört er niemanden, und ein Fehler liegt nicht bis zum zehnten Merge.
+
+## VM-Stände auf einer Platte ohne copy-on-write (0.52.1, 2027-01-02)
+
+Entwickelt und gemessen war alles auf btrfs. Auf ext4 füllte ein Projekt in einer halben Stunde über 300 GB.
+
+- **Ein abgelöster Stand geht sofort, auch wenn ein neuerer aus ihm entstanden ist.** `msb snapshot remove --all` verweigert das, `--checkpoint one --force` nicht: Jeder Stand hat seine eigene Kopie der Platte, der neuere startet weiter (mit dem echten msb 0.8.7 geprüft, `test/vm-real.test.js`). Übrig bleibt eine leere Gruppe, die `--all` danach löscht.
+- **Was er mit dem nächsten geteilt hat, zählt ab dann bei diesem** (`passOn`). Sonst würde die Anzeige auf btrfs mit jedem Check kleiner als das, was wirklich belegt ist.
+- **Ob eine Kopie Platz kostet, sagt das Dateisystem** (`copiesInFull`), nicht eine Messung: btrfs, XFS, APFS, ZFS und bcachefs teilen, alle anderen gelten als volle Kopie.
+- **Vor dem Start muss Platz für die VM und für den Stand sein, den der Check danach speichert** (`startNeeds`). Mit nur einer Kopie begann ein Check, baute minutenlang und scheiterte erst beim Speichern, beim nächsten Versuch genauso. Dazu kommt ein Achtel der Platte für das, was der Build selbst schreibt: Genau weiß das vorher niemand.
+- **Jede Kopie wird dort geprüft, wo sie beginnt** (`whileCopying` in `src/vm-disk.js`), nicht nur am Anfang des Checks: Test-VMs laufen nebeneinander, und drei zu je 48 GB füllen jede Reserve. Was gerade geschrieben wird, steht in `copies/` und zählt als belegt. Fehlt Platz, wartet die Kopie, der Reihe nach, bis eine andere VM ihren zurückgibt. Läuft keine, endet der Check mit Exit 3, spätestens nach einer Stunde. Neben anderen VMs lässt eine Kopie den ganzen eingestellten Platz frei, nicht nur die Hälfte: Sonst beendet das Nächste, was eine VM schreibt, alle Läufe.
+- **Wer beim Speichern selbst eine VM hält, wartet nicht auf das Ende anderer**, nur auf Kopien, die gerade laufen. Sonst warten zwei aufeinander.
+- **Die Kopie zählt auf der Platte mit `~/.microsandbox`**, im Home-Ordner muss nur der eingestellte Platz frei bleiben. Fehlt es nur dort, wird kein Stand gelöscht, denn das gäbe dort nichts frei. Während etwas läuft, zählt die vollere von beiden: Die zweite kann als Datei auf der ersten liegen.
+- **Bei Platzmangel geht zuerst, was weder dieser Check noch main braucht und seit einem Tag niemand benutzt hat.** Jede andere Basis mit anderen VM-Einstellungen geht als Letztes: Sonst nehmen sich zwei Jobs bei jedem Check gegenseitig die Basis weg.
+
+### Die Werkzeuge haben eine eigene Schicht (0.52.1, 2027-01-02)
+
+Der Mensch wollte das: Jede neue Basis installierte alles aus `vm.setup` neu, in einem Projekt rund 7 Minuten, obwohl sich dort fast nie etwas ändert.
+
+- **Die Schicht `tools` entsteht nach `vm.setup`, vor `vm.start`.** Eine neue Basis startet davon. Ihr Schlüssel ist Image, `vm.setup` und `vm.diskGb`, nicht `vm.start`: Das läuft ohnehin in jeder VM.
+- **Eine Schicht für alles, nicht eine je Befehl.** Je Befehl würde nur das Neue installieren, kostet auf ext4 aber je Befehl eine volle Kopie. Eine neue Basis aus der alten zu bauen spart die zweite Schicht, behält aber alles, was je geschrieben wurde, und wächst ohne Ende.
+- **Nach einer Woche werden sie neu installiert, aber nur, wenn niemand wartet** (runner, `factory vm build`). Sonst blieben die Pakete für immer alt. Ein Check nimmt, was da ist.
+- **Ein Release nimmt sie nicht.** Dort soll nichts aus einem früheren Lauf in der VM sein, und es zeigt nebenbei, dass `vm.setup` noch geht.
+- **Sie sparen nur Zeit,** deshalb gehen sie bei Platzmangel vor jeder Basis, die noch jemand braucht, für sie wird nichts anderes gelöscht, und ohne Platz entsteht die Basis trotzdem.
+- **Der runner gibt seinen Platz auch während `vm.setup` her.** Vorher wartete ein Check dort minutenlang. Ist die Schicht einmal gespeichert, geht beim Abbruch nur noch der Build verloren.
+- **Der runner lässt dem Check des Jobs den Vortritt und wiederholt nichts.** Solange dieser Check läuft, wartet er: Erst dessen Ergebnis sagt, was übrig ist. Er fragt noch einmal, wenn er seinen Platz hat, denn gewartet hat er oft genau hinter diesem Check. Ein `factory test` im Job zählt nicht dazu, das lässt keinen Schritt für ihn laufen. Auch ein roter Schritt auf denselben Dateien zählt als erledigt, denn den kennt der Lead schon.
