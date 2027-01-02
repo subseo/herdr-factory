@@ -26,9 +26,9 @@ import { sizeOf, takeRoom } from "./vm-pool.js";
 /** A test step that did not run, and why. @typedef {{component: string|null, kind: string, command: string, why: string}} NotRun */
 /**
  * `config`: the checked code's; `main`: REPO's, which says how long and in which size; `steps`: those to run, each setup and test step once; `run`: the
- * log's path without `.log`; `extras`: of a test step, asked once; its `files` names the folder with what the last run left; `signal`: ends all of it (GaveWay); `own`: see Wish in src/vm-layers.js; `begins`: told when a test step has its room; `done`: told of each result, one after the other; `files`: the folder with what the step left, null: none.
+ * log's path without `.log`; `extras`: of a test step, asked once; its `files` names the folder with what the last run left; `signal`: ends all of it (GaveWay); `own`: see Wish in src/vm-layers.js; `begins`: told when a test step has its room; `isDone`: of the runner, asked then: a test step somebody else has run or is at is left; `done`: told of each result, one after the other; `files`: the folder with what the step left, null: none.
  * @typedef {{repo: string, config: ProjectConfig, main: ProjectConfig, vm: import("./config.js").VmSettings, code: import("./vm-code.js").CodeState, full: boolean, own?: string, steps: Step[],
- *   owner: import("./vm-pool.js").Owner, log: string, run: string, extras: (step: Step, files: () => string) => Extras, done: (result: StepResult, files: string|null) => Promise<void>, signal?: AbortSignal, begins?: (step: Step) => Promise<void>}} Plan
+ *   owner: import("./vm-pool.js").Owner, log: string, run: string, extras: (step: Step, files: () => string) => Extras, done: (result: StepResult, files: string|null) => Promise<void>, signal?: AbortSignal, begins?: (step: Step) => Promise<void>, isDone?: (step: Step) => Promise<boolean>}} Plan
  */
 
 const isTest = (/** @type {{kind: string}} */ st) => st.kind === "test" || st.kind === "e2e";
@@ -89,6 +89,10 @@ export async function runInVms(ctx, plan) {
     results.set(stepKey(result), result);
     await plan.done(result, files);
   });
+  const isLeft = async (/** @type {Step[]} */ tests) => {
+    for (const step of tests) if (!await plan.isDone?.(step)) return false;
+    return plan.isDone !== undefined;
+  };
   /** Everything before the tests. @returns {Promise<Held>} the layer they start from */
   const build = async () => {
     const keys = setupKeys(config, await code.files()), has = full ? {} : held.layer.setups, asked = steps.filter((st) => st.kind === "setup"), gates = steps.filter((st) => st.kind === "gate");
@@ -100,6 +104,7 @@ export async function runInVms(ctx, plan) {
     const minutes = minutesOf(main, all);
     const room = await wait.take(ctx, { size: sizeOf(main, { component: null, kind: "build" }), owner: who({ component: null, kind: "setup, gate and build", command: "" }, minutes), minutes: minutes + SPARE_MINUTES, signal });
     try {
+      if (await isLeft(steps.filter(isTest))) return held;
       // Setup always has the internet: it is what loads things.
       return await inVm(ctx, { id, layer: held.layer.name, room, minutes, vm, network: vm.network === "off" ? "public" : vm.network, code, log, signal }, async (name) => {
         const ran = await runBefore(ctx, { name, cores: room.cores, vm, main, code, log, keys, setups: has, signal }, all, async (step, ended, last) => {
@@ -147,6 +152,7 @@ export async function runInVms(ctx, plan) {
       return ended;
     });
     try {
+      if (await isLeft([step])) return;
       await plan.begins?.(step);
       await oneByOne(() => appendFile(log, `\n# ${oneLine(String(step.component))} ${step.kind} has begun: until it has ended, its output is in ${part}\n`));
       const { noList, ...ended } = await runStep(step, { logFile: part, runOnce, look: async () => "", nextRun: room.nextRun, second, ui, whyWhole });

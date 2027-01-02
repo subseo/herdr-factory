@@ -58,12 +58,12 @@ export async function waitForRunner(ctx, repo, { job, system, steps }) {
   }
 }
 
-/** What the runner found, by stepKey, its newest word on each: red, and on which files. @param {string} jobDir @returns {Promise<Map<string, {red: boolean, files: unknown}>>} */
-export async function runnerFound(jobDir) {
+/** What the runner found, by stepKey, its newest word on each: red, and on which files. @param {string} jobDir @param {string} [prefix] of other checks than its own @returns {Promise<Map<string, {red: boolean, files: unknown}>>} */
+export async function runnerFound(jobDir, prefix = RUNNER) {
   /** @type {Map<string, {red: boolean, files: unknown}>} */
   const found = new Map();
-  for (const n of await numbers(jobDir, RUNNER)) {
-    const result = await readResult(join(jobDir, `${RUNNER}${n}.json`));
+  for (const n of await numbers(jobDir, prefix)) {
+    const result = await readResult(join(jobDir, `${prefix}${n}.json`));
     if (result) for (const step of [...namedSteps(result.steps), ...namedSteps(result.notRun)]) {
       const { componentKeys } = codeOf(result, step);
       found.set(stepKey(step), { red: step.code !== 0, files: isObject(componentKeys) && step.component !== null ? componentKeys[step.component] : undefined });

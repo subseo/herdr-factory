@@ -40,8 +40,8 @@ const NO_SUSPECT = /\.(log|pid|tsbuildinfo)$|(^|\/)\.DS_Store$|^(factory|\.claud
 /** The ignored files of a worktree, which no VM has; whole folders (builds, packages) are not among them. @param {Ctx} ctx @param {string} dir */
 const onlyHere = async (ctx, dir) => (await git(ctx, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], dir)).split("\0").filter((f) => f && !f.endsWith("/") && !NO_SUSPECT.test(f));
 
-/** `wants`: which of the steps nobody has run yet; `signal`: ends the check (GaveWay); `begins`, `ended`: told of each step that has its room, and of each that is done.
- *  @typedef {{wants: (step: OnFiles) => boolean, signal: AbortSignal, begins: (system: string, step: OnFiles) => Promise<void>, ended: (step: OnFiles) => Promise<void>}} Background */
+/** `wants`: which of the steps nobody has run yet; `isDone`: asked again once it has its room, as it may have waited behind the very check that runs them; `signal`: ends the check (GaveWay); `begins`, `ended`: told of each step that has its room, and of each that is done.
+ *  @typedef {{wants: (step: OnFiles) => boolean, isDone: (step: OnFiles) => Promise<boolean>, signal: AbortSignal, begins: (system: string, step: OnFiles) => Promise<void>, ended: (step: OnFiles) => Promise<void>}} Background */
 
 /** @param {Pick<import("./affected.js").Step, "component"|"kind"|"command">} step @param {Record<string, string>} keys of the components' files @returns {OnFiles} */
 const onFiles = (step, keys) => ({ key: stepKey(step), files: step.component === null ? "" : keys[step.component] ?? "" });
@@ -139,7 +139,7 @@ export async function checkInVms(ctx, { vm, main: readable, board, prefix, since
     /** @type {Awaited<ReturnType<typeof runInVms>>} */
     let ran = { results: new Map(), notRun: [], stray: [], waitedMs: 0 };
     try {
-      if (toRun.length) ran = await runInVms(ctx, { repo, config, main: repoConfig, vm, code, full, ...(fixed?.fresh ? { own: now } : {}), steps: toRun, owner, log, run, extras, signal: runner?.signal, begins: async (step) => { await runner?.begins(system, onFiles(step, keys)); }, done: async (result, files) => {
+      if (toRun.length) ran = await runInVms(ctx, { repo, config, main: repoConfig, vm, code, full, ...(fixed?.fresh ? { own: now } : {}), steps: toRun, owner, log, run, extras, signal: runner?.signal, ...(runner ? { isDone: (step) => runner.isDone(onFiles(step, keys)) } : {}), begins: async (step) => { await runner?.begins(system, onFiles(step, keys)); }, done: async (result, files) => {
         await keepOrTell(parts.get(stepKey(result))?.done(result));
         if (files !== null && config.screenshots) {
           left.set(stepKey(result), files);
@@ -159,6 +159,7 @@ export async function checkInVms(ctx, { vm, main: readable, board, prefix, since
       const isFirst = isTest(step) && steps.find((st) => isTest(st) && st.component === step.component) === step;
       return [...isFirst ? [...ran.results.values()].filter((r) => r.kind === "build" && r.component === step.component) : [], reused.get(stepKey(step)) ?? ran.results.get(stepKey(step)) ?? []].flat();
     });
+    if (runner && !results.some(isTest) && !ran.notRun.length) return null;
     const ok = results.every((r) => r.code === 0) && !ran.notRun.length;
     await pictures.fromEarlier(results.filter((r) => r.reused && ownE2e(r)).map((r) => reusable(r)?.shots).find(Boolean));
     const { screenshots, shots } = pictures.now(), leftOver = stillLater(later, results);

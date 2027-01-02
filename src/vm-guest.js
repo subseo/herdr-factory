@@ -81,12 +81,14 @@ async function startServices(ctx, name, vm, log) {
   }
 }
 
-/** Makes a fresh image ready: user, `vm.setup`, services. @param {Ctx} ctx @param {string} name @param {VmSettings} vm @param {string} log */
-export async function installTools(ctx, name, vm, log) {
+/** Makes a fresh image ready: user, `vm.setup`, services. @param {Ctx} ctx @param {string} name @param {VmSettings} vm @param {string} log
+ *  @param {{endWhen?: Promise<unknown>, goOn?: () => void}} [stop] `endWhen`: ends the command that runs; `goOn`: throws when nothing more is to run */
+export async function installTools(ctx, name, vm, log, { endWhen, goOn = () => {} } = {}) {
   const cwd = GUEST.root + "/", made = await runInVm(ctx, name, PREPARE, { root: true, cwd: "/", logFile: log });
   if (made.code !== 0) throw new FactoryError(`the image ${vm.image} could not be prepared: ${oneLine(made.stderr.trim()).slice(-300)}`, 3);
   for (const command of vm.setup) {
-    const r = await vmRun(ctx, name, command, { log, label: "vm setup", vm, root: true, cwd, timeoutMs: SETUP_MS });
+    const r = await vmRun(ctx, name, command, { log, label: "vm setup", vm, root: true, cwd, timeoutMs: SETUP_MS, endWhen });
+    goOn();
     if (r.diskFull) throw new FactoryError(`${fullText(vm)} – log: ${log}`, 3);
     if (r.code !== 0) throw new FactoryError(`vm.setup failed (${r.timedOut ? "over 60 min" : `exit ${r.code}`}): ${r.last} – log: ${log}`, 3);
   }

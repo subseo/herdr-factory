@@ -1,7 +1,8 @@
 // The runner (AC14): what the checks of tasks left out runs in the background, and the job's own check takes its results.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main } from "../src/cli.js";
 import { withLock } from "../src/lock.js";
@@ -246,9 +247,9 @@ test("AC14 a project without vm has no runner", async () => {
   assert.match(c.errors.join("\n"), /has no vm/);
 });
 
-test("AC14 a check does not wait for a runner that is itself still in line", async () => {
+for (const isRed of [false, true]) test(`AC14 a check does not wait for a runner that is itself still in line, and what it has run ${isRed ? "red" : "green"} the runner does not run once more`, async () => {
   const s = await runnerJob();
-  await s.task("t1-a", { "src/a.ts": "a\n", "lib/a.ts": "a\n" });
+  await s.task("t1-a", { "src/a.ts": "a\n", "lib/a.ts": "a\n", ...(isRed ? { "src/broken": "" } : {}) });
   const ctx = s.ctx(), owner = { project: "/other", job: "002", task: null, rank: 1, since: 1 }, rooms = [await takeRoom(ctx, { size: "large", owner }), await takeRoom(ctx, { size: "medium", owner })];
   const runner = main(["runner", "--json"], s.ctx());
   await until(async () => (await poolState(ctx)).waiting.some((w) => w.rank === 4));
@@ -257,7 +258,29 @@ test("AC14 a check does not wait for a runner that is itself still in line", asy
   assert.deepEqual((await poolState(ctx)).waiting.map((w) => w.rank), [2, 4], "it is in line itself, before the runner");
   assert.equal(c.errors.some((e) => /the runner is at a step/.test(e)), false);
   for (const room of rooms) await room.release();
-  assert.deepEqual([await check, await runner], [0, 0]);
+  assert.deepEqual([await check, await runner], [isRed ? 1 : 0, 0]);
+  assert.equal(s.ran(), isRed ? 2 : 1, "a check repeats a red step once itself");
+  assertClean(s);
+});
+
+test("the runner gives its room back also while the tools of a new base are installed", async () => {
+  const at = mkdtempSync(join(tmpdir(), "fx-slow-")), slow = join(at, "slow"), begun = join(at, "begun");
+  const s = await vmJob({ ...config(), vm: { ...VM, setup: [`if [ -e ${slow} ]; then touch ${begun}; i=0; while [ -e ${slow} ] && [ $i -lt 160 ]; do sleep 0.05; i=$((i+1)); done; fi`] } }, { plan: PLAN });
+  await s.check();
+  const ctx = s.ctx(), { file } = layersOf(ctx, s.repo), items = () => JSON.parse(readFileSync(file, "utf8")).items;
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), items: items().map((/** @type {any} */ i) => ({ ...i, made: Date.now() - 5 * 60 * 60_000 })) }));
+  commit(s.repo, { "src/new.ts": "n\n" });
+  writeFileSync(slow, "");
+  const c = s.ctx();
+  c.every = (_, fn) => { const t = setInterval(fn, 20).unref(); return () => clearInterval(t); };
+  const done = main(["runner", "--json"], c);
+  await until(() => existsSync(begun));
+  const owner = { project: "/other", job: "002", task: null, rank: 2, since: 1 }, from = Date.now(), large = await takeRoom(ctx, { size: "large", owner });
+  assert.ok(Date.now() - from < 6_000 && existsSync(slow), "it did not wait for the end of the installation");
+  rmSync(slow);
+  await large.release();
+  assert.equal(await done, 0);
+  assert.equal(items().filter((/** @type {any} */ i) => i.kind === "base").at(-1).main, git(s.repo, "rev-parse", "HEAD").trim(), "behind it the base is made after all");
   assertClean(s);
 });
 

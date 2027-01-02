@@ -331,7 +331,8 @@ async function buildBase(ctx, wish, { system, locks, main, room: given }) {
   try {
     await createVm(ctx, { name, room: room.token, from: { image: vm.image, diskGb: vm.diskGb }, cores: room.cores, memoryGb: room.memoryGb, minutes,
       network: vm.network === "off" ? "public" : vm.network, src: code.src, objects: code.objects });
-    await installTools(ctx, name, vm, log);
+    await installTools(ctx, name, vm, log, { endWhen, goOn });
+    goOn();
     await bringIn(ctx, name, code, { logFile: log });
     const keys = setupKeys(config, await code.files());
     /** @type {Record<string, string>} */
@@ -382,16 +383,19 @@ export async function sweepLayers(ctx, repo) {
   await sweepVms(ctx);
   await sweepCode(ctx);
   const { id } = layersOf(ctx, repo);
+  const before = new Set((await allLayers(ctx, repo)).filter((i) => i.ready).map((i) => i.name));
   // The snapshots first: one that comes meanwhile is in the list before it is there.
-  const there = (await listLayers(ctx) ?? []).filter((name) => name.startsWith(`${VM_PREFIX}${id}-l`));
+  const all = await listLayers(ctx), there = (all ?? []).filter((name) => name.startsWith(`${VM_PREFIX}${id}-l`));
   const known = await inState(ctx, repo, (state) => {
     if (state.building && !isUsing(state.building)) state.building = null;
+    // Removed by hand, or its disk is gone: no VM can start from it, and every check would try.
+    if (all) state.items = state.items.filter((i) => !before.has(i.name) || there.includes(i.name) || i.users.some(isUsing));
     return new Set(state.items.map((i) => i.name));
   });
   // One that fails now may go in the next round: again as long as one goes.
-  for (let left = there.filter((name) => !known.has(name)), before = Infinity; left.length && left.length < before;) {
+  for (let left = there.filter((name) => !known.has(name)), last = Infinity; left.length && left.length < last;) {
     const gone = await removeLayers(ctx, left);
-    before = left.length;
+    last = left.length;
     left = left.filter((name) => !gone.includes(name));
   }
   await collect(ctx, repo);

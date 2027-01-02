@@ -135,7 +135,8 @@ export async function runRunner(ctx, repo) {
     if (isNeeded && !wanted) way.abort();
   });
 
-  /** @param {Job} job @returns {Promise<boolean>} was there something to run */
+  /** The job's own check runs what the tasks left out too, green or red: while it is at work, and for the files it has seen, the runner has nothing to add.
+   *  @param {Job} job @returns {Promise<boolean>} was there something to run */
   const runJob = async (job) => {
     const jp = jobPaths(repo, await worktreeBase(ctx, repo), job.id), left = await leftOut(job, jp.dir);
     if (!left.size || !await exists(jp.worktree) || await mergeOpen(ctx, jp.worktree)) return false;
@@ -147,6 +148,12 @@ export async function runRunner(ctx, repo) {
     const result = await checkInVms(ctx, { repo, dir: jp.worktree, jobDir: jp.dir, job, small: false, full: false, every: false, vm, main, board: await readBoard(repo), prefix: RUNNER, since: Date.now(), all: true,
       command: "factory runner", runner: { signal,
         wants: (s) => left.has(s.key) && !done.has(key(s)) && !(before.get(s.key)?.red && before.get(s.key)?.files === s.files),
+        isDone: async (s) => {
+          const { running, waiting } = await poolState(ctx);
+          if ([...running, ...waiting].some((h) => h.project === project && h.job === job.id && h.task === null && h.rank !== RUNNER_RANK)) return true;
+          for (const prefix of ["check-", "partial-check-"]) if (s.files !== undefined && (await runnerFound(jp.dir, prefix)).get(s.key)?.files === s.files) return true;
+          return false;
+        },
         begins: (system, step) => inState(ctx, repo, (state) => {
           state.system = system;
           state.running.push(step);
